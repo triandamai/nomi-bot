@@ -13,7 +13,9 @@ pub use models::{
 };
 pub use native_engine::{make_assistant_message, NativeEngineRuntime};
 pub use runtime::{
-    build_cli_invocation, detect_cli_subscriptions, parse_cli_stream_line, resolve_binary_path,
-    subscription_specs, AcpCliRuntime, AgentRuntime, CliInvocation, CliProtocol, CliStreamEvent,
-    CliSubscriptionSpec, CliSubscriptionStatus, TurnInput, TurnOutcome,
+    build_cli_invocation, build_cli_turn_invocation, cli_follows_permission_level,
+    detect_cli_subscriptions,
+    parse_cli_session_id, parse_cli_stream_line, resolve_binary_path, subscription_specs,
+    AcpCliRuntime, AgentRuntime, CliInvocation, CliProtocol, CliStreamEvent, CliSubscriptionSpec,
+    CliSubscriptionStatus, CliTurn, CliTurnOptions, TurnInput, TurnOutcome,
 };

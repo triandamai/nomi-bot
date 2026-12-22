@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::broadcast;
@@ -497,6 +498,98 @@ pub fn build_cli_invocation(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CliTurnOptions<'a> {
+    pub permission: PermissionLevel,
+    pub resume_session_id: Option<&'a str>,
+}
+
+pub fn build_cli_turn_invocation(
+    flavor: AcpFlavor,
+    custom_command: Option<&str>,
+    prompt: &str,
+    cwd: &str,
+    model: &str,
+    options: CliTurnOptions<'_>,
+) -> CliInvocation {
+    let prompt = prompt_that_cannot_be_a_flag(prompt);
+    let mut invocation = build_cli_invocation(flavor, custom_command, &prompt, cwd, model);
+    if invocation.protocol != CliProtocol::AcpJsonRpc {
+        let before_prompt = invocation.args.len() - 1;
+        invocation
+            .args
+            .splice(before_prompt..before_prompt, cli_turn_args(flavor, options));
+    }
+    invocation
+}
+
+pub fn cli_follows_permission_level(flavor: AcpFlavor) -> bool {
+    matches!(
+        flavor,
+        AcpFlavor::ClaudeCode | AcpFlavor::Codex | AcpFlavor::Antigravity | AcpFlavor::OpenCode
+    )
+}
+
+fn prompt_that_cannot_be_a_flag(prompt: &str) -> String {
+    if prompt.starts_with('-') {
+        format!(" {prompt}")
+    } else {
+        prompt.to_owned()
+    }
+}
+
+fn cli_turn_args(flavor: AcpFlavor, options: CliTurnOptions<'_>) -> Vec<String> {
+    use PermissionLevel::{Ask, Confined, FullAccess};
+
+    let permission: &[&str] = match (flavor, options.permission) {
+        (AcpFlavor::ClaudeCode, Ask) => &["--permission-mode", "plan"],
+        (AcpFlavor::ClaudeCode, Confined) => &["--permission-mode", "acceptEdits"],
+        (AcpFlavor::ClaudeCode, FullAccess) => &["--permission-mode", "bypassPermissions"],
+        (AcpFlavor::Codex, Ask) => &["--skip-git-repo-check", "--sandbox", "read-only"],
+        (AcpFlavor::Codex, Confined) => &["--skip-git-repo-check", "--sandbox", "workspace-write"],
+        (AcpFlavor::Codex, FullAccess) => {
+            &["--skip-git-repo-check", "--sandbox", "danger-full-access"]
+        }
+        (AcpFlavor::Antigravity, Ask) => &["--mode", "plan"],
+        (AcpFlavor::Antigravity, Confined) => &["--mode", "accept-edits"],
+        (AcpFlavor::Antigravity, FullAccess) => &["--dangerously-skip-permissions"],
+        (AcpFlavor::OpenCode, Ask) => &["--agent", "plan"],
+        (AcpFlavor::OpenCode, FullAccess) => &["--auto"],
+        _ => &[],
+    };
+    let resume_flag = match flavor {
+        AcpFlavor::ClaudeCode => Some("--resume"),
+        AcpFlavor::Codex => Some("resume"),
+        AcpFlavor::Antigravity => Some("--conversation"),
+        AcpFlavor::OpenCode => Some("--session"),
+        _ => None,
+    };
+
+    let mut args: Vec<String> = permission.iter().map(|a| (*a).to_owned()).collect();
+    if let (Some(flag), Some(session_id)) = (resume_flag, options.resume_session_id) {
+        args.extend([flag.to_owned(), session_id.to_owned()]);
+    }
+    args
+}
+
+pub fn parse_cli_session_id(protocol: CliProtocol, raw: &str) -> Option<String> {
+    let key = match protocol {
+        CliProtocol::ClaudeStreamJson => "session_id",
+        CliProtocol::CodexJsonl => "thread_id",
+        CliProtocol::AntigravityStreamJson => "conversation_id",
+        CliProtocol::OpenCodeJson => "sessionID",
+        CliProtocol::GeminiStreamJson | CliProtocol::PiJson | CliProtocol::AcpJsonRpc => {
+            return None
+        }
+    };
+    serde_json::from_str::<Value>(raw.trim())
+        .ok()?
+        .get(key)?
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
 pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStreamEvent> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -592,6 +685,9 @@ pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStre
                         .or_else(|| msg.get("error").and_then(|e| e.get("message")))
                         .and_then(Value::as_str)
                         .unwrap_or("Codex CLI failed to complete the turn.");
+                    if message.starts_with("Reconnecting...") {
+                        return None;
+                    }
                     Some(CliStreamEvent::Error(message.to_owned()))
                 }
                 _ => None,
@@ -918,6 +1014,33 @@ fn friendly_cli_error(flavor: AcpFlavor, raw_err: &str) -> String {
     raw_err.trim().to_owned()
 }
 
+const CLI_EXIT_GRACE: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+pub struct CliTurn {
+    pub outcome: Result<TurnOutcome, CoreError>,
+    pub session_id: Option<String>,
+}
+
+struct CliFailure {
+    error: CoreError,
+    session_missing: bool,
+}
+
+impl From<CoreError> for CliFailure {
+    fn from(error: CoreError) -> Self {
+        Self { error, session_missing: false }
+    }
+}
+
+fn reports_missing_session(output: &str) -> bool {
+    output.lines().map(str::to_lowercase).any(|line| {
+        line.contains("no conversation found")
+            || line.contains("no rollout found")
+            || (line.contains("conversation \"") && line.contains("not found"))
+    })
+}
+
 pub struct AcpCliRuntime {
     live_tx: broadcast::Sender<LiveNotification>,
 }
@@ -945,16 +1068,15 @@ impl AcpCliRuntime {
 }
 
 fn format_crew_cli_prompt(
-    agent: &AgentProfile,
+    persona: Option<&AgentProfile>,
     user_text: &str,
     context_refs: &[ContextRef],
 ) -> String {
-    let soul = agent.system_soul.trim();
-    if soul.is_empty() && context_refs.is_empty() {
-        return user_text.to_owned();
-    }
     let mut prompt = String::new();
-    if !soul.is_empty() {
+    if let Some((agent, soul)) = persona
+        .map(|agent| (agent, agent.system_soul.trim()))
+        .filter(|(_, soul)| !soul.is_empty())
+    {
         prompt.push_str(&format!(
             "[Crew Persona: {} — {}]\n{}\n\n",
             agent.name, agent.title, soul
@@ -974,15 +1096,37 @@ fn format_crew_cli_prompt(
 #[async_trait]
 impl AgentRuntime for AcpCliRuntime {
     async fn run_turn(&self, input: TurnInput) -> Result<TurnOutcome, CoreError> {
+        self.run_session_turn(input, None).await.outcome
+    }
+}
+
+impl AcpCliRuntime {
+    pub async fn run_session_turn(&self, input: TurnInput, resume_session_id: Option<&str>) -> CliTurn {
+        let mut session_id = None;
+        let mut attempt = self.run_attempt(&input, resume_session_id, &mut session_id).await;
+        if resume_session_id.is_some() && matches!(&attempt, Err(f) if f.session_missing) {
+            session_id = None;
+            attempt = self.run_attempt(&input, None, &mut session_id).await;
+        }
+        CliTurn { outcome: attempt.map_err(|f| f.error), session_id }
+    }
+
+    async fn run_attempt(
+        &self,
+        input: &TurnInput,
+        resume_session_id: Option<&str>,
+        session_id: &mut Option<String>,
+    ) -> Result<TurnOutcome, CliFailure> {
         let flavor = input.agent.acp_flavor.unwrap_or(AcpFlavor::Generic);
-        let crew_prompt =
-            format_crew_cli_prompt(&input.agent, &input.user_text, &input.context_refs);
-        let invocation = build_cli_invocation(
+        let persona = if resume_session_id.is_none() { Some(&input.agent) } else { None };
+        let crew_prompt = format_crew_cli_prompt(persona, &input.user_text, &input.context_refs);
+        let invocation = build_cli_turn_invocation(
             flavor,
             input.agent.acp_command.as_deref(),
             &crew_prompt,
             &input.agent.workspace_dir,
             &input.agent.model_id,
+            CliTurnOptions { permission: input.agent.permission_level, resume_session_id },
         );
 
         let resolved_bin = resolve_binary_path(&invocation.bin)
@@ -1060,6 +1204,10 @@ impl AgentRuntime for AcpCliRuntime {
                 return Ok(TurnOutcome::Cancelled);
             }
 
+            if session_id.is_none() {
+                *session_id = parse_cli_session_id(invocation.protocol, &raw);
+            }
+
             if let Some(event) = parse_cli_stream_line(invocation.protocol, &raw) {
                 match event {
                     CliStreamEvent::TextDelta(delta) => {
@@ -1116,7 +1264,9 @@ impl AgentRuntime for AcpCliRuntime {
             }
         }
 
-        let _ = child.kill().await;
+        if tokio::time::timeout(CLI_EXIT_GRACE, child.wait()).await.is_err() {
+            let _ = child.kill().await;
+        }
         let mut stderr_text = String::new();
         if let Some(mut se) = stderr {
             let _ = se.read_to_string(&mut stderr_text).await;
@@ -1131,7 +1281,10 @@ impl AgentRuntime for AcpCliRuntime {
         });
 
         if let Some(err) = stream_err {
-            return Err(CoreError::runtime(friendly_cli_error(flavor, &err), false));
+            return Err(CliFailure {
+                session_missing: reports_missing_session(&err) || reports_missing_session(&stderr_text),
+                error: CoreError::runtime(friendly_cli_error(flavor, &err), false),
+            });
         }
 
         let final_text = if !collected_text.trim().is_empty() {
@@ -1154,10 +1307,10 @@ impl AgentRuntime for AcpCliRuntime {
         }
 
         if final_text.is_empty() && !stderr_text.trim().is_empty() {
-            return Err(CoreError::runtime(
-                friendly_cli_error(flavor, &stderr_text),
-                false,
-            ));
+            return Err(CliFailure {
+                session_missing: reports_missing_session(&stderr_text),
+                error: CoreError::runtime(friendly_cli_error(flavor, &stderr_text), false),
+            });
         }
 
         Ok(TurnOutcome::Reply {
@@ -1166,5 +1319,24 @@ impl AgentRuntime for AcpCliRuntime {
             input_tokens: 0,
             output_tokens: 0,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reports_missing_session;
+
+    #[test]
+    fn missing_session_is_recognised_in_each_cli_wording() {
+        for output in [
+            "No conversation found with session ID: 0000",
+            "Error: thread/resume: thread/resume failed: no rollout found for thread id 0000 (code -32600)",
+            "error: conversation \"0000\" not found",
+        ] {
+            assert!(reports_missing_session(output), "{output}");
+        }
+        for output in ["Individual quota reached.", "File not found: src/main.rs", ""] {
+            assert!(!reports_missing_session(output), "{output}");
+        }
     }
 }

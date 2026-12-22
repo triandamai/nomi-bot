@@ -289,6 +289,27 @@ impl NomiBotApp {
         cx.notify();
     }
 
+    pub fn pick_project_folder(&mut self, cx: &mut Context<Self>) {
+        let agent_id = self.state.selected_agent_id.clone();
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(folder) = paths.first() {
+                        app.state.set_project_folder(&agent_id, folder);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn pick_composer_attachments(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,

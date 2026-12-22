@@ -113,6 +113,7 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentPatch {
     pub name: Option<String>,
+    pub workspace_dir: Option<String>,
     pub title: Option<String>,
     pub accent_color: Option<String>,
     pub system_soul: Option<String>,

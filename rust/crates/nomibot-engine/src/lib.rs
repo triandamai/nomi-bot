@@ -15,9 +15,10 @@ use nomibot_plugins::{
 };
 use nomibot_scout::{run_routine, run_workflow, Clock, FollowUpWatcher, ScoutAgentPort, SystemClock};
 use nomibot_storage::{hash_token, now_ms, AgentTableSandbox, Storage};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
@@ -46,6 +47,17 @@ impl EngineConfig {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SavedCliSession {
+    flavor: Option<AcpFlavor>,
+    workspace_dir: String,
+    session_id: String,
+}
+
+fn cli_session_key(agent_id: &str, thread_id: &str) -> String {
+    format!("cli_session.{agent_id}.{thread_id}")
+}
+
 pub struct NomiBotEngine {
     pub config: EngineConfig,
     pub storage: Storage,
@@ -60,6 +72,7 @@ pub struct NomiBotEngine {
     live_tx: broadcast::Sender<LiveNotification>,
     phases: Arc<Mutex<HashMap<String, AgentPhase>>>,
     cancel_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    cli_turn_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     override_provider: Option<Arc<dyn LlmProvider>>,
     started_at_ms: u64,
     active_pairing: Arc<Mutex<Option<(String, u64)>>>,
@@ -120,6 +133,7 @@ impl NomiBotEngine {
             live_tx,
             phases: Arc::new(Mutex::new(HashMap::new())),
             cancel_flags: Arc::new(Mutex::new(HashMap::new())),
+            cli_turn_locks: Mutex::new(HashMap::new()),
             override_provider,
             started_at_ms: now_ms(),
             active_pairing: Arc::new(Mutex::new(None)),
@@ -317,6 +331,80 @@ impl NomiBotEngine {
             .clone()
     }
 
+    fn cli_turn_lock_for(&self, agent_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.cli_turn_locks.lock().unwrap();
+        locks.entry(agent_id.to_owned()).or_default().clone()
+    }
+
+    fn saved_cli_session(&self, agent: &AgentProfile, thread_id: &str) -> Option<String> {
+        if agent.acp_command.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+            return None;
+        }
+        let raw = self.storage.get_meta(&cli_session_key(&agent.id, thread_id)).ok()??;
+        let saved: SavedCliSession = serde_json::from_str(&raw).ok()?;
+        (saved.flavor == agent.acp_flavor && saved.workspace_dir == agent.workspace_dir)
+            .then_some(saved.session_id)
+    }
+
+    fn save_cli_session(&self, agent: &AgentProfile, thread_id: &str, session_id: String) {
+        let saved = SavedCliSession {
+            flavor: agent.acp_flavor,
+            workspace_dir: agent.workspace_dir.clone(),
+            session_id,
+        };
+        if let Ok(raw) = serde_json::to_string(&saved) {
+            let _ = self.storage.set_meta(&cli_session_key(&agent.id, thread_id), &raw);
+        }
+    }
+
+    async fn run_cli_turn(&self, input: TurnInput) -> Result<TurnOutcome, CoreError> {
+        let agent = input.agent.clone();
+        let thread_id = input.thread_id.clone();
+        let resume = self.saved_cli_session(&agent, &thread_id);
+        let turn = AcpCliRuntime::new(self.live_tx.clone())
+            .run_session_turn(input, resume.as_deref())
+            .await;
+        if let Some(session_id) = turn.session_id {
+            self.save_cli_session(&agent, &thread_id, session_id);
+        }
+        turn.outcome
+    }
+
+    async fn run_turn_for(&self, agent: &AgentProfile, input: TurnInput) -> Result<TurnOutcome, CoreError> {
+        if agent.runtime_kind == AgentRuntimeKind::AcpCli {
+            return self.run_cli_turn(input).await;
+        }
+        let provider = self.resolve_provider(&agent.provider_id, &agent.model_id)?;
+        NativeEngineRuntime::new(
+            self.storage.clone(),
+            provider,
+            Arc::new(LocalHashEmbedding::default()),
+            self.tools.clone(),
+            self.skills.clone(),
+            self.context.clone(),
+            self.live_tx.clone(),
+        )
+        .run_turn(input)
+        .await
+    }
+
+    fn require_agent(&self, agent_id: &str) -> Result<AgentProfile, CoreError> {
+        self.storage
+            .get_agent(agent_id)?
+            .ok_or_else(|| CoreError::not_found("agent", agent_id, "Agent not found."))
+    }
+
+    fn require_project_folder(&self, agent: &AgentProfile) -> Result<(), CoreError> {
+        let folder = Path::new(&agent.workspace_dir);
+        if folder.is_dir() || folder.starts_with(&self.config.data_dir) {
+            return Ok(());
+        }
+        Err(CoreError::validation(
+            Some("workspace_dir"),
+            format!("The project folder {} is no longer there. Choose another folder.", agent.workspace_dir),
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_agent_turn(
         self: &Arc<Self>,
@@ -347,11 +435,16 @@ impl NomiBotEngine {
         context_refs: Vec<ContextRef>,
         queue_item_id: Option<String>,
     ) -> Result<TurnOutcome, CoreError> {
-        let Some(agent) = self.storage.get_agent(agent_id)? else {
-            return Err(CoreError::not_found("agent", agent_id, "Agent not found."));
-        };
+        let mut agent = self.require_agent(agent_id)?;
         let cancel_flag = self.cancel_flag_for(agent_id);
         cancel_flag.store(false, Ordering::Relaxed);
+        let turn_lock = self.cli_turn_lock_for(agent_id);
+        let mut _turn = None;
+        if agent.runtime_kind == AgentRuntimeKind::AcpCli {
+            _turn = Some(turn_lock.lock().await);
+            agent = self.require_agent(agent_id)?;
+        }
+        let stopped_while_waiting = cancel_flag.load(Ordering::Relaxed);
         self.set_phase(agent_id, AgentPhase::Thinking);
 
         let input = TurnInput {
@@ -364,23 +457,12 @@ impl NomiBotEngine {
             cancel_flag,
         };
 
-        let result = match agent.runtime_kind {
-            AgentRuntimeKind::AcpCli => {
-                AcpCliRuntime::new(self.live_tx.clone()).run_turn(input).await
-            }
-            AgentRuntimeKind::Native => {
-                let provider = self.resolve_provider(&agent.provider_id, &agent.model_id)?;
-                let rt = NativeEngineRuntime::new(
-                    self.storage.clone(),
-                    provider,
-                    Arc::new(LocalHashEmbedding::default()),
-                    self.tools.clone(),
-                    self.skills.clone(),
-                    self.context.clone(),
-                    self.live_tx.clone(),
-                );
-                rt.run_turn(input).await
-            }
+        let result = if stopped_while_waiting {
+            Ok(TurnOutcome::Cancelled)
+        } else if let Err(missing_folder) = self.require_project_folder(&agent) {
+            Err(missing_folder)
+        } else {
+            self.run_turn_for(&agent, input).await
         };
 
         if let Some(qid) = queue_item_id {
@@ -526,6 +608,16 @@ impl NomiBotEngine {
                 let Some(mut agent) = self.storage.get_agent(&agent_id)? else {
                     return Err(CoreError::not_found("agent", agent_id, "Agent not found."));
                 };
+                if let Some(v) = patch.workspace_dir {
+                    let folder = Path::new(&v);
+                    if !folder.is_absolute() || !folder.is_dir() {
+                        return Err(CoreError::validation(
+                            Some("workspace_dir"),
+                            "Choose a folder that exists on this computer.",
+                        ));
+                    }
+                    agent.workspace_dir = v;
+                }
                 if let Some(v) = patch.name { agent.name = v; }
                 if let Some(v) = patch.title { agent.title = v; }
                 if let Some(v) = patch.accent_color { agent.accent_color = v; }

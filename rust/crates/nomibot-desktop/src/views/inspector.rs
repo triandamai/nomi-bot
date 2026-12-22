@@ -2,7 +2,7 @@ use gpui::{
     div, prelude::*, px, relative, AnyElement, ClipboardItem, Context, FontWeight, SharedString,
 };
 use gpui_component::IconName;
-use nomibot_core::{AcpFlavor, AgentRuntimeKind};
+use nomibot_core::{AcpFlavor, AgentRuntimeKind, PermissionLevel};
 
 use crate::ds::blocks::nv_agent_shape;
 use crate::ds::primitives::{
@@ -13,6 +13,7 @@ use crate::ds::shells::{nv_scroll_y_stretch, nv_top_bar};
 use crate::ds::tokens::{
     permission_label, phase_label, runtime_label, NomiTokens, R_PILL, TEXT_META,
 };
+use crate::state::permission_hint;
 use crate::NomiBotApp;
 
 impl NomiBotApp {
@@ -141,7 +142,6 @@ impl NomiBotApp {
         }
         if let Some(a) = agent {
             let rt = runtime_label(a.agent.runtime_kind, a.agent.acp_flavor);
-            let perm = permission_label(a.agent.permission_level);
 
             body = body
                 .child(
@@ -187,7 +187,6 @@ impl NomiBotApp {
                         .flex_col()
                         .gap(px(8.0))
                         .child(kv_line("Model", a.agent.model_id.clone(), &t))
-                        .child(kv_line("Permissions", perm, &t))
                         .child(kv_line(
                             "Memory",
                             if a.agent.uses_memory { "Enabled" } else { "Off" },
@@ -199,6 +198,109 @@ impl NomiBotApp {
                             &t,
                         )),
                 )
+                .child({
+                    let agent_id = a.agent.id.clone();
+                    let has_project = self.state.project_folder_name().is_some();
+                    nv_card(NvCardElevation::Flat, NvCardPadding::Sm, &t)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(section_title("Project folder", &t))
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .line_height(relative(1.5))
+                                .text_color(t.text_2)
+                                .child(if has_project {
+                                    a.agent.workspace_dir.clone()
+                                } else {
+                                    "Not set. This crew member works in its own folder.".into()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .child(
+                                    nv_button(
+                                        "insp-folder-choose",
+                                        if has_project { "Change folder" } else { "Choose folder" },
+                                        NvButtonVariant::Secondary,
+                                        NvButtonSize::Sm,
+                                        Some(IconName::Folder),
+                                        None,
+                                        &t,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pick_project_folder(cx);
+                                    })),
+                                )
+                                .when(has_project, |row| {
+                                    row.child(
+                                        nv_button(
+                                            "insp-folder-clear",
+                                            "Stop using it",
+                                            NvButtonVariant::Ghost,
+                                            NvButtonSize::Sm,
+                                            None,
+                                            None,
+                                            &t,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.state.clear_project_folder(&agent_id);
+                                            cx.notify();
+                                        })),
+                                    )
+                                }),
+                        )
+                })
+                .child({
+                    let current = a.agent.permission_level;
+                    let mut chips = div().flex().flex_wrap().gap(px(5.0));
+                    for level in [
+                        PermissionLevel::Ask,
+                        PermissionLevel::Confined,
+                        PermissionLevel::FullAccess,
+                    ] {
+                        let agent_id = a.agent.id.clone();
+                        let label = permission_label(level);
+                        chips = chips.child(
+                            nv_choice_chip(
+                                SharedString::from(format!("insp-perm-{label}")),
+                                label,
+                                None,
+                                current == level,
+                                &t,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.set_agent_permission(&agent_id, level);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    nv_card(NvCardElevation::Flat, NvCardPadding::Sm, &t)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(section_title("Permissions", &t))
+                        .child(chips)
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .line_height(relative(1.5))
+                                .text_color(if current == PermissionLevel::FullAccess {
+                                    t.warn
+                                } else {
+                                    t.text_3
+                                })
+                                .child(permission_hint(
+                                    a.agent.runtime_kind,
+                                    a.agent.acp_flavor,
+                                    current,
+                                )),
+                        )
+                })
                 .child({
                     let agent_id = a.agent.id.clone();
                     let active_flavor = if a.agent.runtime_kind == AgentRuntimeKind::AcpCli {
@@ -398,6 +500,14 @@ impl NomiBotApp {
             )
             .into_any_element()
     }
+}
+
+fn section_title(label: &'static str, t: &NomiTokens) -> gpui::Div {
+    div()
+        .text_size(px(TEXT_META))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.text_3)
+        .child(label)
 }
 
 fn kv_line(label: &'static str, value: impl Into<gpui::SharedString>, t: &NomiTokens) -> gpui::Div {

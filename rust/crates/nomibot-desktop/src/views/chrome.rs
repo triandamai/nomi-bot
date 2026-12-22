@@ -971,6 +971,22 @@ impl NomiBotApp {
                 })),
             )
             .child(
+                nv_button(
+                    "cmp-folder",
+                    self.state.project_folder_name().unwrap_or_else(|| "Choose folder".into()),
+                    NvButtonVariant::Secondary,
+                    NvButtonSize::Sm,
+                    Some(IconName::Folder),
+                    None,
+                    &t,
+                )
+                .max_w(px(180.0))
+                .overflow_hidden()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pick_project_folder(cx);
+                })),
+            )
+            .child(
                 div()
                     .id("cmp-model")
                     .px(px(9.0))

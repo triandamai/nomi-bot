@@ -1,5 +1,6 @@
 use nomibot_agent::{
-    detect_cli_subscriptions, subscription_specs, CliSubscriptionStatus, DiscoveredModel,
+    cli_follows_permission_level, detect_cli_subscriptions, subscription_specs,
+    CliSubscriptionStatus, DiscoveredModel,
 };
 use nomibot_core::*;
 use nomibot_engine::{EngineConfig, EngineGatewayAdapter, NomiBotEngine};
@@ -718,6 +719,62 @@ impl DesktopAppState {
                 .unwrap_or("Native API");
             self.toast_message = Some(format!("Switched crew member to {label}"));
         }
+    }
+
+    fn update_agent(&mut self, agent_id: &str, patch: AgentPatch) -> bool {
+        self.dispatch(Command::UpdateAgent { agent_id: agent_id.to_owned(), patch }).is_ok()
+    }
+
+    fn agent_name(&self, agent_id: &str) -> String {
+        self.overview
+            .iter()
+            .flat_map(|o| &o.agents)
+            .find(|a| a.agent.id == agent_id)
+            .map(|a| a.agent.name.clone())
+            .unwrap_or_else(|| "Crew member".into())
+    }
+
+    fn own_folder_root(&self) -> std::path::PathBuf {
+        self.engine.config.data_dir.join("workspaces")
+    }
+
+    pub fn project_folder_name(&self) -> Option<String> {
+        let folder = std::path::Path::new(&self.selected_agent()?.agent.workspace_dir);
+        if folder.starts_with(self.own_folder_root()) {
+            return None;
+        }
+        Some(folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned())
+    }
+
+    pub fn set_project_folder(&mut self, agent_id: &str, folder: &std::path::Path) {
+        let patch = AgentPatch {
+            workspace_dir: Some(folder.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        if self.update_agent(agent_id, patch) {
+            let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
+            self.toast_message = Some(format!("{} now works in {name}", self.agent_name(agent_id)));
+        }
+    }
+
+    pub fn clear_project_folder(&mut self, agent_id: &str) {
+        let folder = self.own_folder_root().join(agent_id);
+        let _ = std::fs::create_dir_all(&folder);
+        let patch = AgentPatch {
+            workspace_dir: Some(folder.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        if self.update_agent(agent_id, patch) {
+            self.toast_message =
+                Some(format!("{} now works in its own folder", self.agent_name(agent_id)));
+        }
+    }
+
+    pub fn set_agent_permission(&mut self, agent_id: &str, level: PermissionLevel) {
+        self.update_agent(
+            agent_id,
+            AgentPatch { permission_level: Some(level), ..Default::default() },
+        );
     }
 
     pub fn reopen_agent_setup_screen(&mut self) {
@@ -1632,6 +1689,30 @@ impl DesktopAppState {
     }
 }
 
+pub fn permission_hint(
+    runtime: AgentRuntimeKind,
+    flavor: Option<AcpFlavor>,
+    level: PermissionLevel,
+) -> &'static str {
+    let is_cli = runtime == AgentRuntimeKind::AcpCli;
+    if is_cli && !flavor.is_some_and(cli_follows_permission_level) {
+        return "This CLI uses its own permission settings.";
+    }
+    match (level, is_cli) {
+        (PermissionLevel::Ask, true) => "Reads the project and suggests a plan without changing files.",
+        (PermissionLevel::Ask, false) => "Asks before changing files or running commands.",
+        (PermissionLevel::Confined, true) => {
+            "Edits files in the project folder. The CLI's own rules decide the rest."
+        }
+        (PermissionLevel::Confined, false) => {
+            "Edits files in the project folder. Asks before running commands."
+        }
+        (PermissionLevel::FullAccess, _) => {
+            "Edits any file and runs any command without asking."
+        }
+    }
+}
+
 fn toggle_exclusive_panel(target: &mut bool, other: &mut bool) {
     let next = !*target;
     *target = next;
@@ -2169,6 +2250,64 @@ mod tests {
             assert_eq!(a.agent.runtime_kind, AgentRuntimeKind::AcpCli);
             assert_eq!(a.agent.acp_flavor, Some(AcpFlavor::ClaudeCode));
             assert_eq!(a.agent.model_id, "claude-opus-5-5-high");
+        }
+    }
+
+    #[test]
+    fn project_folder_is_set_named_and_reset_for_the_selected_crew_member() {
+        let mut state = DesktopAppState::boot_for_test();
+        let own_folder = state.selected_agent().unwrap().agent.workspace_dir.clone();
+        assert_eq!(state.project_folder_name(), None);
+
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("warung-kopi");
+        std::fs::create_dir(&project).unwrap();
+        state.set_project_folder("atlas", &project);
+        assert_eq!(state.selected_agent().unwrap().agent.workspace_dir, project.to_string_lossy());
+        assert_eq!(state.project_folder_name().as_deref(), Some("warung-kopi"));
+        assert_eq!(state.toast_message.as_deref(), Some("Atlas now works in warung-kopi"));
+
+        state.clear_project_folder("atlas");
+        assert_eq!(state.selected_agent().unwrap().agent.workspace_dir, own_folder);
+        assert_eq!(state.project_folder_name(), None);
+    }
+
+    #[test]
+    fn missing_project_folder_keeps_the_old_one_and_shows_why() {
+        let mut state = DesktopAppState::boot_for_test();
+        let before = state.selected_agent().unwrap().agent.workspace_dir.clone();
+        state.toast_message = None;
+        state.set_project_folder("atlas", std::path::Path::new("/no/such/folder"));
+        assert_eq!(state.selected_agent().unwrap().agent.workspace_dir, before);
+        assert_eq!(state.toast_message, None);
+        assert_eq!(
+            state.status_banner.as_deref(),
+            Some("Choose a folder that exists on this computer.")
+        );
+    }
+
+    #[test]
+    fn permission_level_changes_for_one_crew_member() {
+        let mut state = DesktopAppState::boot_for_test();
+        state.set_agent_permission("atlas", PermissionLevel::Ask);
+        let level = |id: &str| {
+            let agents = &state.overview.as_ref().unwrap().agents;
+            agents.iter().find(|a| a.agent.id == id).unwrap().agent.permission_level
+        };
+        assert_eq!(level("atlas"), PermissionLevel::Ask);
+        assert_eq!(level("forge"), PermissionLevel::Confined);
+    }
+
+    #[test]
+    fn permission_hint_says_what_the_selected_runtime_will_do() {
+        use AgentRuntimeKind::{AcpCli, Native};
+        let hint = |kind, flavor, level| permission_hint(kind, flavor, level);
+        let claude = Some(AcpFlavor::ClaudeCode);
+        assert!(hint(AcpCli, claude, PermissionLevel::Ask).contains("without changing"));
+        assert!(hint(Native, None, PermissionLevel::Ask).starts_with("Asks before"));
+        assert!(hint(AcpCli, claude, PermissionLevel::FullAccess).contains("without asking"));
+        for level in [PermissionLevel::Ask, PermissionLevel::Confined, PermissionLevel::FullAccess] {
+            assert!(hint(AcpCli, Some(AcpFlavor::GeminiCli), level).contains("its own permission settings"));
         }
     }
 
