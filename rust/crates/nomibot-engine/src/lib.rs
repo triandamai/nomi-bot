@@ -3,7 +3,10 @@
 //! The Scout, and the Remote Control Host Gateway.
 
 use async_trait::async_trait;
-use nomibot_agent::{make_assistant_message, AcpCliRuntime, AgentRuntime, NativeEngineRuntime, TurnInput, TurnOutcome};
+use nomibot_agent::{
+    make_assistant_message, AcpCliRuntime, AgentRuntime, NativeEngineRuntime, TurnInput,
+    TurnOutcome,
+};
 use nomibot_core::*;
 use nomibot_host_gateway::GatewayEnginePort;
 use nomibot_llm::{build_provider_from_config, FakeLlmProvider, LlmProvider, LocalHashEmbedding};
@@ -13,8 +16,10 @@ use nomibot_plugins::{
     ContextRegistry, InMemorySecretStore, IncomingMcpServer, SecretStore, SkillEngine,
     ToolRegistry,
 };
-use nomibot_scout::{run_routine, run_workflow, Clock, FollowUpWatcher, ScoutAgentPort, SystemClock};
-use nomibot_storage::{hash_token, now_ms, AgentTableSandbox, Storage};
+use nomibot_scout::{
+    run_routine, run_workflow, Clock, FollowUpWatcher, ScoutAgentPort, SystemClock,
+};
+use nomibot_storage::{hash_token, now_ms, AgentTableSandbox, ExecutionOperation, Storage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -79,7 +84,10 @@ pub struct NomiBotEngine {
 }
 
 impl NomiBotEngine {
-    pub fn open(config: EngineConfig, secrets: Arc<dyn SecretStore>) -> Result<Arc<Self>, CoreError> {
+    pub fn open(
+        config: EngineConfig,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Arc<Self>, CoreError> {
         let storage = Storage::open_at(&config.data_dir)?;
         Self::from_storage(config, storage, secrets, None)
     }
@@ -271,11 +279,107 @@ impl NomiBotEngine {
         match self.storage.append_event(event, now_ms()) {
             Ok(env) => {
                 let seq = env.seq;
-                let _ = self.events_tx.send(env);
+                self.publish_event(env);
                 seq
             }
             Err(_) => self.storage.latest_seq().unwrap_or(0),
         }
+    }
+
+    fn publish_event(&self, event: DomainEventEnvelope) {
+        let _ = self.events_tx.send(event);
+    }
+
+    fn publish_execution_operation<T>(&self, operation: ExecutionOperation<T>) -> T {
+        if let Some(event) = operation.event {
+            self.publish_event(event);
+        }
+        operation.value
+    }
+
+    pub fn enqueue_execution_attempt(
+        &self,
+        operation_id: &str,
+        task_id: &str,
+    ) -> Result<ExecutionAttempt, CoreError> {
+        let operation = self
+            .storage
+            .enqueue_execution_attempt(operation_id, task_id, now_ms())?;
+        Ok(self.publish_execution_operation(operation))
+    }
+
+    pub fn claim_next_execution(
+        &self,
+        operation_id: &str,
+        worker_id: &str,
+        lease_duration_ms: u64,
+    ) -> Result<Option<ExecutionAttempt>, CoreError> {
+        let operation = self.storage.claim_next_execution(
+            operation_id,
+            worker_id,
+            now_ms(),
+            lease_duration_ms,
+        )?;
+        Ok(self.publish_execution_operation(operation))
+    }
+
+    pub fn renew_execution_lease(
+        &self,
+        operation_id: &str,
+        attempt_id: &str,
+        worker_id: &str,
+        lease_generation: u64,
+        lease_duration_ms: u64,
+    ) -> Result<ExecutionAttempt, CoreError> {
+        let operation = self.storage.renew_execution_lease(
+            operation_id,
+            attempt_id,
+            worker_id,
+            lease_generation,
+            now_ms(),
+            lease_duration_ms,
+        )?;
+        Ok(self.publish_execution_operation(operation))
+    }
+
+    pub fn save_execution_checkpoint(
+        &self,
+        operation_id: &str,
+        attempt_id: &str,
+        worker_id: &str,
+        lease_generation: u64,
+        expected_revision: u64,
+        checkpoint: &Value,
+    ) -> Result<ExecutionAttempt, CoreError> {
+        let operation = self.storage.save_execution_checkpoint(
+            operation_id,
+            attempt_id,
+            worker_id,
+            lease_generation,
+            expected_revision,
+            checkpoint,
+            now_ms(),
+        )?;
+        Ok(self.publish_execution_operation(operation))
+    }
+
+    pub fn finish_execution_attempt(
+        &self,
+        operation_id: &str,
+        attempt_id: &str,
+        worker_id: &str,
+        lease_generation: u64,
+        status: ExecutionAttemptStatus,
+    ) -> Result<ExecutionAttempt, CoreError> {
+        let operation = self.storage.finish_execution_attempt(
+            operation_id,
+            attempt_id,
+            worker_id,
+            lease_generation,
+            status,
+            now_ms(),
+        )?;
+        Ok(self.publish_execution_operation(operation))
     }
 
     pub fn has_provider_secret(&self, key_name: &str) -> bool {
@@ -304,10 +408,18 @@ impl NomiBotEngine {
     }
 
     fn get_phase(&self, agent_id: &str) -> AgentPhase {
-        self.phases.lock().ok().and_then(|g| g.get(agent_id).copied()).unwrap_or(AgentPhase::Idle)
+        self.phases
+            .lock()
+            .ok()
+            .and_then(|g| g.get(agent_id).copied())
+            .unwrap_or(AgentPhase::Idle)
     }
 
-    fn resolve_provider(&self, provider_id: &str, model_id: &str) -> Result<Arc<dyn LlmProvider>, CoreError> {
+    fn resolve_provider(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<Arc<dyn LlmProvider>, CoreError> {
         if let Some(p) = &self.override_provider {
             return Ok(p.clone());
         }
@@ -316,7 +428,10 @@ impl NomiBotEngine {
             if !model_id.trim().is_empty() {
                 cfg.default_model = model_id.to_owned();
             }
-            let key = cfg.api_key_secret.as_deref().and_then(|k| self.secrets.read(k));
+            let key = cfg
+                .api_key_secret
+                .as_deref()
+                .and_then(|k| self.secrets.read(k));
             return build_provider_from_config(&cfg, key).map_err(CoreError::from);
         }
         Ok(Arc::new(FakeLlmProvider::from_texts([
@@ -337,10 +452,17 @@ impl NomiBotEngine {
     }
 
     fn saved_cli_session(&self, agent: &AgentProfile, thread_id: &str) -> Option<String> {
-        if agent.acp_command.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+        if agent
+            .acp_command
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty())
+        {
             return None;
         }
-        let raw = self.storage.get_meta(&cli_session_key(&agent.id, thread_id)).ok()??;
+        let raw = self
+            .storage
+            .get_meta(&cli_session_key(&agent.id, thread_id))
+            .ok()??;
         let saved: SavedCliSession = serde_json::from_str(&raw).ok()?;
         (saved.flavor == agent.acp_flavor && saved.workspace_dir == agent.workspace_dir)
             .then_some(saved.session_id)
@@ -353,7 +475,9 @@ impl NomiBotEngine {
             session_id,
         };
         if let Ok(raw) = serde_json::to_string(&saved) {
-            let _ = self.storage.set_meta(&cli_session_key(&agent.id, thread_id), &raw);
+            let _ = self
+                .storage
+                .set_meta(&cli_session_key(&agent.id, thread_id), &raw);
         }
     }
 
@@ -370,7 +494,11 @@ impl NomiBotEngine {
         turn.outcome
     }
 
-    async fn run_turn_for(&self, agent: &AgentProfile, input: TurnInput) -> Result<TurnOutcome, CoreError> {
+    async fn run_turn_for(
+        &self,
+        agent: &AgentProfile,
+        input: TurnInput,
+    ) -> Result<TurnOutcome, CoreError> {
         if agent.runtime_kind == AgentRuntimeKind::AcpCli {
             return self.run_cli_turn(input).await;
         }
@@ -401,7 +529,10 @@ impl NomiBotEngine {
         }
         Err(CoreError::validation(
             Some("workspace_dir"),
-            format!("The project folder {} is no longer there. Choose another folder.", agent.workspace_dir),
+            format!(
+                "The project folder {} is no longer there. Choose another folder.",
+                agent.workspace_dir
+            ),
         ))
     }
 
@@ -419,7 +550,15 @@ impl NomiBotEngine {
         let engine = self.clone();
         tokio::spawn(async move {
             let _ = engine
-                .execute_agent_turn(&agent_id, &conversation_id, &thread_id, &user_text, skill_tags, context_refs, queue_item_id)
+                .execute_agent_turn(
+                    &agent_id,
+                    &conversation_id,
+                    &thread_id,
+                    &user_text,
+                    skill_tags,
+                    context_refs,
+                    queue_item_id,
+                )
                 .await;
         });
     }
@@ -466,16 +605,28 @@ impl NomiBotEngine {
         };
 
         if let Some(qid) = queue_item_id {
-            let status = if result.is_ok() { QueueItemStatus::Completed } else { QueueItemStatus::Failed };
+            let status = if result.is_ok() {
+                QueueItemStatus::Completed
+            } else {
+                QueueItemStatus::Failed
+            };
             let _ = self.storage.set_queue_status(&qid, status);
-            self.emit_event(DomainEvent::QueueUpdated { agent_id: agent_id.to_owned() });
+            self.emit_event(DomainEvent::QueueUpdated {
+                agent_id: agent_id.to_owned(),
+            });
         }
 
         match result {
             Ok(outcome) => {
                 match &outcome {
                     TurnOutcome::Reply { text, blocks, .. } => {
-                        let msg = make_assistant_message(conversation_id, thread_id, &agent, text.clone(), blocks.clone());
+                        let msg = make_assistant_message(
+                            conversation_id,
+                            thread_id,
+                            &agent,
+                            text.clone(),
+                            blocks.clone(),
+                        );
                         let _ = self.storage.append_message(&msg);
                         self.set_phase(agent_id, AgentPhase::Idle);
                         self.emit_event(DomainEvent::MessagePosted {
@@ -484,8 +635,20 @@ impl NomiBotEngine {
                             message_id: msg.id,
                         });
                     }
-                    TurnOutcome::AwaitingApproval { request_id, tool_name, summary, blocks, .. } => {
-                        let msg = make_assistant_message(conversation_id, thread_id, &agent, summary.clone(), blocks.clone());
+                    TurnOutcome::AwaitingApproval {
+                        request_id,
+                        tool_name,
+                        summary,
+                        blocks,
+                        ..
+                    } => {
+                        let msg = make_assistant_message(
+                            conversation_id,
+                            thread_id,
+                            &agent,
+                            summary.clone(),
+                            blocks.clone(),
+                        );
                         let _ = self.storage.append_message(&msg);
                         self.set_phase(agent_id, AgentPhase::WaitingApproval);
                         self.emit_event(DomainEvent::ApprovalRequested {
@@ -500,8 +663,16 @@ impl NomiBotEngine {
                             message_id: msg.id,
                         });
                     }
-                    TurnOutcome::AwaitingAnswer { request_id, blocks, .. } => {
-                        let msg = make_assistant_message(conversation_id, thread_id, &agent, "Waiting for your answer.".into(), blocks.clone());
+                    TurnOutcome::AwaitingAnswer {
+                        request_id, blocks, ..
+                    } => {
+                        let msg = make_assistant_message(
+                            conversation_id,
+                            thread_id,
+                            &agent,
+                            "Waiting for your answer.".into(),
+                            blocks.clone(),
+                        );
                         let _ = self.storage.append_message(&msg);
                         self.set_phase(agent_id, AgentPhase::WaitingAnswer);
                         self.emit_event(DomainEvent::PromptRequested {
@@ -515,7 +686,10 @@ impl NomiBotEngine {
                             message_id: msg.id,
                         });
                     }
-                    TurnOutcome::HandOff { target_agent_id, task } => {
+                    TurnOutcome::HandOff {
+                        target_agent_id,
+                        task,
+                    } => {
                         self.set_phase(agent_id, AgentPhase::Idle);
                         let note = make_assistant_message(
                             conversation_id,
@@ -538,7 +712,10 @@ impl NomiBotEngine {
                             thread_id,
                             &agent,
                             "Stopped.".into(),
-                            vec![ContentBlock::Stopped { reason: "Stopped by user.".into(), tasks: vec![agent.name.clone()] }],
+                            vec![ContentBlock::Stopped {
+                                reason: "Stopped by user.".into(),
+                                tasks: vec![agent.name.clone()],
+                            }],
                         );
                         let _ = self.storage.append_message(&note);
                         self.emit_event(DomainEvent::MessagePosted {
@@ -552,7 +729,13 @@ impl NomiBotEngine {
             }
             Err(err) => {
                 self.set_phase(agent_id, AgentPhase::Failed);
-                let msg = make_assistant_message(conversation_id, thread_id, &agent, err.user_message().to_owned(), vec![]);
+                let msg = make_assistant_message(
+                    conversation_id,
+                    thread_id,
+                    &agent,
+                    err.user_message().to_owned(),
+                    vec![],
+                );
                 let _ = self.storage.append_message(&msg);
                 self.emit_event(DomainEvent::MessagePosted {
                     conversation_id: conversation_id.to_owned(),
@@ -564,10 +747,220 @@ impl NomiBotEngine {
         }
     }
 
-    pub async fn dispatch_command(self: &Arc<Self>, env: CommandEnvelope) -> Result<CommandOutcome, CoreError> {
+    pub async fn dispatch_command(
+        self: &Arc<Self>,
+        env: CommandEnvelope,
+    ) -> Result<CommandOutcome, CoreError> {
         env.validate()?;
         let now = now_ms();
         match env.command {
+            Command::CreateOrganization { name } => {
+                let (organization, _, event) = self.storage.create_organization(&name, now)?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Created {
+                        id: organization.id,
+                    },
+                })
+            }
+            Command::CreateDepartment {
+                organization_id,
+                name,
+                description,
+            } => {
+                let (department, event) =
+                    self.storage
+                        .create_department(&organization_id, &name, &description, now)?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Created { id: department.id },
+                })
+            }
+            Command::CreateProject {
+                organization_id,
+                department_id,
+                name,
+                description,
+            } => {
+                let (project, event) = self.storage.create_project(
+                    &organization_id,
+                    department_id.as_deref(),
+                    &name,
+                    &description,
+                    now,
+                )?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Created { id: project.id },
+                })
+            }
+            Command::SetProjectContext {
+                project_id,
+                expected_revision,
+                content,
+            } => {
+                let (context, event) = self.storage.update_project_context(
+                    &project_id,
+                    expected_revision,
+                    &content,
+                    now,
+                )?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Revision {
+                        revision: context.revision,
+                    },
+                })
+            }
+            Command::AddDepartmentAgent {
+                department_id,
+                agent_id,
+            } => {
+                let (_, event) =
+                    self.storage
+                        .add_department_agent(&department_id, &agent_id, now)?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Ack,
+                })
+            }
+            Command::AddDepartmentMember {
+                department_id,
+                member_id,
+                role,
+            } => {
+                let (_, event) =
+                    self.storage
+                        .add_department_member(&department_id, &member_id, &role, now)?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Ack,
+                })
+            }
+            Command::AddProjectAgent {
+                project_id,
+                agent_id,
+                role,
+            } => {
+                let (_, event) =
+                    self.storage
+                        .add_project_agent(&project_id, &agent_id, &role, now)?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Ack,
+                })
+            }
+            Command::AddProjectMember {
+                project_id,
+                member_id,
+                role,
+            } => {
+                let (_, event) =
+                    self.storage
+                        .add_project_member(&project_id, &member_id, &role, now)?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Ack,
+                })
+            }
+            Command::CreateTask {
+                project_id,
+                title,
+                description,
+                priority,
+                assignee,
+            } => {
+                let command = Command::CreateTask {
+                    project_id,
+                    title,
+                    description,
+                    priority,
+                    assignee,
+                };
+                let outcome = self
+                    .storage
+                    .apply_task_command(&env.command_id, &command, now)?;
+                if let Some(event) = outcome.event {
+                    self.publish_event(event);
+                }
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: outcome.committed_seq,
+                    result: outcome.result,
+                })
+            }
+            Command::AssignTask { task_id, assignee } => {
+                let command = Command::AssignTask { task_id, assignee };
+                let outcome = self
+                    .storage
+                    .apply_task_command(&env.command_id, &command, now)?;
+                if let Some(event) = outcome.event {
+                    self.publish_event(event);
+                }
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: outcome.committed_seq,
+                    result: outcome.result,
+                })
+            }
+            Command::SetTaskStatus { task_id, status } => {
+                let command = Command::SetTaskStatus { task_id, status };
+                let outcome = self
+                    .storage
+                    .apply_task_command(&env.command_id, &command, now)?;
+                if let Some(event) = outcome.event {
+                    self.publish_event(event);
+                }
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: outcome.committed_seq,
+                    result: outcome.result,
+                })
+            }
+            Command::AddTaskDependency {
+                task_id,
+                depends_on_task_id,
+            } => {
+                let command = Command::AddTaskDependency {
+                    task_id,
+                    depends_on_task_id,
+                };
+                let outcome = self
+                    .storage
+                    .apply_task_command(&env.command_id, &command, now)?;
+                if let Some(event) = outcome.event {
+                    self.publish_event(event);
+                }
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: outcome.committed_seq,
+                    result: outcome.result,
+                })
+            }
             Command::CreateAgent { draft } => {
                 let id = uuid::Uuid::new_v4().to_string();
                 let ws = draft
@@ -579,8 +972,16 @@ impl NomiBotEngine {
                     id: id.clone(),
                     name: draft.name,
                     title: draft.title,
-                    avatar_seed: if draft.avatar_seed.is_empty() { id.clone() } else { draft.avatar_seed },
-                    accent_color: if draft.accent_color.is_empty() { "#4F46E5".into() } else { draft.accent_color },
+                    avatar_seed: if draft.avatar_seed.is_empty() {
+                        id.clone()
+                    } else {
+                        draft.avatar_seed
+                    },
+                    accent_color: if draft.accent_color.is_empty() {
+                        "#4F46E5".into()
+                    } else {
+                        draft.accent_color
+                    },
                     system_soul: draft.system_soul,
                     base_soul_id: draft.base_soul_id,
                     workspace_dir: ws.to_string_lossy().to_string(),
@@ -601,8 +1002,15 @@ impl NomiBotEngine {
                 };
                 self.storage.upsert_agent(&profile)?;
                 self.storage.ensure_main_thread(&id)?;
-                let seq = self.emit_event(DomainEvent::AgentCreated { agent_id: id.clone(), name: profile.name });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Created { id } })
+                let seq = self.emit_event(DomainEvent::AgentCreated {
+                    agent_id: id.clone(),
+                    name: profile.name,
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Created { id },
+                })
             }
             Command::UpdateAgent { agent_id, patch } => {
                 let Some(mut agent) = self.storage.get_agent(&agent_id)? else {
@@ -618,38 +1026,81 @@ impl NomiBotEngine {
                     }
                     agent.workspace_dir = v;
                 }
-                if let Some(v) = patch.name { agent.name = v; }
-                if let Some(v) = patch.title { agent.title = v; }
-                if let Some(v) = patch.accent_color { agent.accent_color = v; }
-                if let Some(v) = patch.system_soul { agent.system_soul = v; }
-                if let Some(v) = patch.runtime_kind { agent.runtime_kind = v; }
-                if let Some(v) = patch.acp_flavor { agent.acp_flavor = Some(v); }
-                if let Some(v) = patch.acp_command { agent.acp_command = Some(v); }
-                if let Some(v) = patch.provider_id { agent.provider_id = v; }
-                if let Some(v) = patch.model_id { agent.model_id = v; }
-                if let Some(v) = patch.permission_level { agent.permission_level = v; }
-                if let Some(v) = patch.pinned { agent.pinned = v; }
-                if let Some(v) = patch.hidden { agent.hidden = v; }
-                if let Some(v) = patch.uses_memory { agent.uses_memory = v; }
-                if let Some(v) = patch.max_tool_turns { agent.max_tool_turns = v; }
-                if let Some(v) = patch.enabled_tools { agent.enabled_tools = v; }
-                if let Some(v) = patch.enabled_mcp_servers { agent.enabled_mcp_servers = v; }
+                if let Some(v) = patch.name {
+                    agent.name = v;
+                }
+                if let Some(v) = patch.title {
+                    agent.title = v;
+                }
+                if let Some(v) = patch.accent_color {
+                    agent.accent_color = v;
+                }
+                if let Some(v) = patch.system_soul {
+                    agent.system_soul = v;
+                }
+                if let Some(v) = patch.runtime_kind {
+                    agent.runtime_kind = v;
+                }
+                if let Some(v) = patch.acp_flavor {
+                    agent.acp_flavor = Some(v);
+                }
+                if let Some(v) = patch.acp_command {
+                    agent.acp_command = Some(v);
+                }
+                if let Some(v) = patch.provider_id {
+                    agent.provider_id = v;
+                }
+                if let Some(v) = patch.model_id {
+                    agent.model_id = v;
+                }
+                if let Some(v) = patch.permission_level {
+                    agent.permission_level = v;
+                }
+                if let Some(v) = patch.pinned {
+                    agent.pinned = v;
+                }
+                if let Some(v) = patch.hidden {
+                    agent.hidden = v;
+                }
+                if let Some(v) = patch.uses_memory {
+                    agent.uses_memory = v;
+                }
+                if let Some(v) = patch.max_tool_turns {
+                    agent.max_tool_turns = v;
+                }
+                if let Some(v) = patch.enabled_tools {
+                    agent.enabled_tools = v;
+                }
+                if let Some(v) = patch.enabled_mcp_servers {
+                    agent.enabled_mcp_servers = v;
+                }
                 agent.updated_at_ms = now;
                 self.storage.upsert_agent(&agent)?;
                 let seq = self.emit_event(DomainEvent::AgentUpdated { agent_id });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::DeleteAgent { agent_id } => {
                 self.storage.delete_agent(&agent_id)?;
                 let seq = self.emit_event(DomainEvent::AgentDeleted { agent_id });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::ExportAgentTemplate { agent_id } => {
                 let Some(agent) = self.storage.get_agent(&agent_id)? else {
                     return Err(CoreError::not_found("agent", agent_id, "Agent not found."));
                 };
                 if contains_probable_secret(&agent.system_soul) {
-                    return Err(CoreError::validation(Some("system_soul"), "Remove secrets from SOUL before exporting."));
+                    return Err(CoreError::validation(
+                        Some("system_soul"),
+                        "Remove secrets from SOUL before exporting.",
+                    ));
                 }
                 let tpl = AgentTemplate {
                     id: agent.id,
@@ -664,12 +1115,18 @@ impl NomiBotEngine {
                 Ok(CommandOutcome {
                     command_id: env.command_id,
                     committed_seq: self.storage.latest_seq().unwrap_or(0),
-                    result: CommandResult::ExportedJson { payload: serde_json::to_value(tpl).unwrap_or(Value::Null) },
+                    result: CommandResult::ExportedJson {
+                        payload: serde_json::to_value(tpl).unwrap_or(Value::Null),
+                    },
                 })
             }
             Command::ImportAgentTemplate { template_json } => {
-                let tpl: AgentTemplate = serde_json::from_str(&template_json)
-                    .map_err(|e| CoreError::validation(Some("template_json"), format!("Invalid template JSON: {e}")))?;
+                let tpl: AgentTemplate = serde_json::from_str(&template_json).map_err(|e| {
+                    CoreError::validation(
+                        Some("template_json"),
+                        format!("Invalid template JSON: {e}"),
+                    )
+                })?;
                 let id = uuid::Uuid::new_v4().to_string();
                 let ws = self.config.data_dir.join("workspaces").join(&id);
                 let _ = std::fs::create_dir_all(&ws);
@@ -699,19 +1156,40 @@ impl NomiBotEngine {
                 })?;
                 self.storage.ensure_main_thread(&id)?;
                 for sk in tpl.skills {
-                    let _ = self.skills.install_local_skill(&sk.slug, &sk.skill_md, &sk.references, Some(&id));
+                    let _ = self.skills.install_local_skill(
+                        &sk.slug,
+                        &sk.skill_md,
+                        &sk.references,
+                        Some(&id),
+                    );
                 }
-                let seq = self.emit_event(DomainEvent::AgentCreated { agent_id: id.clone(), name: tpl.name });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Created { id } })
+                let seq = self.emit_event(DomainEvent::AgentCreated {
+                    agent_id: id.clone(),
+                    name: tpl.name,
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Created { id },
+                })
             }
-            Command::SendMessage { target, text, mut skill_tags, context_refs, .. } => {
+            Command::SendMessage {
+                target,
+                text,
+                mut skill_tags,
+                context_refs,
+                ..
+            } => {
                 for tag in extract_skill_tags(&text) {
                     if !skill_tags.contains(&tag) {
                         skill_tags.push(tag);
                     }
                 }
                 let (agent_id, conv_id, thread_id) = match target {
-                    ConversationTarget::Agent { agent_id, thread_id } => {
+                    ConversationTarget::Agent {
+                        agent_id,
+                        thread_id,
+                    } => {
                         let tid = match thread_id {
                             Some(t) => t,
                             None => self.storage.ensure_main_thread(&agent_id)?,
@@ -724,8 +1202,13 @@ impl NomiBotEngine {
                             .list_channels()?
                             .into_iter()
                             .find(|c| c.id == channel_id)
-                            .ok_or_else(|| CoreError::not_found("channel", &channel_id, "Channel not found."))?;
-                        let owner = ch.owner_agent_id.or_else(|| ch.member_agent_ids.first().cloned()).unwrap_or_else(|| "atlas".into());
+                            .ok_or_else(|| {
+                                CoreError::not_found("channel", &channel_id, "Channel not found.")
+                            })?;
+                        let owner = ch
+                            .owner_agent_id
+                            .or_else(|| ch.member_agent_ids.first().cloned())
+                            .unwrap_or_else(|| "atlas".into());
                         (owner, channel_id.clone(), format!("ch-{channel_id}"))
                     }
                 };
@@ -741,7 +1224,8 @@ impl NomiBotEngine {
                     created_at_ms: now,
                 };
                 self.storage.append_message(&msg)?;
-                self.watcher.observe_user_message(&agent_id, &thread_id, &text);
+                self.watcher
+                    .observe_user_message(&agent_id, &thread_id, &text);
                 let q = self.storage.enqueue_item(
                     &agent_id,
                     &conv_id,
@@ -755,48 +1239,87 @@ impl NomiBotEngine {
                     thread_id: thread_id.clone(),
                     message_id: msg.id.clone(),
                 });
-                self.emit_event(DomainEvent::QueueUpdated { agent_id: agent_id.clone() });
-                self.spawn_agent_turn(agent_id, conv_id, thread_id.clone(), text, skill_tags, context_refs, Some(q.id.clone()));
+                self.emit_event(DomainEvent::QueueUpdated {
+                    agent_id: agent_id.clone(),
+                });
+                self.spawn_agent_turn(
+                    agent_id,
+                    conv_id,
+                    thread_id.clone(),
+                    text,
+                    skill_tags,
+                    context_refs,
+                    Some(q.id.clone()),
+                );
                 Ok(CommandOutcome {
                     command_id: env.command_id,
                     committed_seq: seq,
-                    result: CommandResult::MessageQueued { message_id: msg.id, queue_item_id: q.id, thread_id },
+                    result: CommandResult::MessageQueued {
+                        message_id: msg.id,
+                        queue_item_id: q.id,
+                        thread_id,
+                    },
                 })
             }
             Command::CreateThread { agent_id, title } => {
                 let id = self.storage.create_thread(&agent_id, &title, None, None)?;
                 let seq = self.emit_event(DomainEvent::AgentUpdated { agent_id });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Created { id } })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Created { id },
+                })
             }
-            Command::BranchThread { agent_id, from_message_id, title } => {
+            Command::BranchThread {
+                agent_id,
+                from_message_id,
+                title,
+            } => {
                 let t = title.unwrap_or_else(|| "Side thread".into());
-                let id = self.storage.create_thread(&agent_id, &t, None, Some(&from_message_id))?;
+                let id = self
+                    .storage
+                    .create_thread(&agent_id, &t, None, Some(&from_message_id))?;
                 let seq = self.emit_event(DomainEvent::AgentUpdated { agent_id });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Created { id } })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Created { id },
+                })
             }
-            Command::QueueControl { agent_id, item_id, action } => {
+            Command::QueueControl {
+                agent_id,
+                item_id,
+                action,
+            } => {
                 match action {
                     QueueAction::Pause => self.storage.pause_or_resume_queue(&agent_id, true)?,
                     QueueAction::Resume => self.storage.pause_or_resume_queue(&agent_id, false)?,
                     QueueAction::CancelItem => {
                         if let Some(id) = item_id {
-                            self.storage.set_queue_status(&id, QueueItemStatus::Cancelled)?;
+                            self.storage
+                                .set_queue_status(&id, QueueItemStatus::Cancelled)?;
                         }
                     }
                     QueueAction::ClearAll => self.storage.clear_queue(&agent_id)?,
                     QueueAction::MoveUp | QueueAction::MoveDown => {}
                 }
                 let seq = self.emit_event(DomainEvent::QueueUpdated { agent_id });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::StopAgent { scope } => {
                 match scope {
                     StopScope::Agent { agent_id } => {
-                        self.cancel_flag_for(&agent_id).store(true, Ordering::Relaxed);
+                        self.cancel_flag_for(&agent_id)
+                            .store(true, Ordering::Relaxed);
                         self.set_phase(&agent_id, AgentPhase::Stopped);
                     }
                     StopScope::ThisChat { conversation_id } => {
-                        self.cancel_flag_for(&conversation_id).store(true, Ordering::Relaxed);
+                        self.cancel_flag_for(&conversation_id)
+                            .store(true, Ordering::Relaxed);
                         self.set_phase(&conversation_id, AgentPhase::Stopped);
                     }
                     StopScope::Everything => {
@@ -812,30 +1335,65 @@ impl NomiBotEngine {
                         }
                     }
                 }
-                let seq = self.emit_event(DomainEvent::ResyncRequired { reason: "Agent stopped.".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                let seq = self.emit_event(DomainEvent::ResyncRequired {
+                    reason: "Agent stopped.".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
-            Command::ResolveApproval { request_id, decision } => {
-                let Some((agent_id, _tool)) = self.storage.resolve_approval(&request_id, decision)? else {
-                    return Err(CoreError::not_found("approval", request_id, "Approval already resolved or expired."));
+            Command::ResolveApproval {
+                request_id,
+                decision,
+            } => {
+                let Some((agent_id, _tool)) =
+                    self.storage.resolve_approval(&request_id, decision)?
+                else {
+                    return Err(CoreError::not_found(
+                        "approval",
+                        request_id,
+                        "Approval already resolved or expired.",
+                    ));
                 };
-                let new_status = if decision == ApprovalDecision::Decline { ApprovalStatus::Declined } else { ApprovalStatus::Accepted };
-                let _ = self.storage.update_approval_status_in_messages(&request_id, new_status);
+                let new_status = if decision == ApprovalDecision::Decline {
+                    ApprovalStatus::Declined
+                } else {
+                    ApprovalStatus::Accepted
+                };
+                let _ = self
+                    .storage
+                    .update_approval_status_in_messages(&request_id, new_status);
                 self.set_phase(&agent_id, AgentPhase::Idle);
                 let seq = self.emit_event(DomainEvent::ApprovalResolved {
                     request_id,
                     decision: format!("{decision:?}").to_lowercase(),
                 });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
-            Command::AnswerPrompt { request_id, answers } => {
+            Command::AnswerPrompt {
+                request_id,
+                answers,
+            } => {
                 let seq = self.emit_event(DomainEvent::ApprovalResolved {
                     request_id,
                     decision: serde_json::to_string(&answers).unwrap_or_default(),
                 });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
-            Command::CompactContext { agent_id, thread_id } => {
+            Command::CompactContext {
+                agent_id,
+                thread_id,
+            } => {
                 let tid = thread_id.unwrap_or_else(|| format!("main-{agent_id}"));
                 let seq = self.emit_event(DomainEvent::ContextCompacted {
                     agent_id,
@@ -846,10 +1404,17 @@ impl NomiBotEngine {
                 Ok(CommandOutcome {
                     command_id: env.command_id,
                     committed_seq: seq,
-                    result: CommandResult::Compacted { before_tokens: 0, after_tokens: 0 },
+                    result: CommandResult::Compacted {
+                        before_tokens: 0,
+                        after_tokens: 0,
+                    },
                 })
             }
-            Command::CreateChannel { name, topic, member_agent_ids } => {
+            Command::CreateChannel {
+                name,
+                topic,
+                member_agent_ids,
+            } => {
                 let id = uuid::Uuid::new_v4().to_string();
                 let owner = member_agent_ids.first().cloned();
                 self.storage.upsert_channel(&ChannelView {
@@ -862,93 +1427,199 @@ impl NomiBotEngine {
                     created_at_ms: now,
                     updated_at_ms: now,
                 })?;
-                let seq = self.emit_event(DomainEvent::ChannelUpdated { channel_id: id.clone() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Created { id } })
+                let seq = self.emit_event(DomainEvent::ChannelUpdated {
+                    channel_id: id.clone(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Created { id },
+                })
             }
-            Command::UpdateChannel { channel_id, name, topic, member_agent_ids, archived } => {
+            Command::UpdateChannel {
+                channel_id,
+                name,
+                topic,
+                member_agent_ids,
+                archived,
+            } => {
                 let mut ch = self
                     .storage
                     .list_channels()?
                     .into_iter()
                     .find(|c| c.id == channel_id)
-                    .ok_or_else(|| CoreError::not_found("channel", &channel_id, "Channel not found."))?;
-                if let Some(v) = name { ch.name = v; }
-                if let Some(v) = topic { ch.topic = v; }
-                if let Some(v) = member_agent_ids { ch.member_agent_ids = v; }
-                if let Some(v) = archived { ch.archived = v; }
+                    .ok_or_else(|| {
+                        CoreError::not_found("channel", &channel_id, "Channel not found.")
+                    })?;
+                if let Some(v) = name {
+                    ch.name = v;
+                }
+                if let Some(v) = topic {
+                    ch.topic = v;
+                }
+                if let Some(v) = member_agent_ids {
+                    ch.member_agent_ids = v;
+                }
+                if let Some(v) = archived {
+                    ch.archived = v;
+                }
                 ch.updated_at_ms = now;
                 self.storage.upsert_channel(&ch)?;
                 let seq = self.emit_event(DomainEvent::ChannelUpdated { channel_id });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
-            Command::ReassignChannelOwner { channel_id, agent_id } => {
+            Command::ReassignChannelOwner {
+                channel_id,
+                agent_id,
+            } => {
                 let mut ch = self
                     .storage
                     .list_channels()?
                     .into_iter()
                     .find(|c| c.id == channel_id)
-                    .ok_or_else(|| CoreError::not_found("channel", &channel_id, "Channel not found."))?;
+                    .ok_or_else(|| {
+                        CoreError::not_found("channel", &channel_id, "Channel not found.")
+                    })?;
                 ch.owner_agent_id = Some(agent_id);
                 ch.updated_at_ms = now;
                 self.storage.upsert_channel(&ch)?;
                 let seq = self.emit_event(DomainEvent::ChannelUpdated { channel_id });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::UpdateScoutConfig { patch } => {
                 let mut cfg = self.storage.load_scout_config()?;
-                if let Some(v) = patch.enabled { cfg.enabled = v; }
-                if let Some(v) = patch.topic_deadlines { cfg.topic_deadlines = v; }
-                if let Some(v) = patch.topic_replies { cfg.topic_replies = v; }
-                if let Some(v) = patch.topic_next_steps { cfg.topic_next_steps = v; }
-                if let Some(v) = patch.topic_ideas { cfg.topic_ideas = v; }
-                if let Some(v) = patch.alert_window_start_hour { cfg.alert_window_start_hour = v; }
-                if let Some(v) = patch.alert_window_end_hour { cfg.alert_window_end_hour = v; }
-                if let Some(v) = patch.daily_review_cap { cfg.daily_review_cap = v; }
-                if let Some(v) = patch.skill_learning_enabled { cfg.skill_learning_enabled = v; }
-                if let Some(v) = patch.notify_enabled { cfg.notify_enabled = v; }
+                if let Some(v) = patch.enabled {
+                    cfg.enabled = v;
+                }
+                if let Some(v) = patch.topic_deadlines {
+                    cfg.topic_deadlines = v;
+                }
+                if let Some(v) = patch.topic_replies {
+                    cfg.topic_replies = v;
+                }
+                if let Some(v) = patch.topic_next_steps {
+                    cfg.topic_next_steps = v;
+                }
+                if let Some(v) = patch.topic_ideas {
+                    cfg.topic_ideas = v;
+                }
+                if let Some(v) = patch.alert_window_start_hour {
+                    cfg.alert_window_start_hour = v;
+                }
+                if let Some(v) = patch.alert_window_end_hour {
+                    cfg.alert_window_end_hour = v;
+                }
+                if let Some(v) = patch.daily_review_cap {
+                    cfg.daily_review_cap = v;
+                }
+                if let Some(v) = patch.skill_learning_enabled {
+                    cfg.skill_learning_enabled = v;
+                }
+                if let Some(v) = patch.notify_enabled {
+                    cfg.notify_enabled = v;
+                }
                 self.storage.save_scout_config(&cfg)?;
                 let seq = self.emit_event(DomainEvent::ScoutConfigUpdated);
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::ActOnFollowUp { item_id, action } => {
                 self.watcher.act(&item_id, action)?;
                 let seq = self.emit_event(DomainEvent::FollowUpChanged { item_id });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::UpsertRoutine { routine } => {
                 self.storage.upsert_routine(&routine)?;
-                let seq = self.emit_event(DomainEvent::RoutineUpdated { routine_id: routine.id });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                let seq = self.emit_event(DomainEvent::RoutineUpdated {
+                    routine_id: routine.id,
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::DeleteRoutine { routine_id } => {
                 self.storage.delete_routine(&routine_id)?;
                 let seq = self.emit_event(DomainEvent::RoutineUpdated { routine_id });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
-            Command::RunRoutineNow { routine_id, payload } => {
+            Command::RunRoutineNow {
+                routine_id,
+                payload,
+            } => {
                 let routine = self
                     .storage
                     .list_routines()?
                     .into_iter()
                     .find(|r| r.id == routine_id)
-                    .ok_or_else(|| CoreError::not_found("routine", &routine_id, "Routine not found."))?;
-                let run = run_routine(&self.storage, &SystemClock, self.as_ref(), &routine, payload.as_deref()).await?;
+                    .ok_or_else(|| {
+                        CoreError::not_found("routine", &routine_id, "Routine not found.")
+                    })?;
+                let run = run_routine(
+                    &self.storage,
+                    &SystemClock,
+                    self.as_ref(),
+                    &routine,
+                    payload.as_deref(),
+                )
+                .await?;
                 let seq = self.emit_event(DomainEvent::RoutineRunFinished {
                     run_id: run.id.clone(),
                     routine_id,
                     status: run.status,
                 });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::RoutineTriggered { run_id: run.id } })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::RoutineTriggered { run_id: run.id },
+                })
             }
-            Command::SaveWorkflow { graph, expected_revision } => {
+            Command::SaveWorkflow {
+                graph,
+                expected_revision,
+            } => {
                 let saved = self.storage.save_workflow(&graph, expected_revision)?;
-                let seq = self.emit_event(DomainEvent::WorkflowUpdated { workflow_id: saved.id.clone(), revision: saved.revision });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Created { id: saved.id } })
+                let seq = self.emit_event(DomainEvent::WorkflowUpdated {
+                    workflow_id: saved.id.clone(),
+                    revision: saved.revision,
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Created { id: saved.id },
+                })
             }
             Command::DeleteWorkflow { workflow_id } => {
                 self.storage.delete_workflow(&workflow_id)?;
-                let seq = self.emit_event(DomainEvent::WorkflowUpdated { workflow_id, revision: 0 });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                let seq = self.emit_event(DomainEvent::WorkflowUpdated {
+                    workflow_id,
+                    revision: 0,
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::RunWorkflow { workflow_id, input } => {
                 let wf = self
@@ -956,17 +1627,27 @@ impl NomiBotEngine {
                     .list_workflows()?
                     .into_iter()
                     .find(|w| w.id == workflow_id)
-                    .ok_or_else(|| CoreError::not_found("workflow", &workflow_id, "Workflow not found."))?;
-                let run = run_workflow(&self.storage, &SystemClock, self.as_ref(), &wf, input).await?;
+                    .ok_or_else(|| {
+                        CoreError::not_found("workflow", &workflow_id, "Workflow not found.")
+                    })?;
+                let run =
+                    run_workflow(&self.storage, &SystemClock, self.as_ref(), &wf, input).await?;
                 let seq = self.emit_event(DomainEvent::WorkflowRunUpdated {
                     run_id: run.id.clone(),
                     workflow_id,
                     status: run.status,
                 });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::WorkflowStarted { run_id: run.id } })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::WorkflowStarted { run_id: run.id },
+                })
             }
             Command::UpsertProvider { provider } => {
-                if let (Some(key_name), Some(secret_val)) = (provider.api_key_secret.as_deref(), provider.api_key_inline.as_deref()) {
+                if let (Some(key_name), Some(secret_val)) = (
+                    provider.api_key_secret.as_deref(),
+                    provider.api_key_inline.as_deref(),
+                ) {
                     if !secret_val.trim().is_empty() {
                         self.secrets.write(key_name, secret_val);
                     }
@@ -976,34 +1657,72 @@ impl NomiBotEngine {
                     stored.api_key_inline = None;
                 }
                 self.storage.upsert_provider(&stored)?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "providers".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "providers".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::DeleteProvider { provider_id } => {
                 self.storage.delete_provider(&provider_id)?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "providers".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "providers".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::UpsertMcpServer { config } => {
                 let mut saved = config.clone();
-                if let Ok(count) = sync_mcp_server_tools(&self.tools, config, self.http.clone(), self.secrets.clone()).await {
+                if let Ok(count) = sync_mcp_server_tools(
+                    &self.tools,
+                    config,
+                    self.http.clone(),
+                    self.secrets.clone(),
+                )
+                .await
+                {
                     saved.discovered_tools = count;
                 }
                 self.storage.upsert_mcp_server(&saved)?;
                 let seq = self.emit_event(DomainEvent::PluginsChanged { area: "mcp".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::DeleteMcpServer { server_id } => {
                 self.tools.clear_by_source(&format!("mcp:{server_id}"));
                 self.storage.delete_mcp_server(&server_id)?;
                 let seq = self.emit_event(DomainEvent::PluginsChanged { area: "mcp".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::UpsertCustomTool { manifest } => {
-                register_custom_tool(&self.tools, manifest.clone(), self.http.clone(), self.secrets.clone())?;
+                register_custom_tool(
+                    &self.tools,
+                    manifest.clone(),
+                    self.http.clone(),
+                    self.secrets.clone(),
+                )?;
                 self.storage.upsert_custom_tool(&manifest)?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "tools".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Created { id: manifest.id } })
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "tools".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Created { id: manifest.id },
+                })
             }
             Command::DeleteCustomTool { tool_id } => {
                 let tools = self.storage.list_custom_tools()?;
@@ -1011,54 +1730,129 @@ impl NomiBotEngine {
                     self.tools.unregister(&t.name);
                 }
                 self.storage.delete_custom_tool(&tool_id)?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "tools".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "tools".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
-            Command::InstallSkill { slug, skill_md, references, agent_id } => {
-                self.skills.install_local_skill(&slug, &skill_md, &references, agent_id.as_deref())?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "skills".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+            Command::InstallSkill {
+                slug,
+                skill_md,
+                references,
+                agent_id,
+            } => {
+                self.skills.install_local_skill(
+                    &slug,
+                    &skill_md,
+                    &references,
+                    agent_id.as_deref(),
+                )?;
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "skills".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
-            Command::ToggleSkill { slug, agent_id, enabled } => {
-                self.storage.toggle_skill(&slug, agent_id.as_deref(), enabled)?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "skills".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+            Command::ToggleSkill {
+                slug,
+                agent_id,
+                enabled,
+            } => {
+                self.storage
+                    .toggle_skill(&slug, agent_id.as_deref(), enabled)?;
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "skills".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::DeleteSkill { slug, agent_id } => {
                 self.storage.delete_skill(&slug, agent_id.as_deref())?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "skills".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "skills".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::InstallPluginBundle { bundle, .. } => {
-                install_plugin_bundle(&self.storage, &self.tools, &self.skills, self.http.clone(), self.secrets.clone(), bundle).await?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "bundles".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                install_plugin_bundle(
+                    &self.storage,
+                    &self.tools,
+                    &self.skills,
+                    self.http.clone(),
+                    self.secrets.clone(),
+                    bundle,
+                )
+                .await?;
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "bundles".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::UninstallPluginBundle { slug } => {
                 uninstall_plugin_bundle(&self.storage, &self.tools, &slug)?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "bundles".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "bundles".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::UpsertMcpServerGrant { mut grant } => {
                 if grant.token_hash.is_none() {
                     let raw = format!("nbm_{}", uuid::Uuid::new_v4().simple());
                     grant.token_hash = Some(hash_token(&raw));
                     self.storage.upsert_mcp_grant(&grant)?;
-                    let seq = self.emit_event(DomainEvent::PluginsChanged { area: "mcp_grants".into() });
+                    let seq = self.emit_event(DomainEvent::PluginsChanged {
+                        area: "mcp_grants".into(),
+                    });
                     return Ok(CommandOutcome {
                         command_id: env.command_id,
                         committed_seq: seq,
-                        result: CommandResult::ExportedJson { payload: json!({"grant_id": grant.id, "token": raw}) },
+                        result: CommandResult::ExportedJson {
+                            payload: json!({"grant_id": grant.id, "token": raw}),
+                        },
                     });
                 }
                 self.storage.upsert_mcp_grant(&grant)?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "mcp_grants".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "mcp_grants".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::RevokeMcpServerGrant { grant_id } => {
                 self.storage.revoke_mcp_grant(&grant_id)?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "mcp_grants".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "mcp_grants".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::UpsertMemory { draft } => {
                 let id = draft.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -1076,24 +1870,40 @@ impl NomiBotEngine {
                 };
                 self.storage.upsert_memory(&item, None)?;
                 let seq = self.emit_event(DomainEvent::MemoryChanged);
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Created { id } })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Created { id },
+                })
             }
             Command::DeleteMemory { memory_id } => {
                 self.storage.delete_memory(&memory_id)?;
                 let seq = self.emit_event(DomainEvent::MemoryChanged);
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::ConfigureMemoryBackend { config } => {
                 self.storage.save_memory_backend_config(&config)?;
                 let seq = self.emit_event(DomainEvent::MemoryChanged);
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
-            Command::ConfigureContextProvider { provider_id, enabled, priority, token_budget, config } => {
+            Command::ConfigureContextProvider {
+                provider_id,
+                enabled,
+                priority,
+                token_budget,
+                config,
+            } => {
                 let mut existing = self.context.list_views(&self.storage);
-                let mut cp = existing
-                    .drain(..)
-                    .find(|v| v.id == provider_id)
-                    .unwrap_or(ContextProviderView {
+                let mut cp = existing.drain(..).find(|v| v.id == provider_id).unwrap_or(
+                    ContextProviderView {
                         id: provider_id.clone(),
                         name: provider_id,
                         description: String::new(),
@@ -1101,19 +1911,37 @@ impl NomiBotEngine {
                         priority: 50,
                         token_budget: 800,
                         config: json!({}),
-                    });
+                    },
+                );
                 cp.enabled = enabled;
-                if let Some(p) = priority { cp.priority = p; }
-                if let Some(b) = token_budget { cp.token_budget = b; }
-                if let Some(c) = config { cp.config = c; }
+                if let Some(p) = priority {
+                    cp.priority = p;
+                }
+                if let Some(b) = token_budget {
+                    cp.token_budget = b;
+                }
+                if let Some(c) = config {
+                    cp.config = c;
+                }
                 self.storage.upsert_context_provider(&cp)?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "context".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "context".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::GeneratePairingToken { label } => {
-                let code = format!("{:04}-{:04}", fastrand::u16(1000..9999), fastrand::u16(1000..9999));
+                let code = format!(
+                    "{:04}-{:04}",
+                    fastrand::u16(1000..9999),
+                    fastrand::u16(1000..9999)
+                );
                 let expires_at_ms = now + 10 * 60_000;
-                self.storage.create_pairing_code(&code, label.as_deref(), expires_at_ms)?;
+                self.storage
+                    .create_pairing_code(&code, label.as_deref(), expires_at_ms)?;
                 if let Ok(mut g) = self.active_pairing.lock() {
                     *g = Some((code.clone(), expires_at_ms));
                 }
@@ -1121,26 +1949,45 @@ impl NomiBotEngine {
                 Ok(CommandOutcome {
                     command_id: env.command_id,
                     committed_seq: seq,
-                    result: CommandResult::PairingCode { code, expires_at_ms },
+                    result: CommandResult::PairingCode {
+                        code,
+                        expires_at_ms,
+                    },
                 })
             }
             Command::RevokePairedDevice { device_id } => {
                 self.storage.revoke_paired_device(&device_id)?;
                 let seq = self.emit_event(DomainEvent::PairingChanged);
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
             Command::QueryAgentTable { agent_id, sql } => {
-                let (columns, rows, truncated) = AgentTableSandbox::query_read_only(self.storage.data_dir(), &agent_id, &sql)?;
+                let (columns, rows, truncated) =
+                    AgentTableSandbox::query_read_only(self.storage.data_dir(), &agent_id, &sql)?;
                 Ok(CommandOutcome {
                     command_id: env.command_id,
                     committed_seq: self.storage.latest_seq().unwrap_or(0),
-                    result: CommandResult::TableQuery { columns, rows, truncated },
+                    result: CommandResult::TableQuery {
+                        columns,
+                        rows,
+                        truncated,
+                    },
                 })
             }
             Command::AcceptSkillSuggestion { slug, skill_md, .. } => {
-                self.skills.install_local_skill(&slug, &skill_md, &[], None)?;
-                let seq = self.emit_event(DomainEvent::PluginsChanged { area: "skills".into() });
-                Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
+                self.skills
+                    .install_local_skill(&slug, &skill_md, &[], None)?;
+                let seq = self.emit_event(DomainEvent::PluginsChanged {
+                    area: "skills".into(),
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Ack,
+                })
             }
         }
     }
@@ -1149,34 +1996,134 @@ impl NomiBotEngine {
         let as_of_seq = self.storage.latest_seq().unwrap_or(0);
         let captured_at_ms = now_ms();
         let data = match query {
+            SnapshotQuery::OrganizationList => {
+                SnapshotData::OrganizationList(OrganizationListSnapshot {
+                    organizations: self.storage.list_organizations()?,
+                })
+            }
+            SnapshotQuery::DepartmentList { organization_id } => {
+                SnapshotData::DepartmentList(DepartmentListSnapshot {
+                    departments: self.storage.list_departments(&organization_id)?,
+                })
+            }
+            SnapshotQuery::DepartmentDetail { department_id } => {
+                let department = self
+                    .storage
+                    .get_department(&department_id)?
+                    .ok_or_else(|| {
+                        CoreError::not_found("department", &department_id, "Department not found.")
+                    })?;
+                SnapshotData::DepartmentDetail(DepartmentDetailSnapshot {
+                    participants: self.storage.list_department_participants(&department_id)?,
+                    department,
+                })
+            }
+            SnapshotQuery::ProjectList { organization_id } => {
+                SnapshotData::ProjectList(ProjectListSnapshot {
+                    projects: self.storage.list_projects(&organization_id)?,
+                })
+            }
+            SnapshotQuery::ProjectDetail { project_id } => {
+                let project = self.storage.get_project(&project_id)?.ok_or_else(|| {
+                    CoreError::not_found("project", &project_id, "Project not found.")
+                })?;
+                SnapshotData::ProjectDetail(ProjectDetailSnapshot {
+                    context: self.storage.get_project_context(&project_id)?,
+                    participants: self.storage.list_project_participants(&project_id)?,
+                    project,
+                })
+            }
+            SnapshotQuery::ProjectTasks { project_id } => {
+                SnapshotData::ProjectTasks(TaskListSnapshot {
+                    tasks: self.storage.list_tasks(&project_id)?,
+                })
+            }
+            SnapshotQuery::TaskDetail { task_id } => {
+                let task = self
+                    .storage
+                    .get_task(&task_id)?
+                    .ok_or_else(|| CoreError::not_found("task", &task_id, "Task not found."))?;
+                SnapshotData::TaskDetail(TaskDetailSnapshot {
+                    dependencies: self.storage.list_task_dependencies(&task_id)?,
+                    dependents: self.storage.list_task_dependents(&task_id)?,
+                    task,
+                })
+            }
             SnapshotQuery::WorkspaceOverview => {
                 let agents = self.agent_summaries()?;
                 let channels = self.storage.list_channels()?;
                 let scout = self.watcher.build_dashboard()?;
                 SnapshotData::WorkspaceOverview(WorkspaceOverviewSnapshot {
                     host_name: self.config.host_name.clone(),
-                    pending_approvals_total: self.storage.count_pending_approvals(None).unwrap_or(0),
-                    paired_devices_count: self.storage.list_paired_devices().map(|d| d.into_iter().filter(|x| !x.revoked).count() as u32).unwrap_or(0),
-                    providers_configured: self.storage.list_providers().map(|p| p.len() as u32).unwrap_or(0),
-                    mcp_servers_count: self.storage.list_mcp_servers().map(|m| m.len() as u32).unwrap_or(0),
+                    pending_approvals_total: self
+                        .storage
+                        .count_pending_approvals(None)
+                        .unwrap_or(0),
+                    paired_devices_count: self
+                        .storage
+                        .list_paired_devices()
+                        .map(|d| d.into_iter().filter(|x| !x.revoked).count() as u32)
+                        .unwrap_or(0),
+                    providers_configured: self
+                        .storage
+                        .list_providers()
+                        .map(|p| p.len() as u32)
+                        .unwrap_or(0),
+                    mcp_servers_count: self
+                        .storage
+                        .list_mcp_servers()
+                        .map(|m| m.len() as u32)
+                        .unwrap_or(0),
                     skills_count: self.skills.list_skills(None, None).len() as u32,
-                    custom_tools_count: self.storage.list_custom_tools().map(|t| t.len() as u32).unwrap_or(0),
+                    custom_tools_count: self
+                        .storage
+                        .list_custom_tools()
+                        .map(|t| t.len() as u32)
+                        .unwrap_or(0),
                     scout_today_count: scout.today.len() as u32,
                     agents,
                     channels,
                 })
             }
-            SnapshotQuery::AgentList => SnapshotData::AgentList(AgentListSnapshot { agents: self.agent_summaries()? }),
-            SnapshotQuery::Conversation { conversation_id, thread_id, limit } => {
-                let is_channel = self.storage.list_channels().unwrap_or_default().iter().any(|c| c.id == conversation_id);
+            SnapshotQuery::AgentList => SnapshotData::AgentList(AgentListSnapshot {
+                agents: self.agent_summaries()?,
+            }),
+            SnapshotQuery::Conversation {
+                conversation_id,
+                thread_id,
+                limit,
+            } => {
+                let is_channel = self
+                    .storage
+                    .list_channels()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|c| c.id == conversation_id);
                 let tid = match thread_id {
                     Some(t) => t,
                     None if is_channel => format!("ch-{conversation_id}"),
-                    None => self.storage.ensure_main_thread(&conversation_id).unwrap_or_else(|_| format!("main-{conversation_id}")),
+                    None => self
+                        .storage
+                        .ensure_main_thread(&conversation_id)
+                        .unwrap_or_else(|_| format!("main-{conversation_id}")),
                 };
-                let threads = if is_channel { vec![] } else { self.storage.list_threads(&conversation_id).unwrap_or_default() };
-                let messages = self.storage.list_messages(&conversation_id, &tid, limit.unwrap_or(100))?;
-                let queue = if is_channel { vec![] } else { self.storage.list_queue(&conversation_id).unwrap_or_default() };
+                let threads = if is_channel {
+                    vec![]
+                } else {
+                    self.storage
+                        .list_threads(&conversation_id)
+                        .unwrap_or_default()
+                };
+                let messages =
+                    self.storage
+                        .list_messages(&conversation_id, &tid, limit.unwrap_or(100))?;
+                let queue = if is_channel {
+                    vec![]
+                } else {
+                    self.storage
+                        .list_queue(&conversation_id)
+                        .unwrap_or_default()
+                };
                 let phase = self.get_phase(&conversation_id);
                 SnapshotData::Conversation(ConversationSnapshot {
                     conversation_id,
@@ -1190,8 +2137,12 @@ impl NomiBotEngine {
                     phase,
                 })
             }
-            SnapshotQuery::ChannelList => SnapshotData::ChannelList(ChannelListSnapshot { channels: self.storage.list_channels()? }),
-            SnapshotQuery::ScoutDashboard => SnapshotData::ScoutDashboard(self.watcher.build_dashboard()?),
+            SnapshotQuery::ChannelList => SnapshotData::ChannelList(ChannelListSnapshot {
+                channels: self.storage.list_channels()?,
+            }),
+            SnapshotQuery::ScoutDashboard => {
+                SnapshotData::ScoutDashboard(self.watcher.build_dashboard()?)
+            }
             SnapshotQuery::WorkflowList => SnapshotData::WorkflowList(WorkflowListSnapshot {
                 workflows: self.storage.list_workflows()?,
                 recent_runs: self.storage.list_workflow_runs(25)?,
@@ -1207,9 +2158,15 @@ impl NomiBotEngine {
             }),
             SnapshotQuery::MemoryExplorer { query, scope_id } => {
                 let backend = self.storage.load_memory_backend_config()?;
-                let items = self.storage.list_memories(scope_id.as_deref(), query.as_deref(), 200)?;
+                let items =
+                    self.storage
+                        .list_memories(scope_id.as_deref(), query.as_deref(), 200)?;
                 let total_count = items.len() as u32;
-                SnapshotData::MemoryExplorer(MemoryExplorerSnapshot { backend, items, total_count })
+                SnapshotData::MemoryExplorer(MemoryExplorerSnapshot {
+                    backend,
+                    items,
+                    total_count,
+                })
             }
             SnapshotQuery::HostStatus => {
                 let (code, exp) = self
@@ -1231,7 +2188,11 @@ impl NomiBotEngine {
                 })
             }
         };
-        Ok(SnapshotResponse { as_of_seq, captured_at_ms, data })
+        Ok(SnapshotResponse {
+            as_of_seq,
+            captured_at_ms,
+            data,
+        })
     }
 
     fn agent_summaries(&self) -> Result<Vec<AgentStatusSummary>, CoreError> {
@@ -1240,9 +2201,21 @@ impl NomiBotEngine {
             .into_iter()
             .map(|agent| {
                 let phase = self.get_phase(&agent.id);
-                let queued_count = self.storage.list_queue(&agent.id).map(|q| q.len() as u32).unwrap_or(0);
-                let pending_approvals = self.storage.count_pending_approvals(Some(&agent.id)).unwrap_or(0);
-                AgentStatusSummary { agent, phase, queued_count, pending_approvals }
+                let queued_count = self
+                    .storage
+                    .list_queue(&agent.id)
+                    .map(|q| q.len() as u32)
+                    .unwrap_or(0);
+                let pending_approvals = self
+                    .storage
+                    .count_pending_approvals(Some(&agent.id))
+                    .unwrap_or(0);
+                AgentStatusSummary {
+                    agent,
+                    phase,
+                    queued_count,
+                    pending_approvals,
+                }
             })
             .collect())
     }
@@ -1250,9 +2223,20 @@ impl NomiBotEngine {
 
 #[async_trait]
 impl ScoutAgentPort for NomiBotEngine {
-    async fn run_prompt(&self, agent_id: &str, prompt: &str, _quiet: bool) -> Result<String, String> {
-        let tid = self.storage.ensure_main_thread(agent_id).map_err(|e| e.user_message().to_owned())?;
-        match self.execute_agent_turn(agent_id, agent_id, &tid, prompt, vec![], vec![], None).await {
+    async fn run_prompt(
+        &self,
+        agent_id: &str,
+        prompt: &str,
+        _quiet: bool,
+    ) -> Result<String, String> {
+        let tid = self
+            .storage
+            .ensure_main_thread(agent_id)
+            .map_err(|e| e.user_message().to_owned())?;
+        match self
+            .execute_agent_turn(agent_id, agent_id, &tid, prompt, vec![], vec![], None)
+            .await
+        {
             Ok(TurnOutcome::Reply { text, .. }) => Ok(text),
             Ok(other) => Ok(format!("{other:?}")),
             Err(e) => Err(e.user_message().to_owned()),
@@ -1292,6 +2276,9 @@ impl GatewayEnginePort for EngineGatewayAdapter {
         self.0.subscribe_live_rx()
     }
     fn events_after(&self, after_seq: u64, limit: u32) -> Vec<DomainEventEnvelope> {
-        self.0.storage.events_after(after_seq, limit).unwrap_or_default()
+        self.0
+            .storage
+            .events_after(after_seq, limit)
+            .unwrap_or_default()
     }
 }

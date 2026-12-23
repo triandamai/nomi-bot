@@ -1,4 +1,7 @@
-use nomibot_core::{Command, CommandEnvelope, ConnectionState, CoreError, LiveFilter, SnapshotQuery};
+use nomibot_core::{
+    Command, CommandEnvelope, ConnectionState, CoreError, LiveFilter, SnapshotQuery,
+    CURRENT_COMMAND_SCHEMA_VERSION,
+};
 use nomibot_remote_client::{
     EventSubscription, LiveSubscription, PairedHostInfo, RemoteClient, SecretStore,
 };
@@ -317,6 +320,7 @@ impl NomiBotRemoteEngineFfi {
         let command: Command = serde_json::from_str(&envelope.command_json)
             .map_err(|e| json_error("command_json", e))?;
         let env = CommandEnvelope {
+            schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
             command_id: envelope.command_id,
             issued_at_ms: envelope.issued_at_ms,
             host_id: envelope.host_id,

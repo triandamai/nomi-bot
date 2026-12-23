@@ -31,6 +31,7 @@ fn sample_host_status_response(seq: u64, host_name: &str) -> SnapshotResponse {
 
 fn sample_command(id: &str, issued_at_ms: u64) -> CommandEnvelope {
     CommandEnvelope {
+        schema_version: 1,
         command_id: id.to_owned(),
         issued_at_ms,
         host_id: Some("host-1".to_owned()),

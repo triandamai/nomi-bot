@@ -47,6 +47,7 @@ async fn main() {
     if print_code {
         let out = engine
             .dispatch_command(CommandEnvelope {
+                schema_version: 1,
                 command_id: "boot-pair".into(),
                 issued_at_ms: 0,
                 host_id: None,

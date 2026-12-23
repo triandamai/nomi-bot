@@ -1,7 +1,7 @@
 use crate::database::Storage;
 use crate::vector::{cosine_similarity, decode_embedding, encode_embedding, rrf_score};
 use nomibot_core::*;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -30,48 +30,143 @@ fn str_to_enum<T: serde::de::DeserializeOwned + Default>(s: &str) -> T {
     serde_json::from_value(Value::String(s.to_owned())).unwrap_or_default()
 }
 
+pub(crate) fn append_event_to_connection(
+    conn: &Connection,
+    event: DomainEvent,
+    timestamp_ms: u64,
+) -> Result<DomainEventEnvelope, CoreError> {
+    append_event_to_connection_with_metadata(conn, event, timestamp_ms, None, None)
+}
+
+pub(crate) fn append_event_to_connection_with_metadata(
+    conn: &Connection,
+    event: DomainEvent,
+    timestamp_ms: u64,
+    correlation_id: Option<&str>,
+    causation_id: Option<&str>,
+) -> Result<DomainEventEnvelope, CoreError> {
+    let payload_json = serde_json::to_string(&event)
+        .map_err(|e| CoreError::runtime(format!("Failed encoding event: {e}"), false))?;
+    let event_id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO domain_events (
+            schema_version, event_id, correlation_id, causation_id, timestamp_ms, payload_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            CURRENT_EVENT_SCHEMA_VERSION as i64,
+            event_id,
+            correlation_id,
+            causation_id,
+            timestamp_ms as i64,
+            payload_json
+        ],
+    )
+    .map_err(|e| CoreError::runtime(format!("Failed inserting event: {e}"), false))?;
+    Ok(DomainEventEnvelope {
+        schema_version: CURRENT_EVENT_SCHEMA_VERSION,
+        event_id: Some(event_id),
+        correlation_id: correlation_id.map(str::to_owned),
+        causation_id: causation_id.map(str::to_owned),
+        seq: conn.last_insert_rowid() as u64,
+        timestamp_ms,
+        event,
+    })
+}
+
+pub(crate) fn ensure_row_exists(
+    conn: &Connection,
+    table: &str,
+    id: &str,
+    entity: &str,
+) -> Result<(), CoreError> {
+    let query = format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id = ?1)");
+    let exists: bool = conn
+        .query_row(&query, params![id], |r| r.get(0))
+        .map_err(|e| CoreError::runtime(format!("Could not verify {entity}: {e}"), false))?;
+    if !exists {
+        return Err(CoreError::not_found(
+            entity,
+            id,
+            format!("{} not found.", capitalize(entity)),
+        ));
+    }
+    Ok(())
+}
+
+fn capitalize(value: &str) -> String {
+    let mut chars = value.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
+}
+
 impl Storage {
     // ── Events ───────────────────────────────────────────────────────────────
-    pub fn append_event(&self, event: DomainEvent, timestamp_ms: u64) -> Result<DomainEventEnvelope, CoreError> {
-        self.with_conn_mut(|conn| {
-            let payload_json = serde_json::to_string(&event)
-                .map_err(|e| CoreError::runtime(format!("Failed encoding event: {e}"), false))?;
-            conn.execute(
-                "INSERT INTO domain_events (timestamp_ms, payload_json) VALUES (?1, ?2)",
-                params![timestamp_ms as i64, payload_json],
-            )
-            .map_err(|e| CoreError::runtime(format!("Failed inserting event: {e}"), false))?;
-            let seq = conn.last_insert_rowid() as u64;
-            Ok(DomainEventEnvelope { seq, timestamp_ms, event })
-        })
+    pub fn append_event(
+        &self,
+        event: DomainEvent,
+        timestamp_ms: u64,
+    ) -> Result<DomainEventEnvelope, CoreError> {
+        self.with_conn_mut(|conn| append_event_to_connection(conn, event, timestamp_ms))
     }
 
     pub fn latest_seq(&self) -> Result<u64, CoreError> {
         self.with_conn(|conn| {
             let seq: i64 = conn
-                .query_row("SELECT COALESCE(MAX(seq), 0) FROM domain_events", [], |r| r.get(0))
+                .query_row("SELECT COALESCE(MAX(seq), 0) FROM domain_events", [], |r| {
+                    r.get(0)
+                })
                 .unwrap_or(0);
             Ok(seq as u64)
         })
     }
 
-    pub fn events_after(&self, after_seq: u64, limit: u32) -> Result<Vec<DomainEventEnvelope>, CoreError> {
+    pub fn events_after(
+        &self,
+        after_seq: u64,
+        limit: u32,
+    ) -> Result<Vec<DomainEventEnvelope>, CoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn
-                .prepare("SELECT seq, timestamp_ms, payload_json FROM domain_events WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2")
+                .prepare(
+                    "SELECT schema_version, event_id, correlation_id, causation_id,
+                            seq, timestamp_ms, payload_json
+                     FROM domain_events WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2",
+                )
                 .map_err(|e| CoreError::runtime(format!("Failed querying events: {e}"), false))?;
             let rows = stmt
                 .query_map(params![after_seq as i64, limit as i64], |r| {
-                    let seq: i64 = r.get(0)?;
-                    let ts: i64 = r.get(1)?;
-                    let json: String = r.get(2)?;
-                    Ok((seq as u64, ts as u64, json))
+                    let schema_version: i64 = r.get(0)?;
+                    let event_id: String = r.get(1)?;
+                    let correlation_id: Option<String> = r.get(2)?;
+                    let causation_id: Option<String> = r.get(3)?;
+                    let seq: i64 = r.get(4)?;
+                    let ts: i64 = r.get(5)?;
+                    let json: String = r.get(6)?;
+                    Ok((
+                        schema_version as u16,
+                        event_id,
+                        correlation_id,
+                        causation_id,
+                        seq as u64,
+                        ts as u64,
+                        json,
+                    ))
                 })
                 .map_err(|e| CoreError::runtime(format!("Failed reading events: {e}"), false))?;
             let mut out = Vec::new();
             for row in rows.flatten() {
-                if let Ok(event) = serde_json::from_str::<DomainEvent>(&row.2) {
-                    out.push(DomainEventEnvelope { seq: row.0, timestamp_ms: row.1, event });
+                if let Ok(event) = serde_json::from_str::<DomainEvent>(&row.6) {
+                    out.push(DomainEventEnvelope {
+                        schema_version: row.0,
+                        event_id: Some(row.1),
+                        correlation_id: row.2,
+                        causation_id: row.3,
+                        seq: row.4,
+                        timestamp_ms: row.5,
+                        event,
+                    });
                 }
             }
             Ok(out)
@@ -81,9 +176,11 @@ impl Storage {
     // ── Meta ─────────────────────────────────────────────────────────────────
     pub fn get_meta(&self, key: &str) -> Result<Option<String>, CoreError> {
         self.with_conn(|conn| {
-            conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
-                .optional()
-                .map_err(|e| CoreError::runtime(format!("Could not read meta value: {e}"), false))
+            conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| CoreError::runtime(format!("Could not read meta value: {e}"), false))
         })
     }
 
@@ -102,7 +199,9 @@ impl Storage {
     pub fn delete_meta(&self, key: &str) -> Result<(), CoreError> {
         self.with_conn(|conn| {
             conn.execute("DELETE FROM meta WHERE key = ?1", params![key])
-                .map_err(|e| CoreError::runtime(format!("Could not delete meta value: {e}"), false))?;
+                .map_err(|e| {
+                    CoreError::runtime(format!("Could not delete meta value: {e}"), false)
+                })?;
             Ok(())
         })
     }
@@ -284,7 +383,12 @@ impl Storage {
         })
     }
 
-    pub fn list_messages(&self, conversation_id: &str, thread_id: &str, limit: u32) -> Result<Vec<MessageView>, CoreError> {
+    pub fn list_messages(
+        &self,
+        conversation_id: &str,
+        thread_id: &str,
+        limit: u32,
+    ) -> Result<Vec<MessageView>, CoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn
                 .prepare(
@@ -316,22 +420,35 @@ impl Storage {
         })
     }
 
-    pub fn update_approval_status_in_messages(&self, request_id: &str, new_status: ApprovalStatus) -> Result<(), CoreError> {
+    pub fn update_approval_status_in_messages(
+        &self,
+        request_id: &str,
+        new_status: ApprovalStatus,
+    ) -> Result<(), CoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn
                 .prepare("SELECT id, blocks_json FROM messages WHERE blocks_json LIKE ?1")
-                .map_err(|e| CoreError::runtime(format!("Could not find approval message: {e}"), false))?;
+                .map_err(|e| {
+                    CoreError::runtime(format!("Could not find approval message: {e}"), false)
+                })?;
             let pattern = format!("%{request_id}%");
             let found: Vec<(String, String)> = stmt
                 .query_map(params![pattern], |r| Ok((r.get(0)?, r.get(1)?)))
-                .map_err(|e| CoreError::runtime(format!("Could not read approval message: {e}"), false))?
+                .map_err(|e| {
+                    CoreError::runtime(format!("Could not read approval message: {e}"), false)
+                })?
                 .flatten()
                 .collect();
             for (msg_id, raw) in found {
                 if let Ok(mut blocks) = serde_json::from_str::<Vec<ContentBlock>>(&raw) {
                     let mut changed = false;
                     for block in &mut blocks {
-                        if let ContentBlock::Approval { request_id: rid, status, .. } = block {
+                        if let ContentBlock::Approval {
+                            request_id: rid,
+                            status,
+                            ..
+                        } = block
+                        {
                             if rid == request_id {
                                 *status = new_status;
                                 changed = true;
@@ -340,8 +457,16 @@ impl Storage {
                     }
                     if changed {
                         let updated = serde_json::to_string(&blocks).unwrap_or(raw);
-                        conn.execute("UPDATE messages SET blocks_json = ?1 WHERE id = ?2", params![updated, msg_id])
-                            .map_err(|e| CoreError::runtime(format!("Could not update approval block: {e}"), false))?;
+                        conn.execute(
+                            "UPDATE messages SET blocks_json = ?1 WHERE id = ?2",
+                            params![updated, msg_id],
+                        )
+                        .map_err(|e| {
+                            CoreError::runtime(
+                                format!("Could not update approval block: {e}"),
+                                false,
+                            )
+                        })?;
                     }
                 }
             }
@@ -415,7 +540,10 @@ impl Storage {
         })
     }
 
-    pub fn claim_next_queued(&self, agent_id: &str) -> Result<Option<(String, String, String, String)>, CoreError> {
+    pub fn claim_next_queued(
+        &self,
+        agent_id: &str,
+    ) -> Result<Option<(String, String, String, String)>, CoreError> {
         self.with_conn_mut(|conn| {
             let row: Option<(String, String, String, String)> = conn
                 .query_row(
@@ -425,10 +553,17 @@ impl Storage {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()
-                .map_err(|e| CoreError::runtime(format!("Could not claim queued item: {e}"), false))?;
+                .map_err(|e| {
+                    CoreError::runtime(format!("Could not claim queued item: {e}"), false)
+                })?;
             if let Some((ref id, ..)) = row {
-                conn.execute("UPDATE message_queue SET status = 'running' WHERE id = ?1", params![id])
-                    .map_err(|e| CoreError::runtime(format!("Could not update queue item: {e}"), false))?;
+                conn.execute(
+                    "UPDATE message_queue SET status = 'running' WHERE id = ?1",
+                    params![id],
+                )
+                .map_err(|e| {
+                    CoreError::runtime(format!("Could not update queue item: {e}"), false)
+                })?;
             }
             Ok(row)
         })
@@ -446,7 +581,11 @@ impl Storage {
     }
 
     pub fn pause_or_resume_queue(&self, agent_id: &str, pause: bool) -> Result<(), CoreError> {
-        let (from, to) = if pause { ("queued", "paused") } else { ("paused", "queued") };
+        let (from, to) = if pause {
+            ("queued", "paused")
+        } else {
+            ("paused", "queued")
+        };
         self.with_conn(|conn| {
             conn.execute(
                 "UPDATE message_queue SET status = ?1 WHERE agent_id = ?2 AND status = ?3",
@@ -471,7 +610,10 @@ impl Storage {
     pub fn recover_stale_queue(&self) -> Result<usize, CoreError> {
         self.with_conn(|conn| {
             let n = conn
-                .execute("UPDATE message_queue SET status = 'queued' WHERE status = 'running'", [])
+                .execute(
+                    "UPDATE message_queue SET status = 'queued' WHERE status = 'running'",
+                    [],
+                )
                 .map_err(|e| CoreError::runtime(format!("Could not recover queue: {e}"), false))?;
             Ok(n)
         })
@@ -479,7 +621,16 @@ impl Storage {
 
     // ── Approvals ────────────────────────────────────────────────────────────
     #[allow(clippy::too_many_arguments)]
-    pub fn insert_approval(&self, request_id: &str, agent_id: &str, conversation_id: &str, thread_id: &str, tool_name: &str, summary: &str, target_path: Option<&str>) -> Result<(), CoreError> {
+    pub fn insert_approval(
+        &self,
+        request_id: &str,
+        agent_id: &str,
+        conversation_id: &str,
+        thread_id: &str,
+        tool_name: &str,
+        summary: &str,
+        target_path: Option<&str>,
+    ) -> Result<(), CoreError> {
         self.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO approvals (request_id, agent_id, conversation_id, thread_id, tool_name, summary, target_path, status, created_at_ms)
@@ -491,7 +642,11 @@ impl Storage {
         })
     }
 
-    pub fn resolve_approval(&self, request_id: &str, decision: ApprovalDecision) -> Result<Option<(String, String)>, CoreError> {
+    pub fn resolve_approval(
+        &self,
+        request_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<Option<(String, String)>, CoreError> {
         self.with_conn(|conn| {
             let meta: Option<(String, String)> = conn
                 .query_row(
@@ -523,7 +678,11 @@ impl Storage {
         })
     }
 
-    pub fn is_tool_always_allowed(&self, agent_id: &str, tool_name: &str) -> Result<bool, CoreError> {
+    pub fn is_tool_always_allowed(
+        &self,
+        agent_id: &str,
+        tool_name: &str,
+    ) -> Result<bool, CoreError> {
         self.with_conn(|conn| {
             let exists: Option<i32> = conn
                 .query_row(
@@ -532,7 +691,9 @@ impl Storage {
                     |r| r.get(0),
                 )
                 .optional()
-                .map_err(|e| CoreError::runtime(format!("Could not check tool permission: {e}"), false))?;
+                .map_err(|e| {
+                    CoreError::runtime(format!("Could not check tool permission: {e}"), false)
+                })?;
             Ok(exists.is_some())
         })
     }
@@ -545,7 +706,11 @@ impl Storage {
                     params![id],
                     |r| r.get(0),
                 ),
-                None => conn.query_row("SELECT COUNT(*) FROM approvals WHERE status = 'pending'", [], |r| r.get(0)),
+                None => conn.query_row(
+                    "SELECT COUNT(*) FROM approvals WHERE status = 'pending'",
+                    [],
+                    |r| r.get(0),
+                ),
             }
             .unwrap_or(0);
             Ok(count as u32)
@@ -595,7 +760,11 @@ impl Storage {
     }
 
     // ── Memories (Hybrid FTS5 + Vector Cosine RRF) ───────────────────────────
-    pub fn upsert_memory(&self, item: &MemoryItem, embedding: Option<&[f32]>) -> Result<(), CoreError> {
+    pub fn upsert_memory(
+        &self,
+        item: &MemoryItem,
+        embedding: Option<&[f32]>,
+    ) -> Result<(), CoreError> {
         self.with_conn_mut(|conn| {
             let emb_bytes = embedding.map(encode_embedding);
             let tx = conn
@@ -638,14 +807,20 @@ impl Storage {
             let n = tx
                 .execute("DELETE FROM memories WHERE id = ?1", params![id])
                 .map_err(|e| CoreError::runtime(format!("Could not delete memory: {e}"), false))?;
-            tx.execute("DELETE FROM memories_fts WHERE id = ?1", params![id]).ok();
+            tx.execute("DELETE FROM memories_fts WHERE id = ?1", params![id])
+                .ok();
             tx.commit()
                 .map_err(|e| CoreError::runtime(format!("Could not commit tx: {e}"), false))?;
             Ok(n > 0)
         })
     }
 
-    pub fn list_memories(&self, scope_id: Option<&str>, query: Option<&str>, limit: usize) -> Result<Vec<MemoryItem>, CoreError> {
+    pub fn list_memories(
+        &self,
+        scope_id: Option<&str>,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, CoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn
                 .prepare(
@@ -778,7 +953,9 @@ impl Storage {
                  ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json",
                 params![raw],
             )
-            .map_err(|e| CoreError::runtime(format!("Could not save memory backend: {e}"), false))?;
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not save memory backend: {e}"), false)
+            })?;
             Ok(())
         })
     }
@@ -786,15 +963,27 @@ impl Storage {
     pub fn load_memory_backend_config(&self) -> Result<MemoryBackendConfig, CoreError> {
         self.with_conn(|conn| {
             let raw: Option<String> = conn
-                .query_row("SELECT config_json FROM memory_backend_settings WHERE id = 1", [], |r| r.get(0))
+                .query_row(
+                    "SELECT config_json FROM memory_backend_settings WHERE id = 1",
+                    [],
+                    |r| r.get(0),
+                )
                 .optional()
                 .unwrap_or(None);
-            Ok(raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
+            Ok(raw
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default())
         })
     }
 
     // ── Episodes & File Ledger ───────────────────────────────────────────────
-    pub fn save_episode(&self, conversation_id: &str, thread_id: &str, summary: &str, up_to_message_id: Option<&str>) -> Result<(), CoreError> {
+    pub fn save_episode(
+        &self,
+        conversation_id: &str,
+        thread_id: &str,
+        summary: &str,
+        up_to_message_id: Option<&str>,
+    ) -> Result<(), CoreError> {
         self.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO chat_episodes (id, conversation_id, thread_id, summary, up_to_message_id, created_at_ms)
@@ -806,7 +995,11 @@ impl Storage {
         })
     }
 
-    pub fn list_episodes(&self, conversation_id: &str, thread_id: &str) -> Result<Vec<String>, CoreError> {
+    pub fn list_episodes(
+        &self,
+        conversation_id: &str,
+        thread_id: &str,
+    ) -> Result<Vec<String>, CoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn
                 .prepare("SELECT summary FROM chat_episodes WHERE conversation_id = ?1 AND thread_id = ?2 ORDER BY created_at_ms ASC")
@@ -816,7 +1009,13 @@ impl Storage {
         })
     }
 
-    pub fn record_file_ledger(&self, conversation_id: &str, path: &str, action: &str, note: &str) -> Result<(), CoreError> {
+    pub fn record_file_ledger(
+        &self,
+        conversation_id: &str,
+        path: &str,
+        action: &str,
+        note: &str,
+    ) -> Result<(), CoreError> {
         self.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO file_ledger (id, conversation_id, path, action, note, created_at_ms) VALUES (?1,?2,?3,?4,?5,?6)",
@@ -827,7 +1026,10 @@ impl Storage {
         })
     }
 
-    pub fn list_file_ledger(&self, conversation_id: &str) -> Result<Vec<(String, String, String)>, CoreError> {
+    pub fn list_file_ledger(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Vec<(String, String, String)>, CoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn
                 .prepare("SELECT path, action, note FROM file_ledger WHERE conversation_id = ?1 ORDER BY created_at_ms DESC LIMIT 30")
@@ -881,7 +1083,10 @@ impl Storage {
 
     pub fn delete_provider(&self, id: &str) -> Result<bool, CoreError> {
         self.with_conn(|conn| {
-            Ok(conn.execute("DELETE FROM providers WHERE id = ?1", params![id]).unwrap_or(0) > 0)
+            Ok(conn
+                .execute("DELETE FROM providers WHERE id = ?1", params![id])
+                .unwrap_or(0)
+                > 0)
         })
     }
 
@@ -943,7 +1148,12 @@ impl Storage {
     }
 
     pub fn delete_mcp_server(&self, id: &str) -> Result<bool, CoreError> {
-        self.with_conn(|conn| Ok(conn.execute("DELETE FROM mcp_servers WHERE id = ?1", params![id]).unwrap_or(0) > 0))
+        self.with_conn(|conn| {
+            Ok(conn
+                .execute("DELETE FROM mcp_servers WHERE id = ?1", params![id])
+                .unwrap_or(0)
+                > 0)
+        })
     }
 
     pub fn upsert_mcp_grant(&self, g: &IncomingMcpGrant) -> Result<(), CoreError> {
@@ -998,7 +1208,15 @@ impl Storage {
     }
 
     pub fn revoke_mcp_grant(&self, id: &str) -> Result<bool, CoreError> {
-        self.with_conn(|conn| Ok(conn.execute("UPDATE mcp_grants SET revoked = 1 WHERE id = ?1", params![id]).unwrap_or(0) > 0))
+        self.with_conn(|conn| {
+            Ok(conn
+                .execute(
+                    "UPDATE mcp_grants SET revoked = 1 WHERE id = ?1",
+                    params![id],
+                )
+                .unwrap_or(0)
+                > 0)
+        })
     }
 
     // ── Custom Tools ─────────────────────────────────────────────────────────
@@ -1011,7 +1229,13 @@ impl Storage {
                  ON CONFLICT(id) DO UPDATE SET
                    name=excluded.name, manifest_json=excluded.manifest_json,
                    enabled=excluded.enabled, updated_at_ms=excluded.updated_at_ms",
-                params![manifest.id, manifest.name, raw, manifest.enabled as i32, now_ms() as i64],
+                params![
+                    manifest.id,
+                    manifest.name,
+                    raw,
+                    manifest.enabled as i32,
+                    now_ms() as i64
+                ],
             )
             .map_err(|e| CoreError::runtime(format!("Could not save custom tool: {e}"), false))?;
             Ok(())
@@ -1022,20 +1246,39 @@ impl Storage {
         self.with_conn(|conn| {
             let mut stmt = conn
                 .prepare("SELECT manifest_json FROM custom_tools ORDER BY name ASC")
-                .map_err(|e| CoreError::runtime(format!("Could not list custom tools: {e}"), false))?;
+                .map_err(|e| {
+                    CoreError::runtime(format!("Could not list custom tools: {e}"), false)
+                })?;
             let rows = stmt.query_map([], |r| r.get::<_, String>(0)).ok();
             Ok(rows
-                .map(|it| it.flatten().filter_map(|s| serde_json::from_str(&s).ok()).collect())
+                .map(|it| {
+                    it.flatten()
+                        .filter_map(|s| serde_json::from_str(&s).ok())
+                        .collect()
+                })
                 .unwrap_or_default())
         })
     }
 
     pub fn delete_custom_tool(&self, id: &str) -> Result<bool, CoreError> {
-        self.with_conn(|conn| Ok(conn.execute("DELETE FROM custom_tools WHERE id = ?1", params![id]).unwrap_or(0) > 0))
+        self.with_conn(|conn| {
+            Ok(conn
+                .execute("DELETE FROM custom_tools WHERE id = ?1", params![id])
+                .unwrap_or(0)
+                > 0)
+        })
     }
 
     // ── Skills & Plugins ─────────────────────────────────────────────────────
-    pub fn upsert_skill(&self, slug: &str, agent_id: Option<&str>, source_root: &str, skill_md: &str, references: &[SkillRef], enabled: bool) -> Result<(), CoreError> {
+    pub fn upsert_skill(
+        &self,
+        slug: &str,
+        agent_id: Option<&str>,
+        source_root: &str,
+        skill_md: &str,
+        references: &[SkillRef],
+        enabled: bool,
+    ) -> Result<(), CoreError> {
         let key = format!("{}:{slug}", agent_id.unwrap_or("*"));
         let sha = hash_token(skill_md);
         let refs_json = serde_json::to_string(references).unwrap_or_else(|_| "[]".into());
@@ -1055,7 +1298,9 @@ impl Storage {
     }
 
     #[allow(clippy::type_complexity)]
-    pub fn list_stored_skills(&self) -> Result<Vec<(String, Option<String>, String, String, Vec<SkillRef>, bool)>, CoreError> {
+    pub fn list_stored_skills(
+        &self,
+    ) -> Result<Vec<(String, Option<String>, String, String, Vec<SkillRef>, bool)>, CoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn
                 .prepare("SELECT slug, agent_id, source_root, skill_md, references_json, enabled FROM skills ORDER BY slug ASC")
@@ -1077,18 +1322,31 @@ impl Storage {
         })
     }
 
-    pub fn toggle_skill(&self, slug: &str, agent_id: Option<&str>, enabled: bool) -> Result<(), CoreError> {
+    pub fn toggle_skill(
+        &self,
+        slug: &str,
+        agent_id: Option<&str>,
+        enabled: bool,
+    ) -> Result<(), CoreError> {
         let key = format!("{}:{slug}", agent_id.unwrap_or("*"));
         self.with_conn(|conn| {
-            conn.execute("UPDATE skills SET enabled = ?1 WHERE key = ?2", params![enabled as i32, key])
-                .map_err(|e| CoreError::runtime(format!("Could not toggle skill: {e}"), false))?;
+            conn.execute(
+                "UPDATE skills SET enabled = ?1 WHERE key = ?2",
+                params![enabled as i32, key],
+            )
+            .map_err(|e| CoreError::runtime(format!("Could not toggle skill: {e}"), false))?;
             Ok(())
         })
     }
 
     pub fn delete_skill(&self, slug: &str, agent_id: Option<&str>) -> Result<bool, CoreError> {
         let key = format!("{}:{slug}", agent_id.unwrap_or("*"));
-        self.with_conn(|conn| Ok(conn.execute("DELETE FROM skills WHERE key = ?1", params![key]).unwrap_or(0) > 0))
+        self.with_conn(|conn| {
+            Ok(conn
+                .execute("DELETE FROM skills WHERE key = ?1", params![key])
+                .unwrap_or(0)
+                > 0)
+        })
     }
 
     pub fn upsert_installed_plugin(&self, bundle: &PluginBundleManifest) -> Result<(), CoreError> {
@@ -1133,7 +1391,15 @@ impl Storage {
     }
 
     pub fn delete_installed_plugin(&self, slug: &str) -> Result<bool, CoreError> {
-        self.with_conn(|conn| Ok(conn.execute("DELETE FROM installed_plugins WHERE slug = ?1", params![slug]).unwrap_or(0) > 0))
+        self.with_conn(|conn| {
+            Ok(conn
+                .execute(
+                    "DELETE FROM installed_plugins WHERE slug = ?1",
+                    params![slug],
+                )
+                .unwrap_or(0)
+                > 0)
+        })
     }
 
     // ── Context Providers ────────────────────────────────────────────────────
@@ -1179,10 +1445,16 @@ impl Storage {
     pub fn load_scout_config(&self) -> Result<ScoutConfig, CoreError> {
         self.with_conn(|conn| {
             let raw: Option<String> = conn
-                .query_row("SELECT config_json FROM scout_settings WHERE id = 1", [], |r| r.get(0))
+                .query_row(
+                    "SELECT config_json FROM scout_settings WHERE id = 1",
+                    [],
+                    |r| r.get(0),
+                )
                 .optional()
                 .unwrap_or(None);
-            Ok(raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
+            Ok(raw
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default())
         })
     }
 
@@ -1194,7 +1466,9 @@ impl Storage {
                  ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json",
                 params![raw],
             )
-            .map_err(|e| CoreError::runtime(format!("Could not save scout settings: {e}"), false))?;
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not save scout settings: {e}"), false)
+            })?;
             Ok(())
         })
     }
@@ -1305,7 +1579,12 @@ impl Storage {
     }
 
     pub fn delete_routine(&self, id: &str) -> Result<bool, CoreError> {
-        self.with_conn(|conn| Ok(conn.execute("DELETE FROM routines WHERE id = ?1", params![id]).unwrap_or(0) > 0))
+        self.with_conn(|conn| {
+            Ok(conn
+                .execute("DELETE FROM routines WHERE id = ?1", params![id])
+                .unwrap_or(0)
+                > 0)
+        })
     }
 
     pub fn record_routine_run(&self, run: &RoutineRunView) -> Result<(), CoreError> {
@@ -1347,7 +1626,11 @@ impl Storage {
         })
     }
 
-    pub fn save_workflow(&self, graph: &WorkflowGraph, expected_revision: Option<u64>) -> Result<WorkflowGraph, CoreError> {
+    pub fn save_workflow(
+        &self,
+        graph: &WorkflowGraph,
+        expected_revision: Option<u64>,
+    ) -> Result<WorkflowGraph, CoreError> {
         self.with_conn_mut(|conn| {
             let tx = conn
                 .transaction()
@@ -1402,13 +1685,22 @@ impl Storage {
                 .map_err(|e| CoreError::runtime(format!("Could not list workflows: {e}"), false))?;
             let rows = stmt.query_map([], |r| r.get::<_, String>(0)).ok();
             Ok(rows
-                .map(|it| it.flatten().filter_map(|s| serde_json::from_str(&s).ok()).collect())
+                .map(|it| {
+                    it.flatten()
+                        .filter_map(|s| serde_json::from_str(&s).ok())
+                        .collect()
+                })
                 .unwrap_or_default())
         })
     }
 
     pub fn delete_workflow(&self, id: &str) -> Result<bool, CoreError> {
-        self.with_conn(|conn| Ok(conn.execute("DELETE FROM workflows WHERE id = ?1", params![id]).unwrap_or(0) > 0))
+        self.with_conn(|conn| {
+            Ok(conn
+                .execute("DELETE FROM workflows WHERE id = ?1", params![id])
+                .unwrap_or(0)
+                > 0)
+        })
     }
 
     pub fn record_workflow_run(&self, run: &WorkflowRunView) -> Result<(), CoreError> {
@@ -1452,13 +1744,20 @@ impl Storage {
     }
 
     // ── Pairing & Devices ────────────────────────────────────────────────────
-    pub fn create_pairing_code(&self, code: &str, label: Option<&str>, expires_at_ms: u64) -> Result<(), CoreError> {
+    pub fn create_pairing_code(
+        &self,
+        code: &str,
+        label: Option<&str>,
+        expires_at_ms: u64,
+    ) -> Result<(), CoreError> {
         self.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO pairing_codes (code, label, expires_at_ms, used) VALUES (?1,?2,?3,0)",
                 params![code, label, expires_at_ms as i64],
             )
-            .map_err(|e| CoreError::runtime(format!("Could not create pairing code: {e}"), false))?;
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not create pairing code: {e}"), false)
+            })?;
             Ok(())
         })
     }
@@ -1472,11 +1771,18 @@ impl Storage {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
-                .map_err(|e| CoreError::runtime(format!("Could not verify pairing code: {e}"), false))?;
+                .map_err(|e| {
+                    CoreError::runtime(format!("Could not verify pairing code: {e}"), false)
+                })?;
             match valid {
                 Some((exp, used)) if used == 0 && (exp as u64) >= now_ms => {
-                    conn.execute("UPDATE pairing_codes SET used = 1 WHERE code = ?1", params![code.trim()])
-                        .map_err(|e| CoreError::runtime(format!("Could not consume pairing code: {e}"), false))?;
+                    conn.execute(
+                        "UPDATE pairing_codes SET used = 1 WHERE code = ?1",
+                        params![code.trim()],
+                    )
+                    .map_err(|e| {
+                        CoreError::runtime(format!("Could not consume pairing code: {e}"), false)
+                    })?;
                     Ok(true)
                 }
                 _ => Ok(false),
@@ -1484,7 +1790,13 @@ impl Storage {
         })
     }
 
-    pub fn insert_paired_device(&self, id: &str, name: &str, platform: &str, raw_token: &str) -> Result<PairedDeviceView, CoreError> {
+    pub fn insert_paired_device(
+        &self,
+        id: &str,
+        name: &str,
+        platform: &str,
+        raw_token: &str,
+    ) -> Result<PairedDeviceView, CoreError> {
         let ts = now_ms();
         let hash = hash_token(raw_token);
         self.with_conn(|conn| {
@@ -1548,7 +1860,15 @@ impl Storage {
     }
 
     pub fn revoke_paired_device(&self, id: &str) -> Result<bool, CoreError> {
-        self.with_conn(|conn| Ok(conn.execute("UPDATE paired_devices SET revoked = 1 WHERE id = ?1", params![id]).unwrap_or(0) > 0))
+        self.with_conn(|conn| {
+            Ok(conn
+                .execute(
+                    "UPDATE paired_devices SET revoked = 1 WHERE id = ?1",
+                    params![id],
+                )
+                .unwrap_or(0)
+                > 0)
+        })
     }
 }
 

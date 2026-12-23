@@ -52,7 +52,10 @@ impl Crew {
             Arc::new(FakeLlmProvider::from_texts(["unused"])),
         )
         .unwrap();
-        let crew = Self { engine, _data: data };
+        let crew = Self {
+            engine,
+            _data: data,
+        };
         crew.patch(AgentPatch {
             runtime_kind: Some(AgentRuntimeKind::AcpCli),
             acp_flavor: Some(AcpFlavor::ClaudeCode),
@@ -66,10 +69,14 @@ impl Crew {
     async fn patch(&self, patch: AgentPatch) -> Result<CommandOutcome, CoreError> {
         self.engine
             .dispatch_command(CommandEnvelope {
+                schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
                 command_id: "c".into(),
                 issued_at_ms: 1,
                 host_id: None,
-                command: Command::UpdateAgent { agent_id: "atlas".into(), patch },
+                command: Command::UpdateAgent {
+                    agent_id: "atlas".into(),
+                    patch,
+                },
             })
             .await
     }
@@ -95,7 +102,14 @@ impl Crew {
     }
 
     fn folder(&self) -> PathBuf {
-        PathBuf::from(self.engine.storage.get_agent("atlas").unwrap().unwrap().workspace_dir)
+        PathBuf::from(
+            self.engine
+                .storage
+                .get_agent("atlas")
+                .unwrap()
+                .unwrap()
+                .workspace_dir,
+        )
     }
 }
 
@@ -129,7 +143,10 @@ async fn messages_sent_together_run_one_after_the_other() {
     let (first, second) = tokio::join!(crew.say("t1"), crew.say("t1"));
     assert_eq!(first, second);
     let calls = std::fs::read_to_string(crew.folder().join("calls.log")).unwrap();
-    assert_eq!(calls, format!("start resume=\nend\nstart resume={first}\nend\n"));
+    assert_eq!(
+        calls,
+        format!("start resume=\nend\nstart resume={first}\nend\n")
+    );
 }
 
 #[tokio::test]
@@ -152,9 +169,17 @@ async fn project_folder_must_be_an_existing_absolute_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("notes.txt");
     std::fs::write(&file, "").unwrap();
-    for bad in [tmp.path().join("missing"), file, PathBuf::from("src"), PathBuf::new()] {
+    for bad in [
+        tmp.path().join("missing"),
+        file,
+        PathBuf::from("src"),
+        PathBuf::new(),
+    ] {
         let err = crew.use_folder(&bad).await.unwrap_err();
-        assert!(matches!(err, CoreError::Validation { .. }), "{bad:?}: {err:?}");
+        assert!(
+            matches!(err, CoreError::Validation { .. }),
+            "{bad:?}: {err:?}"
+        );
     }
     assert_eq!(crew.folder(), before);
 }
@@ -171,7 +196,11 @@ async fn deleted_project_folder_is_reported_and_not_recreated() {
         .execute_agent_turn("atlas", "atlas", "t1", "hi", vec![], vec![], None)
         .await
         .unwrap_err();
-    assert!(err.user_message().contains("project folder"), "{}", err.user_message());
+    assert!(
+        err.user_message().contains("project folder"),
+        "{}",
+        err.user_message()
+    );
     assert!(!path.exists());
 }
 
@@ -179,15 +208,23 @@ async fn deleted_project_folder_is_reported_and_not_recreated() {
 async fn stop_also_cancels_messages_waiting_their_turn() {
     let crew = Crew::new().await;
     std::fs::write(crew.folder().join("slow"), "").unwrap();
-    let turn = || crew.engine.execute_agent_turn("atlas", "atlas", "t1", "hi", vec![], vec![], None);
+    let turn = || {
+        crew.engine
+            .execute_agent_turn("atlas", "atlas", "t1", "hi", vec![], vec![], None)
+    };
     let stop = async {
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         crew.engine
             .dispatch_command(CommandEnvelope {
+                schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
                 command_id: "stop".into(),
                 issued_at_ms: 1,
                 host_id: None,
-                command: Command::StopAgent { scope: StopScope::Agent { agent_id: "atlas".into() } },
+                command: Command::StopAgent {
+                    scope: StopScope::Agent {
+                        agent_id: "atlas".into(),
+                    },
+                },
             })
             .await
             .unwrap();

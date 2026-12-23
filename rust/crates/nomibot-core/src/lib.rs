@@ -15,7 +15,10 @@ pub mod reducer;
 pub mod snapshot;
 pub mod workflow_graph;
 
-pub use command::{Command, CommandEnvelope, CommandOutcome, CommandResult, MAX_MESSAGE_LEN};
+pub use command::{
+    Command, CommandEnvelope, CommandOutcome, CommandResult, CURRENT_COMMAND_SCHEMA_VERSION,
+    LEGACY_COMMAND_SCHEMA_VERSION, MAX_MESSAGE_LEN, MAX_PROJECT_CONTEXT_LEN,
+};
 pub use compaction::{
     compact_tool_results, conversation_chars, CompactionBlock, CompactionMessage, CompactionRole,
     ContextBudgetState, ContextCategoryBreakdown, CONTEXT_COMPACTION_THRESHOLD, KEEP_RECENT_ROUNDS,
@@ -26,7 +29,10 @@ pub use content_blocks::{
     TodoItem, TodoStatus,
 };
 pub use error::CoreError;
-pub use event::{ConnectionState, DomainEvent, DomainEventEnvelope, LiveFilter, LiveNotification};
+pub use event::{
+    ConnectionState, DomainEvent, DomainEventEnvelope, CURRENT_EVENT_SCHEMA_VERSION,
+    LEGACY_EVENT_SCHEMA_VERSION, LiveFilter, LiveNotification,
+};
 pub use model::*;
 pub use plugin_manifest::{
     contains_probable_secret, is_valid_slug, mask_secrets_in_text, parse_deep_link,
@@ -39,9 +45,11 @@ pub use reducer::{
 };
 pub use snapshot::{
     AgentListSnapshot, AgentStatusSummary, ChannelListSnapshot, ConversationSnapshot,
-    HostStatusSnapshot, InstalledPluginView, MemoryExplorerSnapshot, PluginsStudioSnapshot,
-    RoutineRunView, ScoutDashboardSnapshot, SnapshotData, SnapshotQuery, SnapshotResponse,
-    WorkflowListSnapshot, WorkflowRunView, WorkspaceOverviewSnapshot,
+    DepartmentDetailSnapshot, DepartmentListSnapshot, HostStatusSnapshot, InstalledPluginView,
+    MemoryExplorerSnapshot, OrganizationListSnapshot, PluginsStudioSnapshot, ProjectDetailSnapshot,
+    ProjectListSnapshot, RoutineRunView, ScoutDashboardSnapshot, SnapshotData, SnapshotQuery,
+    SnapshotResponse, TaskDetailSnapshot, TaskListSnapshot, WorkflowListSnapshot, WorkflowRunView,
+    WorkspaceOverviewSnapshot,
 };
 pub use workflow_graph::{
     validate_workflow_graph, WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowNodeKind,
