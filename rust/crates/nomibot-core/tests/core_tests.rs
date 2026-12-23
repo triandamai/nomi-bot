@@ -32,6 +32,7 @@ fn make_follow_up(
 #[test]
 fn command_envelope_requires_id_and_valid_payload() {
     let empty_id = CommandEnvelope {
+        schema_version: 1,
         command_id: "  ".into(),
         issued_at_ms: 1,
         host_id: None,
@@ -40,11 +41,15 @@ fn command_envelope_requires_id_and_valid_payload() {
     assert!(empty_id.validate().is_err());
 
     let empty_msg = CommandEnvelope {
+        schema_version: 1,
         command_id: "c1".into(),
         issued_at_ms: 1,
         host_id: None,
         command: Command::SendMessage {
-            target: ConversationTarget::Agent { agent_id: "a1".into(), thread_id: None },
+            target: ConversationTarget::Agent {
+                agent_id: "a1".into(),
+                thread_id: None,
+            },
             text: "   ".into(),
             attachments: vec![],
             skill_tags: vec![],
@@ -66,12 +71,16 @@ fn command_envelope_requires_id_and_valid_payload() {
         },
         grant_preview_ack: false,
     };
-    assert!(matches!(valid_bundle_without_ack.validate(), Err(CoreError::PermissionDenied { .. })));
+    assert!(matches!(
+        valid_bundle_without_ack.validate(),
+        Err(CoreError::PermissionDenied { .. })
+    ));
 }
 
 #[test]
 fn command_json_roundtrip_preserves_shape() {
     let env = CommandEnvelope {
+        schema_version: 1,
         command_id: "cmd-42".into(),
         issued_at_ms: 1_700_000_000_000,
         host_id: Some("host-1".into()),
@@ -100,6 +109,133 @@ fn command_json_roundtrip_preserves_shape() {
     let decoded: CommandEnvelope = serde_json::from_str(&raw).unwrap();
     assert_eq!(env, decoded);
     assert!(decoded.validate().is_ok());
+}
+
+#[test]
+fn organization_commands_validate_and_legacy_envelopes_default_to_schema_v1() {
+    let legacy = serde_json::json!({
+        "command_id": "org-1",
+        "issued_at_ms": 1,
+        "host_id": null,
+        "command": { "type": "delete_agent", "agent_id": "atlas" }
+    });
+    let parsed: CommandEnvelope = serde_json::from_value(legacy).unwrap();
+    assert_eq!(parsed.schema_version, 1);
+    parsed.validate().unwrap();
+
+    let encoded = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(encoded["schema_version"], 1);
+
+    assert_eq!(CURRENT_COMMAND_SCHEMA_VERSION, 3);
+    let create_organization = CommandEnvelope {
+        schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
+        command: Command::CreateOrganization {
+            name: "Nomi".into(),
+        },
+        ..parsed.clone()
+    };
+    create_organization.validate().unwrap();
+
+    let unversioned_organization_command = CommandEnvelope {
+        command: Command::CreateOrganization {
+            name: "Nomi".into(),
+        },
+        ..parsed.clone()
+    };
+    assert!(unversioned_organization_command.validate().is_err());
+
+    let unsupported = CommandEnvelope {
+        schema_version: 99,
+        ..parsed.clone()
+    };
+    assert!(unsupported.validate().is_err());
+
+    let empty_name = CommandEnvelope {
+        command: Command::CreateOrganization { name: "  ".into() },
+        ..parsed
+    };
+    assert!(empty_name.validate().is_err());
+
+    let oversized_description = Command::CreateProject {
+        organization_id: "org-1".into(),
+        department_id: None,
+        name: "Build Nomi".into(),
+        description: "d".repeat(2_001),
+    };
+    assert!(oversized_description.validate().is_err());
+}
+
+#[test]
+fn legacy_domain_events_default_to_schema_v1() {
+    let legacy = serde_json::json!({
+        "seq": 7,
+        "timestamp_ms": 42,
+        "event": { "type": "agent_created", "agent_id": "atlas", "name": "Atlas" }
+    });
+    let parsed: DomainEventEnvelope = serde_json::from_value(legacy).unwrap();
+    assert_eq!(parsed.schema_version, 1);
+    assert!(parsed.event_id.is_none());
+    assert!(parsed.correlation_id.is_none());
+    assert!(parsed.causation_id.is_none());
+}
+
+#[test]
+fn current_event_schema_includes_execution_events() {
+    assert_eq!(CURRENT_EVENT_SCHEMA_VERSION, 4);
+}
+
+#[test]
+fn task_commands_require_schema_v3_while_v2_organization_commands_remain_supported() {
+    let organization_command = CommandEnvelope {
+        schema_version: 2,
+        command_id: "project-create".into(),
+        issued_at_ms: 1,
+        host_id: None,
+        command: Command::CreateProject {
+            organization_id: "org-1".into(),
+            department_id: None,
+            name: "Build Nomi".into(),
+            description: String::new(),
+        },
+    };
+    organization_command.validate().unwrap();
+
+    let task_command = CommandEnvelope {
+        schema_version: 2,
+        command_id: "task-create".into(),
+        issued_at_ms: 1,
+        host_id: None,
+        command: Command::CreateTask {
+            project_id: "project-1".into(),
+            title: "Implement tasks".into(),
+            description: String::new(),
+            priority: TaskPriority::Normal,
+            assignee: None,
+        },
+    };
+    assert!(task_command.validate().is_err());
+    let task_command = CommandEnvelope {
+        schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
+        ..task_command
+    };
+    task_command.validate().unwrap();
+}
+
+#[test]
+fn project_context_commands_require_a_revision_and_non_empty_project_ids() {
+    let valid = Command::SetProjectContext {
+        project_id: "project-1".into(),
+        expected_revision: 0,
+        content: "Build the Nomi platform".into(),
+    };
+    valid.validate().unwrap();
+
+    let invalid = Command::SetProjectContext {
+        project_id: "".into(),
+        expected_revision: 0,
+        content: "context".into(),
+    };
+    assert!(invalid.validate().is_err());
 }
 
 #[test]
@@ -139,12 +275,60 @@ fn scout_today_ranking_orders_pinned_imminent_overdue_and_diversifies() {
     let now = 1_000_000_000;
     let items = vec![
         make_follow_up("idea", "a1", FollowUpTopic::Ideas, false, None, None, 900),
-        make_follow_up("overdue", "a1", FollowUpTopic::Deadlines, false, Some(now - 5_000), None, 500),
-        make_follow_up("imminent1", "a1", FollowUpTopic::Deadlines, false, Some(now + 10_000), None, 600),
-        make_follow_up("imminent2", "a1", FollowUpTopic::Deadlines, false, Some(now + 20_000), None, 650),
-        make_follow_up("reply_a2", "a2", FollowUpTopic::Replies, false, None, None, 700),
-        make_follow_up("pinned", "a3", FollowUpTopic::NextSteps, true, None, None, 100),
-        make_follow_up("snoozed", "a4", FollowUpTopic::Deadlines, true, Some(now + 1_000), Some(now + 99_999), 999),
+        make_follow_up(
+            "overdue",
+            "a1",
+            FollowUpTopic::Deadlines,
+            false,
+            Some(now - 5_000),
+            None,
+            500,
+        ),
+        make_follow_up(
+            "imminent1",
+            "a1",
+            FollowUpTopic::Deadlines,
+            false,
+            Some(now + 10_000),
+            None,
+            600,
+        ),
+        make_follow_up(
+            "imminent2",
+            "a1",
+            FollowUpTopic::Deadlines,
+            false,
+            Some(now + 20_000),
+            None,
+            650,
+        ),
+        make_follow_up(
+            "reply_a2",
+            "a2",
+            FollowUpTopic::Replies,
+            false,
+            None,
+            None,
+            700,
+        ),
+        make_follow_up(
+            "pinned",
+            "a3",
+            FollowUpTopic::NextSteps,
+            true,
+            None,
+            None,
+            100,
+        ),
+        make_follow_up(
+            "snoozed",
+            "a4",
+            FollowUpTopic::Deadlines,
+            true,
+            Some(now + 1_000),
+            Some(now + 99_999),
+            999,
+        ),
     ];
 
     let today = rank_scout_today(&items, now, 3);
@@ -289,18 +473,25 @@ fn secret_detection_masking_and_deep_links() {
 
     assert_eq!(
         parse_deep_link("nomibot://plugins/github-tools?ref=home"),
-        Some(DeepLink::Plugin { slug: "github-tools".into() })
+        Some(DeepLink::Plugin {
+            slug: "github-tools".into()
+        })
     );
     assert_eq!(
         parse_deep_link("nomibot://join/ABCD-1234"),
-        Some(DeepLink::PairHost { token: "ABCD-1234".into() })
+        Some(DeepLink::PairHost {
+            token: "ABCD-1234".into()
+        })
     );
     assert_eq!(parse_deep_link("https://example.com"), None);
 }
 
 #[test]
 fn reducer_helpers_work_deterministically() {
-    assert_eq!(extract_skill_tags("Use $code-review and $docs_writer! $code-review"), vec!["code-review", "docs_writer"]);
+    assert_eq!(
+        extract_skill_tags("Use $code-review and $docs_writer! $code-review"),
+        vec!["code-review", "docs_writer"]
+    );
     assert!(!should_retrieve_memories("ok"));
     assert!(should_retrieve_memories("why?"));
     assert!(is_within_alert_window(10, 9, 19));

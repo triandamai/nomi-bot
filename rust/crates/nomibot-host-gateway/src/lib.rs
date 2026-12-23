@@ -224,6 +224,10 @@ async fn serve_events_ws(socket: WebSocket, state: GatewayState, after_seq: u64)
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     let resync = DomainEventEnvelope {
+                        schema_version: CURRENT_EVENT_SCHEMA_VERSION,
+                        event_id: None,
+                        correlation_id: None,
+                        causation_id: None,
                         seq: state.storage.latest_seq().unwrap_or(0),
                         timestamp_ms: now_ms(),
                         event: DomainEvent::ResyncRequired { reason: "Event stream lagged.".into() },

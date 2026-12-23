@@ -19,7 +19,7 @@ fn test_engine() -> Arc<NomiBotEngine> {
 }
 
 fn cmd(id: &str, command: Command) -> CommandEnvelope {
-    CommandEnvelope { command_id: id.into(), issued_at_ms: 1_000, host_id: None, command }
+    CommandEnvelope { schema_version: 1, command_id: id.into(), issued_at_ms: 1_000, host_id: None, command }
 }
 
 #[tokio::test]

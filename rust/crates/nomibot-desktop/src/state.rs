@@ -1106,6 +1106,7 @@ impl DesktopAppState {
 
     pub fn dispatch(&mut self, command: Command) -> Result<CommandOutcome, CoreError> {
         let env = CommandEnvelope {
+            schema_version: 1,
             command_id: uuid::Uuid::new_v4().to_string(),
             issued_at_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

@@ -2,7 +2,8 @@ use crate::error::CoreError;
 use crate::model::{
     AgentDraft, AgentPatch, ApprovalDecision, AttachmentRef, ContextRef, ConversationTarget,
     FollowUpAction, IncomingMcpGrant, McpServerConfig, MemoryBackendConfig, MemoryDraft,
-    ProviderConfig, QueueAction, RoutineSpec, ScoutConfigPatch, StopScope,
+    ProviderConfig, QueueAction, RoutineSpec, ScoutConfigPatch, StopScope, TaskAssignee,
+    TaskPriority, TaskStatus,
 };
 use crate::plugin_manifest::{
     contains_probable_secret, is_valid_slug, validate_custom_tool, validate_plugin_bundle,
@@ -14,17 +15,40 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 pub const MAX_MESSAGE_LEN: usize = 32_000;
+pub const LEGACY_COMMAND_SCHEMA_VERSION: u16 = 1;
+pub const CURRENT_COMMAND_SCHEMA_VERSION: u16 = 3;
+pub const MAX_TASK_TITLE_LEN: usize = 200;
+pub const MAX_TASK_DESCRIPTION_LEN: usize = 20_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandEnvelope {
+    #[serde(default = "default_command_schema_version")]
+    pub schema_version: u16,
     pub command_id: String,
     pub issued_at_ms: u64,
     pub host_id: Option<String>,
     pub command: Command,
 }
 
+fn default_command_schema_version() -> u16 {
+    LEGACY_COMMAND_SCHEMA_VERSION
+}
+
 impl CommandEnvelope {
     pub fn validate(&self) -> Result<(), CoreError> {
+        if self.schema_version == 0 || self.schema_version > CURRENT_COMMAND_SCHEMA_VERSION {
+            return Err(CoreError::validation(
+                Some("schema_version"),
+                format!("Unsupported command schema version {}.", self.schema_version),
+            ));
+        }
+        let minimum_schema_version = self.command.minimum_schema_version();
+        if self.schema_version < minimum_schema_version {
+            return Err(CoreError::validation(
+                Some("schema_version"),
+                format!("This command requires schema version {minimum_schema_version}."),
+            ));
+        }
         if self.command_id.trim().is_empty() {
             return Err(CoreError::validation(Some("command_id"), "Command ID is required."));
         }
@@ -44,6 +68,7 @@ pub struct CommandOutcome {
 pub enum CommandResult {
     Ack,
     Created { id: String },
+    Revision { revision: u64 },
     MessageQueued { message_id: String, queue_item_id: String, thread_id: String },
     PairingCode { code: String, expires_at_ms: u64 },
     TableQuery { columns: Vec<String>, rows: Vec<Value>, truncated: bool },
@@ -62,6 +87,31 @@ pub enum Command {
     DeleteAgent { agent_id: String },
     ImportAgentTemplate { template_json: String },
     ExportAgentTemplate { agent_id: String },
+
+    // Organizations and projects
+    CreateOrganization { name: String },
+    CreateDepartment { organization_id: String, name: String, description: String },
+    CreateProject {
+        organization_id: String,
+        department_id: Option<String>,
+        name: String,
+        description: String,
+    },
+    CreateTask {
+        project_id: String,
+        title: String,
+        description: String,
+        priority: TaskPriority,
+        assignee: Option<TaskAssignee>,
+    },
+    AssignTask { task_id: String, assignee: Option<TaskAssignee> },
+    SetTaskStatus { task_id: String, status: TaskStatus },
+    AddTaskDependency { task_id: String, depends_on_task_id: String },
+    SetProjectContext { project_id: String, expected_revision: u64, content: String },
+    AddDepartmentAgent { department_id: String, agent_id: String },
+    AddDepartmentMember { department_id: String, member_id: String, role: String },
+    AddProjectAgent { project_id: String, agent_id: String, role: String },
+    AddProjectMember { project_id: String, member_id: String, role: String },
 
     // Chat, Threads, Queue & Approvals
     SendMessage {
@@ -124,6 +174,24 @@ pub enum Command {
 }
 
 impl Command {
+    fn minimum_schema_version(&self) -> u16 {
+        match self {
+            Self::CreateTask { .. }
+            | Self::AssignTask { .. }
+            | Self::SetTaskStatus { .. }
+            | Self::AddTaskDependency { .. } => CURRENT_COMMAND_SCHEMA_VERSION,
+            Self::CreateOrganization { .. }
+            | Self::CreateDepartment { .. }
+            | Self::CreateProject { .. }
+            | Self::SetProjectContext { .. }
+            | Self::AddDepartmentAgent { .. }
+            | Self::AddDepartmentMember { .. }
+            | Self::AddProjectAgent { .. }
+            | Self::AddProjectMember { .. } => 2,
+            _ => LEGACY_COMMAND_SCHEMA_VERSION,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), CoreError> {
         match self {
             Self::CreateAgent { draft } => {
@@ -152,6 +220,77 @@ impl Command {
                 Ok(())
             }
             Self::ExportAgentTemplate { agent_id } => require_non_empty("agent_id", agent_id),
+            Self::CreateOrganization { name } => validate_named_value("name", name, 100),
+            Self::CreateDepartment { organization_id, name, description } => {
+                require_non_empty("organization_id", organization_id)?;
+                validate_named_value("name", name, 100)?;
+                validate_text_limit("description", description, 2_000)
+            }
+            Self::CreateProject { organization_id, department_id, name, description } => {
+                require_non_empty("organization_id", organization_id)?;
+                if let Some(department_id) = department_id {
+                    require_non_empty("department_id", department_id)?;
+                }
+                validate_named_value("name", name, 120)?;
+                validate_text_limit("description", description, 2_000)
+            }
+            Self::CreateTask { project_id, title, description, assignee, .. } => {
+                require_non_empty("project_id", project_id)?;
+                validate_named_value("title", title, MAX_TASK_TITLE_LEN)?;
+                validate_text_limit("description", description, MAX_TASK_DESCRIPTION_LEN)?;
+                if let Some(assignee) = assignee {
+                    require_non_empty("assignee_id", &assignee.participant_id)?;
+                }
+                Ok(())
+            }
+            Self::AssignTask { task_id, assignee } => {
+                require_non_empty("task_id", task_id)?;
+                if let Some(assignee) = assignee {
+                    require_non_empty("assignee_id", &assignee.participant_id)?;
+                }
+                Ok(())
+            }
+            Self::SetTaskStatus { task_id, .. } => require_non_empty("task_id", task_id),
+            Self::AddTaskDependency { task_id, depends_on_task_id } => {
+                require_non_empty("task_id", task_id)?;
+                require_non_empty("depends_on_task_id", depends_on_task_id)?;
+                if task_id == depends_on_task_id {
+                    return Err(CoreError::validation(
+                        Some("depends_on_task_id"),
+                        "A task cannot depend on itself.",
+                    ));
+                }
+                Ok(())
+            }
+            Self::SetProjectContext { project_id, content, .. } => {
+                require_non_empty("project_id", project_id)?;
+                if content.chars().count() > MAX_PROJECT_CONTEXT_LEN {
+                    return Err(CoreError::validation(
+                        Some("content"),
+                        format!("Project context must be {MAX_PROJECT_CONTEXT_LEN} characters or fewer."),
+                    ));
+                }
+                Ok(())
+            }
+            Self::AddDepartmentAgent { department_id, agent_id } => {
+                require_non_empty("department_id", department_id)?;
+                require_non_empty("agent_id", agent_id)
+            }
+            Self::AddDepartmentMember { department_id, member_id, role } => {
+                require_non_empty("department_id", department_id)?;
+                require_non_empty("member_id", member_id)?;
+                validate_named_value("role", role, 80)
+            }
+            Self::AddProjectAgent { project_id, agent_id, role } => {
+                require_non_empty("project_id", project_id)?;
+                require_non_empty("agent_id", agent_id)?;
+                validate_named_value("role", role, 80)
+            }
+            Self::AddProjectMember { project_id, member_id, role } => {
+                require_non_empty("project_id", project_id)?;
+                require_non_empty("member_id", member_id)?;
+                validate_named_value("role", role, 80)
+            }
             Self::SendMessage { text, attachments, .. } => {
                 if text.trim().is_empty() && attachments.is_empty() {
                     return Err(CoreError::validation(Some("text"), "Write a message or attach a file."));
@@ -319,6 +458,29 @@ impl Command {
             }
         }
     }
+}
+
+pub const MAX_PROJECT_CONTEXT_LEN: usize = 32_000;
+
+fn validate_named_value(field: &str, value: &str, max_chars: usize) -> Result<(), CoreError> {
+    require_non_empty(field, value)?;
+    if value.chars().count() > max_chars {
+        return Err(CoreError::validation(
+            Some(field),
+            format!("{field} must be {max_chars} characters or fewer."),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_text_limit(field: &str, value: &str, max_chars: usize) -> Result<(), CoreError> {
+    if value.chars().count() > max_chars {
+        return Err(CoreError::validation(
+            Some(field),
+            format!("{field} must be {max_chars} characters or fewer."),
+        ));
+    }
+    Ok(())
 }
 
 fn require_non_empty(field: &str, value: &str) -> Result<(), CoreError> {

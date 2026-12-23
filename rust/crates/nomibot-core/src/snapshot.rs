@@ -1,8 +1,9 @@
 use crate::compaction::ContextBudgetState;
 use crate::model::{
-    AgentPhase, AgentProfile, ChannelView, ContextProviderView, FollowUpItem, IncomingMcpGrant,
-    McpServerConfig, MemoryBackendConfig, MemoryItem, MessageView, PairedDeviceView,
-    ProviderConfig, QueueItemView, RoutineSpec, ScoutConfig, SkillView, ThreadSummary,
+    AgentPhase, AgentProfile, ChannelView, ContextProviderView, Department, DepartmentParticipant, FollowUpItem,
+    IncomingMcpGrant, McpServerConfig, MemoryBackendConfig, MemoryItem, MessageView,
+    Organization, PairedDeviceView, Project, ProjectContext, ProjectParticipant, ProviderConfig,
+    QueueItemView, RoutineSpec, ScoutConfig, SkillView, Task, TaskDependency, ThreadSummary,
 };
 use crate::plugin_manifest::CustomToolManifest;
 use crate::workflow_graph::WorkflowGraph;
@@ -12,6 +13,13 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SnapshotQuery {
+    OrganizationList,
+    DepartmentList { organization_id: String },
+    DepartmentDetail { department_id: String },
+    ProjectList { organization_id: String },
+    ProjectDetail { project_id: String },
+    ProjectTasks { project_id: String },
+    TaskDetail { task_id: String },
     WorkspaceOverview,
     AgentList,
     Conversation {
@@ -40,6 +48,13 @@ pub struct SnapshotResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SnapshotData {
+    OrganizationList(OrganizationListSnapshot),
+    DepartmentList(DepartmentListSnapshot),
+    DepartmentDetail(DepartmentDetailSnapshot),
+    ProjectList(ProjectListSnapshot),
+    ProjectDetail(ProjectDetailSnapshot),
+    ProjectTasks(TaskListSnapshot),
+    TaskDetail(TaskDetailSnapshot),
     WorkspaceOverview(WorkspaceOverviewSnapshot),
     AgentList(AgentListSnapshot),
     Conversation(ConversationSnapshot),
@@ -49,6 +64,46 @@ pub enum SnapshotData {
     PluginsStudio(PluginsStudioSnapshot),
     MemoryExplorer(MemoryExplorerSnapshot),
     HostStatus(HostStatusSnapshot),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrganizationListSnapshot {
+    pub organizations: Vec<Organization>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepartmentListSnapshot {
+    pub departments: Vec<Department>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepartmentDetailSnapshot {
+    pub department: Department,
+    pub participants: Vec<DepartmentParticipant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectListSnapshot {
+    pub projects: Vec<Project>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDetailSnapshot {
+    pub project: Project,
+    pub context: ProjectContext,
+    pub participants: Vec<ProjectParticipant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskListSnapshot {
+    pub tasks: Vec<Task>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDetailSnapshot {
+    pub task: Task,
+    pub dependencies: Vec<TaskDependency>,
+    pub dependents: Vec<TaskDependency>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

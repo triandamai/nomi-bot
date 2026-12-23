@@ -18,10 +18,12 @@ impl AgentTableSandbox {
             return Err(CoreError::validation(Some("agent_id"), "Invalid agent ID."));
         }
         let dir = data_dir.join("agent-tables");
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| CoreError::runtime(format!("Could not create tables folder: {e}"), false))?;
-        let conn = Connection::open(dir.join(format!("{safe_id}.db")))
-            .map_err(|e| CoreError::runtime(format!("Could not open agent table store: {e}"), false))?;
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            CoreError::runtime(format!("Could not create tables folder: {e}"), false)
+        })?;
+        let conn = Connection::open(dir.join(format!("{safe_id}.db"))).map_err(|e| {
+            CoreError::runtime(format!("Could not open agent table store: {e}"), false)
+        })?;
         conn.execute_batch("PRAGMA journal_mode = WAL;")
             .map_err(|e| CoreError::runtime(format!("Could not configure agent DB: {e}"), false))?;
         Ok(conn)
@@ -50,7 +52,9 @@ impl AgentTableSandbox {
         for name in names {
             let escaped = name.replace('"', "\"\"");
             let count: i64 = conn
-                .query_row(&format!("SELECT COUNT(*) FROM \"{escaped}\""), [], |r| r.get(0))
+                .query_row(&format!("SELECT COUNT(*) FROM \"{escaped}\""), [], |r| {
+                    r.get(0)
+                })
                 .unwrap_or(0);
             out.push((name, count));
         }
@@ -106,7 +110,9 @@ impl AgentTableSandbox {
                 obj.insert(col.clone(), val);
             }
             let row_val = Value::Object(obj);
-            let encoded_len = serde_json::to_string(&row_val).map(|s| s.len()).unwrap_or(0);
+            let encoded_len = serde_json::to_string(&row_val)
+                .map(|s| s.len())
+                .unwrap_or(0);
             if total_bytes + encoded_len > MAX_TABLE_BYTES && !rows_out.is_empty() {
                 truncated = true;
                 break;
