@@ -7,9 +7,12 @@ fn migrations_are_idempotent_and_refuse_newer_schema() {
     storage
         .with_conn_mut(|conn| {
             migrate(conn)?;
-            let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            let v: i32 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
             assert_eq!(v, CURRENT_SCHEMA_VERSION);
-            conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 5).unwrap();
+            conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 5)
+                .unwrap();
             assert!(matches!(migrate(conn), Err(CoreError::Lifecycle { .. })));
             Ok(())
         })
@@ -19,8 +22,12 @@ fn migrations_are_idempotent_and_refuse_newer_schema() {
 #[test]
 fn fifo_queue_and_crash_recovery() {
     let s = Storage::open_in_memory().unwrap();
-    let q1 = s.enqueue_item("a1", "a1", "t1", "user", "first", "{}").unwrap();
-    let q2 = s.enqueue_item("a1", "a1", "t1", "user", "second", "{}").unwrap();
+    let q1 = s
+        .enqueue_item("a1", "a1", "t1", "user", "first", "{}")
+        .unwrap();
+    let q2 = s
+        .enqueue_item("a1", "a1", "t1", "user", "second", "{}")
+        .unwrap();
 
     let (claimed, _, _, _) = s.claim_next_queued("a1").unwrap().unwrap();
     assert_eq!(claimed, q1.id);
@@ -99,7 +106,13 @@ fn workflow_revision_conflict_detection_works() {
     };
     let v1 = s.save_workflow(&wf, None).unwrap();
     assert_eq!(v1.revision, 1);
-    assert!(matches!(s.save_workflow(&wf, Some(99)), Err(CoreError::Conflict { current_revision: Some(1), .. })));
+    assert!(matches!(
+        s.save_workflow(&wf, Some(99)),
+        Err(CoreError::Conflict {
+            current_revision: Some(1),
+            ..
+        })
+    ));
     let v2 = s.save_workflow(&wf, Some(1)).unwrap();
     assert_eq!(v2.revision, 2);
 }
@@ -125,7 +138,8 @@ fn agent_table_sandbox_enforces_read_only_and_masks_secrets() {
 
     assert!(AgentTableSandbox::query_read_only(tmp.path(), "agent-1", "DROP TABLE notes").is_err());
     let (cols, rows, truncated) =
-        AgentTableSandbox::query_read_only(tmp.path(), "agent-1", "SELECT id, body FROM notes").unwrap();
+        AgentTableSandbox::query_read_only(tmp.path(), "agent-1", "SELECT id, body FROM notes")
+            .unwrap();
     assert_eq!(cols, vec!["id", "body"]);
     assert!(!truncated);
     assert!(rows[0]["body"].as_str().unwrap().contains("[REDACTED]"));
@@ -134,12 +148,18 @@ fn agent_table_sandbox_enforces_read_only_and_masks_secrets() {
 #[test]
 fn pairing_codes_and_device_tokens_work_once_and_revoke() {
     let s = Storage::open_in_memory().unwrap();
-    s.create_pairing_code("PAIR-1234", Some("Phone"), 5000).unwrap();
+    s.create_pairing_code("PAIR-1234", Some("Phone"), 5000)
+        .unwrap();
     assert!(s.consume_pairing_code("PAIR-1234", 1000).unwrap());
     assert!(!s.consume_pairing_code("PAIR-1234", 1000).unwrap());
 
-    let dev = s.insert_paired_device("d1", "iPhone", "ios", "secret-tok").unwrap();
-    assert_eq!(s.verify_device_token("secret-tok").unwrap(), Some(dev.id.clone()));
+    let dev = s
+        .insert_paired_device("d1", "iPhone", "ios", "secret-tok")
+        .unwrap();
+    assert_eq!(
+        s.verify_device_token("secret-tok").unwrap(),
+        Some(dev.id.clone())
+    );
     s.revoke_paired_device(&dev.id).unwrap();
     assert_eq!(s.verify_device_token("secret-tok").unwrap(), None);
 }
@@ -157,4 +177,690 @@ fn meta_key_value_round_trip_and_delete() {
 
     s.delete_meta("auth.locale").unwrap();
     assert_eq!(s.get_meta("auth.locale").unwrap(), None);
+}
+
+#[test]
+fn organization_projects_context_and_agent_memberships_are_isolated() {
+    let storage = Storage::open_in_memory().unwrap();
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute(
+                "INSERT INTO agents (id, name, title, avatar_seed, accent_color, system_soul, workspace_dir, runtime_kind, provider_id, model_id, permission_level, created_at_ms, updated_at_ms)
+                 VALUES ('atlas', 'Atlas', '', 'atlas', '#000000', '', '/tmp/atlas', 'native', 'ollama', 'model', 'confined', 1, 1)",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let (org, owner, org_event) = storage.create_organization("Nomi", 10).unwrap();
+    assert_eq!(owner.role, OrganizationRole::Owner);
+    assert_eq!(owner.organization_id, org.id);
+    assert_eq!(org_event.schema_version, CURRENT_EVENT_SCHEMA_VERSION);
+
+    let (department, department_event) = storage
+        .create_department(&org.id, "Engineering", "Build the platform", 20)
+        .unwrap();
+    assert_eq!(department.organization_id, org.id);
+    assert_eq!(
+        department_event.event,
+        DomainEvent::DepartmentCreated {
+            department_id: department.id.clone(),
+            organization_id: org.id.clone(),
+            name: "Engineering".into(),
+        }
+    );
+
+    let (first, _) = storage
+        .create_project(
+            &org.id,
+            Some(&department.id),
+            "Build Nomi",
+            "Core platform",
+            30,
+        )
+        .unwrap();
+    let (second, _) = storage
+        .create_project(&org.id, None, "Market Nomi", "Launch campaign", 31)
+        .unwrap();
+    let (first_context, _) = storage
+        .update_project_context(&first.id, 0, "Engineering context", 40)
+        .unwrap();
+    let (second_context, _) = storage
+        .update_project_context(&second.id, 0, "Marketing context", 41)
+        .unwrap();
+
+    assert_eq!(first_context.revision, 1);
+    assert_eq!(second_context.revision, 1);
+    assert_eq!(
+        storage.get_project_context(&first.id).unwrap().content,
+        "Engineering context"
+    );
+    assert_eq!(
+        storage.get_project_context(&second.id).unwrap().content,
+        "Marketing context"
+    );
+    assert!(matches!(
+        storage.update_project_context(&first.id, 0, "stale", 42),
+        Err(CoreError::Conflict { .. })
+    ));
+
+    let (project_agent, _) = storage
+        .add_project_agent(&first.id, "atlas", "architect", 50)
+        .unwrap();
+    let (department_agent, _) = storage
+        .add_department_agent(&department.id, "atlas", 51)
+        .unwrap();
+    assert_eq!(project_agent.participant_id, "atlas");
+    assert_eq!(project_agent.participant_kind, ParticipantKind::Agent);
+    assert_eq!(department_agent.participant_id, "atlas");
+    assert_eq!(department_agent.participant_kind, ParticipantKind::Agent);
+
+    let projects = storage.list_projects(&org.id).unwrap();
+    assert_eq!(projects.len(), 2);
+    assert_eq!(
+        projects
+            .iter()
+            .find(|p| p.id == first.id)
+            .unwrap()
+            .department_id
+            .as_deref(),
+        Some(department.id.as_str())
+    );
+    let project_participants = storage.list_project_participants(&first.id).unwrap();
+    assert_eq!(project_participants.len(), 2);
+    assert!(project_participants
+        .iter()
+        .any(|p| p.participant_id == owner.member_id
+            && p.participant_kind == ParticipantKind::OrganizationMember
+            && p.role == "owner"));
+    assert!(project_participants
+        .iter()
+        .any(|p| p.participant_id == "atlas" && p.participant_kind == ParticipantKind::Agent));
+    let second_participants = storage.list_project_participants(&second.id).unwrap();
+    assert_eq!(second_participants.len(), 1);
+    assert_eq!(second_participants[0].participant_id, owner.member_id);
+    assert_eq!(
+        storage
+            .list_department_participants(&department.id)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        storage.list_departments(&org.id).unwrap(),
+        vec![department.clone()]
+    );
+    let events = storage.events_after(0, 50).unwrap();
+    assert_eq!(events.len(), 8);
+    assert!(events
+        .iter()
+        .all(|event| event.schema_version == CURRENT_EVENT_SCHEMA_VERSION));
+
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute(
+                "INSERT INTO organization_members (organization_id, member_id, role, joined_at_ms)
+                 VALUES (?1, 'member-2', 'member', 55)",
+                [&org.id],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let (project_member, _) = storage
+        .add_project_member(&first.id, "member-2", "reviewer", 56)
+        .unwrap();
+    let (department_member, _) = storage
+        .add_department_member(&department.id, "member-2", "member", 57)
+        .unwrap();
+    assert_eq!(
+        project_member.participant_kind,
+        ParticipantKind::OrganizationMember
+    );
+    assert_eq!(
+        department_member.participant_kind,
+        ParticipantKind::OrganizationMember
+    );
+
+    let (other_org, other_owner, _) = storage.create_organization("Other org", 60).unwrap();
+    assert_eq!(owner.member_id, other_owner.member_id);
+    let (other_department, _) = storage
+        .create_department(&other_org.id, "Other team", "", 61)
+        .unwrap();
+    assert!(matches!(
+        storage.add_project_member(&first.id, "not-a-member", "reviewer", 62),
+        Err(CoreError::NotFound { .. })
+    ));
+    let sequence_before_failed_write = storage.latest_seq().unwrap();
+    assert!(storage
+        .create_project(
+            &org.id,
+            Some(&other_department.id),
+            "Invalid project",
+            "",
+            63
+        )
+        .is_err());
+    assert_eq!(storage.latest_seq().unwrap(), sequence_before_failed_write);
+    assert!(storage.list_projects(&other_org.id).unwrap().is_empty());
+}
+
+#[test]
+fn schema_v1_database_migrates_forward_without_losing_existing_rows() {
+    let storage = Storage::open_in_memory().unwrap();
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute("INSERT INTO agents (id, name, title, avatar_seed, accent_color, system_soul, workspace_dir, runtime_kind, provider_id, model_id, permission_level, created_at_ms, updated_at_ms) VALUES ('legacy', 'Legacy', '', 'legacy', '#000000', '', '/tmp/legacy', 'native', 'ollama', 'model', 'confined', 1, 1)", [])
+                .unwrap();
+            conn.execute_batch(
+                "DROP TABLE execution_operation_receipts;
+                 DROP TABLE task_execution_attempts;
+                 DROP TABLE task_dependencies;
+                 DROP TABLE task_command_receipts;
+                 DROP TABLE tasks;
+                 DROP INDEX idx_domain_events_event_id;
+                 DROP INDEX idx_domain_events_correlation;
+                 ALTER TABLE domain_events DROP COLUMN causation_id;
+                 ALTER TABLE domain_events DROP COLUMN correlation_id;
+                 ALTER TABLE domain_events DROP COLUMN event_id;
+                 ALTER TABLE domain_events DROP COLUMN schema_version;
+                 DROP TABLE project_members;
+                 DROP TABLE project_agents;
+                 DROP TABLE project_contexts;
+                 DROP TABLE projects;
+                 DROP TABLE department_members;
+                 DROP TABLE department_agents;
+                 DROP TABLE departments;
+                 DROP TABLE organization_members;
+                 DROP TABLE organizations;",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            migrate(conn)
+        })
+        .unwrap();
+
+    assert_eq!(storage.get_agent("legacy").unwrap().unwrap().name, "Legacy");
+    assert_eq!(
+        storage.create_organization("Migrated", 2).unwrap().0.name,
+        "Migrated"
+    );
+}
+
+#[test]
+fn v1_event_rows_gain_schema_version_one_during_migration() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE agents (id TEXT PRIMARY KEY);
+         CREATE TABLE domain_events (
+             seq INTEGER PRIMARY KEY AUTOINCREMENT,
+             timestamp_ms INTEGER NOT NULL,
+             payload_json TEXT NOT NULL
+         );
+         INSERT INTO domain_events (timestamp_ms, payload_json)
+         VALUES (123, '{\"type\":\"agent_created\",\"agent_id\":\"legacy\",\"name\":\"Legacy\"}');
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+
+    migrate(&mut conn).unwrap();
+    let (schema_version, timestamp_ms, event_id): (i64, i64, String) = conn
+        .query_row(
+            "SELECT schema_version, timestamp_ms, event_id FROM domain_events WHERE seq = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(schema_version, 1);
+    assert_eq!(timestamp_ms, 123);
+    assert_eq!(event_id, "legacy-1");
+    assert_eq!(
+        conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))
+            .unwrap(),
+        CURRENT_SCHEMA_VERSION
+    );
+}
+
+#[test]
+fn v2_event_rows_keep_their_schema_and_gain_stable_event_ids_in_v3() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE agents (id TEXT PRIMARY KEY);
+         CREATE TABLE projects (id TEXT PRIMARY KEY);
+         CREATE TABLE domain_events (
+             seq INTEGER PRIMARY KEY AUTOINCREMENT,
+             schema_version INTEGER NOT NULL DEFAULT 1,
+             timestamp_ms INTEGER NOT NULL,
+             payload_json TEXT NOT NULL
+         );
+         INSERT INTO domain_events (schema_version, timestamp_ms, payload_json)
+         VALUES (2, 456, '{\"type\":\"project_created\",\"project_id\":\"p1\",\"organization_id\":\"o1\",\"name\":\"Nomi\"}');
+         PRAGMA user_version = 2;",
+    )
+    .unwrap();
+
+    migrate(&mut conn).unwrap();
+    let (schema_version, event_id, correlation_id, causation_id): (
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+    ) = conn
+        .query_row(
+            "SELECT schema_version, event_id, correlation_id, causation_id
+             FROM domain_events WHERE seq = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(schema_version, 2);
+    assert_eq!(event_id, "legacy-1");
+    assert_eq!(correlation_id, None);
+    assert_eq!(causation_id, None);
+    assert_eq!(
+        conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))
+            .unwrap(),
+        CURRENT_SCHEMA_VERSION
+    );
+}
+
+#[test]
+fn schema_v3_migrates_to_v4_execution_attempt_tables() {
+    let storage = Storage::open_in_memory().unwrap();
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute_batch(
+                "DROP TABLE execution_operation_receipts;
+                 DROP TABLE task_execution_attempts;
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+            migrate(conn)?;
+            let version: i32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            let has_attempts: bool = conn
+                .query_row(
+                    "SELECT EXISTS(
+                    SELECT 1 FROM sqlite_master
+                    WHERE type = 'table' AND name = 'task_execution_attempts'
+                )",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(version, 4);
+            assert!(has_attempts);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn organization_and_project_context_survive_storage_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let organization_id;
+    let project_id;
+    let owner_id;
+    {
+        let storage = Storage::open_at(dir.path()).unwrap();
+        let (organization, owner, _) = storage.create_organization("Nomi", 10).unwrap();
+        let (project, _) = storage
+            .create_project(&organization.id, None, "Build Nomi", "", 20)
+            .unwrap();
+        storage
+            .update_project_context(&project.id, 0, "Persisted project context", 30)
+            .unwrap();
+        organization_id = organization.id;
+        project_id = project.id;
+        owner_id = owner.member_id;
+    }
+
+    let reopened = Storage::open_at(dir.path()).unwrap();
+    assert_eq!(
+        reopened.list_organizations().unwrap()[0].id,
+        organization_id
+    );
+    assert_eq!(
+        reopened.list_projects(&organization_id).unwrap()[0].id,
+        project_id
+    );
+    assert_eq!(
+        reopened.get_project_context(&project_id).unwrap().content,
+        "Persisted project context"
+    );
+    let (_, next_owner, _) = reopened.create_organization("Second org", 40).unwrap();
+    assert_eq!(next_owner.member_id, owner_id);
+}
+
+#[test]
+fn task_and_idempotency_receipt_survive_storage_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_id;
+    let title = "Persist the task";
+    let description = "Task state must survive a restart.";
+    let created_id;
+    let created_seq;
+    {
+        let storage = Storage::open_at(dir.path()).unwrap();
+        let (organization, _, _) = storage.create_organization("Nomi", 10).unwrap();
+        let (project, _) = storage
+            .create_project(&organization.id, None, "Build Nomi", "", 20)
+            .unwrap();
+        project_id = project.id;
+        let task_command = Command::CreateTask {
+            project_id: project_id.clone(),
+            title: title.into(),
+            description: description.into(),
+            priority: TaskPriority::High,
+            assignee: None,
+        };
+        let created = storage
+            .apply_task_command("durable-create", &task_command, 30)
+            .unwrap();
+        let CommandResult::Created { id } = created.result else {
+            panic!("expected task ID");
+        };
+        created_id = id;
+        created_seq = created.committed_seq;
+        let event = created.event.unwrap();
+        assert!(event.event_id.is_some());
+        assert_eq!(event.causation_id.as_deref(), Some("durable-create"));
+        assert_eq!(storage.latest_seq().unwrap(), created_seq);
+    }
+
+    let reopened = Storage::open_at(dir.path()).unwrap();
+    let task = reopened.get_task(&created_id).unwrap().unwrap();
+    assert_eq!(task.project_id, project_id);
+    assert_eq!(task.status, TaskStatus::Pending);
+    assert_eq!(task.priority, TaskPriority::High);
+    let replayed = reopened
+        .apply_task_command(
+            "durable-create",
+            &Command::CreateTask {
+                project_id,
+                title: title.into(),
+                description: description.into(),
+                priority: TaskPriority::High,
+                assignee: None,
+            },
+            40,
+        )
+        .unwrap();
+    assert_eq!(replayed.result, CommandResult::Created { id: created_id });
+    assert_eq!(replayed.committed_seq, created_seq);
+    assert!(replayed.event.is_none());
+    assert_eq!(reopened.latest_seq().unwrap(), created_seq);
+}
+
+#[test]
+fn execution_attempts_checkpoint_and_fenced_leases_recover_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let task_id;
+    let attempt_id;
+    let first_claim_generation;
+    let checkpoint = serde_json::json!({
+        "stage": "compile",
+        "completed_units": ["core", "storage"],
+    });
+    let seq_after_checkpoint;
+
+    {
+        let storage = Storage::open_at(dir.path()).unwrap();
+        let (organization, _, _) = storage.create_organization("Nomi", 10).unwrap();
+        let (project, _) = storage
+            .create_project(&organization.id, None, "Build Nomi", "", 20)
+            .unwrap();
+        let created = storage
+            .apply_task_command(
+                "execution-task-create",
+                &Command::CreateTask {
+                    project_id: project.id,
+                    title: "Build the engine".into(),
+                    description: String::new(),
+                    priority: TaskPriority::High,
+                    assignee: None,
+                },
+                30,
+            )
+            .unwrap();
+        let CommandResult::Created { id } = created.result else {
+            panic!("expected task ID");
+        };
+        task_id = id;
+        storage
+            .apply_task_command(
+                "execution-task-start",
+                &Command::SetTaskStatus {
+                    task_id: task_id.clone(),
+                    status: TaskStatus::InProgress,
+                },
+                40,
+            )
+            .unwrap();
+
+        let queued = storage
+            .enqueue_execution_attempt("attempt-create-1", &task_id, 50)
+            .unwrap();
+        assert_eq!(queued.value.attempt_number, 1);
+        assert_eq!(queued.value.status, ExecutionAttemptStatus::Queued);
+        attempt_id = queued.value.id.clone();
+        let sequence_after_queue = storage.latest_seq().unwrap();
+        let repeated_queue = storage
+            .enqueue_execution_attempt("attempt-create-1", &task_id, 51)
+            .unwrap();
+        assert_eq!(repeated_queue.value.id, attempt_id);
+        assert!(repeated_queue.event.is_none());
+        assert_eq!(storage.latest_seq().unwrap(), sequence_after_queue);
+        let reused_operation_id =
+            storage.enqueue_execution_attempt("attempt-create-1", "different-task", 52);
+        assert!(matches!(
+            reused_operation_id,
+            Err(CoreError::Conflict { .. })
+        ));
+
+        let claimed = storage
+            .claim_next_execution("worker-a-claim-1", "worker-a", 1_000, 1_000)
+            .unwrap();
+        let claimed = claimed.value.unwrap();
+        assert_eq!(claimed.id, attempt_id);
+        assert_eq!(claimed.lease_generation, 1);
+        assert_eq!(claimed.lease_expires_at_ms, Some(2_000));
+        first_claim_generation = claimed.lease_generation;
+        let early_claim = storage
+            .claim_next_execution("worker-b-early-claim", "worker-b", 1_500, 1_000)
+            .unwrap();
+        assert!(early_claim.value.is_none());
+        assert!(early_claim.event.is_none());
+
+        let sequence_before_secret_checkpoint = storage.latest_seq().unwrap();
+        let secret_checkpoint = storage.save_execution_checkpoint(
+            "checkpoint-with-secret",
+            &attempt_id,
+            "worker-a",
+            first_claim_generation,
+            0,
+            &serde_json::json!({"provider_key": "sk-ant-12345678901234567890"}),
+            1_050,
+        );
+        assert!(matches!(
+            secret_checkpoint,
+            Err(CoreError::Validation { .. })
+        ));
+        assert_eq!(
+            storage.latest_seq().unwrap(),
+            sequence_before_secret_checkpoint
+        );
+
+        let saved = storage
+            .save_execution_checkpoint(
+                "checkpoint-1",
+                &attempt_id,
+                "worker-a",
+                first_claim_generation,
+                0,
+                &checkpoint,
+                1_100,
+            )
+            .unwrap();
+        assert_eq!(saved.value.checkpoint_revision, 1);
+        seq_after_checkpoint = storage.latest_seq().unwrap();
+        let replayed_checkpoint = storage
+            .save_execution_checkpoint(
+                "checkpoint-1",
+                &attempt_id,
+                "worker-a",
+                first_claim_generation,
+                0,
+                &checkpoint,
+                1_200,
+            )
+            .unwrap();
+        assert_eq!(replayed_checkpoint.value.checkpoint_revision, 1);
+        assert!(replayed_checkpoint.event.is_none());
+        assert_eq!(storage.latest_seq().unwrap(), seq_after_checkpoint);
+    }
+
+    let reopened = Storage::open_at(dir.path()).unwrap();
+    let reclaimed = reopened
+        .claim_next_execution("worker-b-claim-1", "worker-b", 2_001, 1_000)
+        .unwrap();
+    let reclaimed = reclaimed.value.unwrap();
+    assert_eq!(reclaimed.id, attempt_id);
+    assert_eq!(reclaimed.lease_generation, first_claim_generation + 1);
+    assert_eq!(reclaimed.lease_owner.as_deref(), Some("worker-b"));
+    assert_eq!(reclaimed.checkpoint_revision, 1);
+    assert_eq!(reclaimed.checkpoint, Some(checkpoint.clone()));
+
+    let sequence_after_reclaim = reopened.latest_seq().unwrap();
+    let stale_checkpoint = reopened.save_execution_checkpoint(
+        "stale-worker-checkpoint",
+        &attempt_id,
+        "worker-a",
+        first_claim_generation,
+        1,
+        &serde_json::json!({"stage": "stale"}),
+        2_100,
+    );
+    assert!(matches!(stale_checkpoint, Err(CoreError::Conflict { .. })));
+    assert_eq!(reopened.latest_seq().unwrap(), sequence_after_reclaim);
+
+    let superseded_claim_replay =
+        reopened.claim_next_execution("worker-a-claim-1", "worker-a", 2_100, 1_000);
+    assert!(matches!(
+        superseded_claim_replay,
+        Err(CoreError::Conflict { .. })
+    ));
+    assert_eq!(reopened.latest_seq().unwrap(), sequence_after_reclaim);
+
+    let stale_revision = reopened.save_execution_checkpoint(
+        "stale-revision-checkpoint",
+        &attempt_id,
+        "worker-b",
+        first_claim_generation + 1,
+        0,
+        &serde_json::json!({"stage": "stale-revision"}),
+        2_100,
+    );
+    assert!(matches!(stale_revision, Err(CoreError::Conflict { .. })));
+    assert_eq!(reopened.latest_seq().unwrap(), sequence_after_reclaim);
+
+    let reclaimed_again = reopened
+        .claim_next_execution("worker-b-claim-1", "worker-b", 2_101, 1_000)
+        .unwrap();
+    assert_eq!(reclaimed_again.value.unwrap().lease_generation, 2);
+    assert!(reclaimed_again.event.is_none());
+    assert_eq!(reopened.latest_seq().unwrap(), sequence_after_reclaim);
+
+    let renewed = reopened
+        .renew_execution_lease(
+            "renew-lease-1",
+            &attempt_id,
+            "worker-b",
+            first_claim_generation + 1,
+            2_150,
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(renewed.value.lease_expires_at_ms, Some(3_150));
+    let renewed_replay = reopened
+        .renew_execution_lease(
+            "renew-lease-1",
+            &attempt_id,
+            "worker-b",
+            first_claim_generation + 1,
+            2_160,
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(renewed_replay.value.lease_expires_at_ms, Some(3_150));
+    assert!(renewed_replay.event.is_none());
+
+    let finished = reopened
+        .finish_execution_attempt(
+            "finish-attempt-1",
+            &attempt_id,
+            "worker-b",
+            first_claim_generation + 1,
+            ExecutionAttemptStatus::Succeeded,
+            2_200,
+        )
+        .unwrap();
+    assert_eq!(finished.value.status, ExecutionAttemptStatus::Succeeded);
+    assert!(finished.value.lease_owner.is_none());
+    let final_seq = reopened.latest_seq().unwrap();
+    let repeated_finish = reopened
+        .finish_execution_attempt(
+            "finish-attempt-1",
+            &attempt_id,
+            "worker-b",
+            first_claim_generation + 1,
+            ExecutionAttemptStatus::Succeeded,
+            2_300,
+        )
+        .unwrap();
+    assert_eq!(
+        repeated_finish.value.status,
+        ExecutionAttemptStatus::Succeeded
+    );
+    assert!(repeated_finish.event.is_none());
+    assert_eq!(reopened.latest_seq().unwrap(), final_seq);
+
+    let execution_events = reopened
+        .events_after(0, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                &event.event,
+                DomainEvent::ExecutionClaimed { .. }
+                    | DomainEvent::ExecutionLeaseRenewed { .. }
+                    | DomainEvent::ExecutionCheckpointSaved { .. }
+                    | DomainEvent::ExecutionAttemptFinished { .. }
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(execution_events.iter().all(|event| {
+        event.event_id.is_some()
+            && event.correlation_id.as_deref() == Some(task_id.as_str())
+            && event.causation_id.is_some()
+    }));
+    assert!(execution_events.iter().any(|event| matches!(
+        &event.event,
+        DomainEvent::ExecutionClaimed {
+            lease_generation: 2,
+            reclaimed: true,
+            ..
+        }
+    )));
+    assert!(execution_events.iter().any(|event| matches!(
+        &event.event,
+        DomainEvent::ExecutionCheckpointSaved {
+            checkpoint_revision: 1,
+            ..
+        }
+    )));
 }

@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 1;
+pub const CURRENT_SCHEMA_VERSION: i32 = 4;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -340,8 +340,184 @@ CREATE TABLE IF NOT EXISTS memory_backend_settings (
 );
 "#;
 
+const MIGRATION_V2: &str = r#"
+CREATE TABLE IF NOT EXISTS organizations (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS organization_members (
+    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    member_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+    joined_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (organization_id, member_id)
+);
+
+CREATE TABLE IF NOT EXISTS departments (
+    id TEXT PRIMARY KEY,
+    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE (organization_id, name),
+    UNIQUE (id, organization_id)
+);
+CREATE INDEX IF NOT EXISTS idx_departments_org ON departments(organization_id, created_at_ms);
+
+CREATE TABLE IF NOT EXISTS department_agents (
+    department_id TEXT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    joined_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (department_id, agent_id)
+);
+
+CREATE TABLE IF NOT EXISTS department_members (
+    department_id TEXT NOT NULL,
+    organization_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    joined_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (department_id, member_id),
+    FOREIGN KEY (department_id, organization_id) REFERENCES departments(id, organization_id) ON DELETE CASCADE,
+    FOREIGN KEY (organization_id, member_id) REFERENCES organization_members(organization_id, member_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    department_id TEXT REFERENCES departments(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE (organization_id, name),
+    UNIQUE (id, organization_id)
+);
+CREATE INDEX IF NOT EXISTS idx_projects_org ON projects(organization_id, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS project_contexts (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    content TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_agents (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    joined_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (project_id, agent_id)
+);
+
+CREATE TABLE IF NOT EXISTS project_members (
+    project_id TEXT NOT NULL,
+    organization_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    joined_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (project_id, member_id),
+    FOREIGN KEY (project_id, organization_id) REFERENCES projects(id, organization_id) ON DELETE CASCADE,
+    FOREIGN KEY (organization_id, member_id) REFERENCES organization_members(organization_id, member_id) ON DELETE CASCADE
+);
+"#;
+
+const MIGRATION_V3: &str = r#"
+ALTER TABLE domain_events ADD COLUMN event_id TEXT;
+ALTER TABLE domain_events ADD COLUMN correlation_id TEXT;
+ALTER TABLE domain_events ADD COLUMN causation_id TEXT;
+UPDATE domain_events SET event_id = 'legacy-' || seq WHERE event_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_domain_events_event_id ON domain_events(event_id);
+CREATE INDEX IF NOT EXISTS idx_domain_events_correlation ON domain_events(correlation_id, seq);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN ('pending', 'in_progress', 'succeeded', 'failed', 'cancelled')),
+    priority TEXT NOT NULL CHECK (priority IN ('low', 'normal', 'high', 'urgent')),
+    assignee_kind TEXT CHECK (assignee_kind IS NULL OR assignee_kind IN ('organization_member', 'agent')),
+    assignee_id TEXT,
+    created_by TEXT NOT NULL,
+    correlation_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    CHECK ((assignee_kind IS NULL) = (assignee_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status, created_at_ms, id);
+CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee_kind, assignee_id, status);
+CREATE INDEX IF NOT EXISTS idx_tasks_correlation ON tasks(correlation_id, id);
+
+CREATE TABLE IF NOT EXISTS task_dependencies (
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    depends_on_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (task_id, depends_on_task_id),
+    CHECK (task_id <> depends_on_task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_dependencies_prerequisite
+    ON task_dependencies(depends_on_task_id, task_id);
+
+CREATE TABLE IF NOT EXISTS task_command_receipts (
+    command_id TEXT PRIMARY KEY,
+    request_hash TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    committed_seq INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+"#;
+
+const MIGRATION_V4: &str = r#"
+CREATE TABLE IF NOT EXISTS task_execution_attempts (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    attempt_number INTEGER NOT NULL CHECK (attempt_number > 0),
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed')),
+    lease_owner TEXT,
+    lease_generation INTEGER NOT NULL DEFAULT 0 CHECK (lease_generation >= 0),
+    lease_expires_at_ms INTEGER,
+    checkpoint_json TEXT,
+    checkpoint_revision INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_revision >= 0),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER,
+    UNIQUE (task_id, attempt_number),
+    CHECK (
+        (status = 'running' AND lease_owner IS NOT NULL
+            AND lease_expires_at_ms IS NOT NULL AND lease_generation > 0)
+        OR
+        (status <> 'running' AND lease_owner IS NULL AND lease_expires_at_ms IS NULL)
+    ),
+    CHECK (
+        (status IN ('succeeded', 'failed') AND finished_at_ms IS NOT NULL)
+        OR
+        (status IN ('queued', 'running') AND finished_at_ms IS NULL)
+    )
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_execution_active_task
+    ON task_execution_attempts(task_id)
+    WHERE status IN ('queued', 'running');
+CREATE INDEX IF NOT EXISTS idx_execution_claim
+    ON task_execution_attempts(status, lease_expires_at_ms, created_at_ms, id);
+CREATE INDEX IF NOT EXISTS idx_execution_task_history
+    ON task_execution_attempts(task_id, attempt_number);
+
+CREATE TABLE IF NOT EXISTS execution_operation_receipts (
+    operation_id TEXT PRIMARY KEY,
+    request_hash TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    committed_seq INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+"#;
+
 pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
-    let version: i32 = conn
+    let mut version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|e| CoreError::runtime(format!("Could not read database version: {e}"), false))?;
 
@@ -357,8 +533,69 @@ pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
             .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
         tx.execute_batch(MIGRATION_V1)
             .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
-        tx.pragma_update(None, "user_version", 1)
-            .map_err(|e| CoreError::runtime(format!("Could not update schema version: {e}"), false))?;
+        tx.pragma_update(None, "user_version", 1).map_err(|e| {
+            CoreError::runtime(format!("Could not update schema version: {e}"), false)
+        })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+        version = 1;
+    }
+
+    if version < 2 {
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        let has_event_schema_version: bool = tx
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pragma_table_info('domain_events') WHERE name = 'schema_version'
+                )",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not inspect event schema: {e}"), false)
+            })?;
+        if !has_event_schema_version {
+            tx.execute_batch(
+                "ALTER TABLE domain_events ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 1;",
+            )
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not version existing events: {e}"), false)
+            })?;
+        }
+        tx.execute_batch(MIGRATION_V2)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        tx.pragma_update(None, "user_version", 2).map_err(|e| {
+            CoreError::runtime(format!("Could not update schema version: {e}"), false)
+        })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+    }
+
+    if version < 3 {
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        tx.execute_batch(MIGRATION_V3)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        tx.pragma_update(None, "user_version", 3).map_err(|e| {
+            CoreError::runtime(format!("Could not update schema version: {e}"), false)
+        })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+        version = 3;
+    }
+
+    if version < 4 {
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        tx.execute_batch(MIGRATION_V4)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        tx.pragma_update(None, "user_version", 4).map_err(|e| {
+            CoreError::runtime(format!("Could not update schema version: {e}"), false)
+        })?;
         tx.commit()
             .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
     }
@@ -374,8 +611,9 @@ pub struct Storage {
 
 impl Storage {
     pub fn open_in_memory() -> Result<Self, CoreError> {
-        let mut conn = Connection::open_in_memory()
-            .map_err(|e| CoreError::runtime(format!("Failed to open in-memory database: {e}"), false))?;
+        let mut conn = Connection::open_in_memory().map_err(|e| {
+            CoreError::runtime(format!("Failed to open in-memory database: {e}"), false)
+        })?;
         configure_connection(&conn)?;
         migrate(&mut conn)?;
         let data_dir = std::env::temp_dir().join(format!("nomibot-mem-{}", uuid::Uuid::new_v4()));
@@ -404,7 +642,10 @@ impl Storage {
         &self.data_dir
     }
 
-    pub fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> Result<R, CoreError>) -> Result<R, CoreError> {
+    pub fn with_conn<R>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<R, CoreError>,
+    ) -> Result<R, CoreError> {
         let guard = self
             .conn
             .lock()
@@ -412,7 +653,10 @@ impl Storage {
         f(&guard)
     }
 
-    pub fn with_conn_mut<R>(&self, f: impl FnOnce(&mut Connection) -> Result<R, CoreError>) -> Result<R, CoreError> {
+    pub fn with_conn_mut<R>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<R, CoreError>,
+    ) -> Result<R, CoreError> {
         let mut guard = self
             .conn
             .lock()

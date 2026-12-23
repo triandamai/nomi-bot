@@ -76,6 +76,10 @@ impl EventSubscription {
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     return Some(DomainEventEnvelope {
+                        schema_version: nomibot_core::CURRENT_EVENT_SCHEMA_VERSION,
+                        event_id: None,
+                        correlation_id: None,
+                        causation_id: None,
                         seq: self.after_seq,
                         timestamp_ms: now_ms(),
                         event: DomainEvent::ResyncRequired {
@@ -119,6 +123,10 @@ impl EventSubscription {
                 }
                 Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
                     batch.push(DomainEventEnvelope {
+                        schema_version: nomibot_core::CURRENT_EVENT_SCHEMA_VERSION,
+                        event_id: None,
+                        correlation_id: None,
+                        causation_id: None,
                         seq: self.after_seq,
                         timestamp_ms: now_ms(),
                         event: DomainEvent::ResyncRequired {

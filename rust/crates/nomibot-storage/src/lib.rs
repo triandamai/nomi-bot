@@ -2,10 +2,15 @@
 
 pub mod agent_tables;
 pub mod database;
+mod executions;
+mod organization;
 pub mod repo;
+mod tasks;
 pub mod vector;
 
 pub use agent_tables::{AgentTableSandbox, MAX_TABLE_BYTES, MAX_TABLE_ROWS};
 pub use database::{migrate, Storage, CURRENT_SCHEMA_VERSION};
+pub use executions::{ExecutionOperation, MAX_EXECUTION_CHECKPOINT_BYTES, MAX_EXECUTION_LEASE_MS};
 pub use repo::{hash_token, now_ms};
+pub use tasks::TaskCommandResult;
 pub use vector::{cosine_similarity, decode_embedding, encode_embedding, rrf_score};

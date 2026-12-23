@@ -1,0 +1,144 @@
+# Nomi organization platform implementation roadmap
+
+This is the active task tracker. Phase status changes only when its acceptance criteria are met and evidence is entered in `docs/progress/implementation-log.md`. Checkbox completion means the task is verified, not merely designed. Cross-phase tasks are tracked here and linked from each milestone's implementation work.
+
+## Phase 0 — Audit and baseline
+
+**Status: In progress.** Repository inspection, architecture/reuse recommendations, target MIT license direction, and Postgres-backed Rust service direction are documented. The owner directed proceeding with Phase 1 local-mode work while the Nomi v2 test baseline, exhaustive dependency/license report, and source-rights provenance remain open; these still block claims of complete audit or any relicensing/redistribution, not local implementation under current notices.
+
+- [x] P0.1 Inspect NomiBot architecture, clients, commands/events, persistence, runtimes, tools, memory/workflows, tests, dependencies and license.
+- [x] P0.2 Inspect Nomi v2 architecture/docs and map org/project, agent/crew, creative, memory, provider and evaluation assets.
+- [x] P0.3 Write current-state inventory, reuse/migration matrix and target architecture.
+- [x] P0.4 Propose repository responsibilities and a no-duplicate-orchestration integration boundary.
+- [x] P0.5 Complete NomiBot Rust desktop/engine workspace test baseline and record failures/output.
+- [x] P0.6 Run mobile Rust SDK/FFI tests and record result.
+- [x] P0.7 Attempt required Kotlin host test/Kover baseline; blocked because Android SDK is not configured. Re-run when `ANDROID_HOME` or local SDK configuration is available.
+- [ ] P0.8 Run Nomi v2 baseline suites from an attached checkout with its documented services/credentials; latest pinned-commit GitHub Actions runs were cancelled before any test steps, so they provide no pass/fail baseline.
+- [x] P0.9a Inventory host-target NomiBot Rust dependency license metadata: 588 resolved registry packages, zero missing license expressions.
+- [ ] P0.9b Produce an exhaustive all-platform dependency/license compatibility report and SBOM across NomiBot desktop/mobile and Nomi v2 Rust/frontend/native workspaces. `cargo-deny` and `cargo-about` are not available; choose approved tooling and inspect unusual license expressions.
+- [x] P0.10 Record the requested MIT target license and Postgres-backed Rust service for shared org/project data; keep NomiBot SQLite as local/standalone mode.
+- [ ] P0.11 Verify contributor/copyright provenance and secure rights to relicense reused NomiBot/Nomi v2 source before changing existing license notices or distributing the combined product.
+
+**Exit criteria:** inventory and baseline results are complete; NomiBot is selected as the only execution authority; Nomi v2 CI baseline is run; an approved dependency/license report and source-rights audit support the MIT target; Phase 1 persistence/deployment is recorded and approved.
+
+## Phase 1 — Organization and projects
+
+**Status: In progress (local-mode vertical slice implemented).** NomiBot local mode now persists the first organization/project domain. The user has directed that the shared Postgres Rust service be provided later; this phase does not invent a second backend or claim hosted multi-user authorization. The service must later reuse these Rust command/domain rules, with Postgres as the shared source of truth.
+
+- [x] P1.1 Inspect existing command/event, snapshot, SQLite migration, runtime-agent, and template/export boundaries.
+- [x] P1.2 Record the Phase 1 local-mode and future-service boundary in ADR 0003.
+- [x] P1.3 Define backward-compatible, explicitly versioned organization/department/project/context/participant types and wire commands.
+- [x] P1.4 Add SQLite schema v2 for local organization membership, departments, projects, per-project context revisions, and agent participants.
+- [x] P1.5 Implement transactional Rust commands/events and query snapshots; persist entity change and event atomically.
+- [x] P1.6 Reuse `AgentTemplate` as portable definition and existing persisted `AgentProfile` as local runtime agent; link agents to departments/projects without duplicating definitions.
+- [x] P1.7 Test migration from schema v1, transaction/event atomicity, project isolation/context revision conflicts, and command/event backward-compatible serde.
+- [x] P1.8 Demonstrate the local vertical slice through command dispatch and snapshots; document that multi-user Postgres sharing awaits the future Rust service.
+- [ ] P1.9 Verify project-scoped task/execution isolation after Phase 2 introduces durable tasks and executions.
+
+**Exit criteria:** local NomiBot can create an organization with its local owner, departments, multiple independent projects, project context and human/agent participants; restart preserves them; queries cannot mix project data; schema-v1 databases migrate safely. These local criteria are implemented. Full milestone closure remains open until Phase 2 demonstrates project-scoped execution. Hosted membership authorization and Postgres deployment remain future-service work.
+
+## Phase 2 — Execution engine
+
+**Status: In progress.** ADR 0004 scopes project-owned task state and ADR 0005 defines durable execution-attempt persistence; runtime dispatch, orchestration, and recovery policy remain open.
+
+- [x] P2.1a Define task status transitions, assignment, priority, same-project dependencies, and idempotent task commands.
+- [x] P2.1b Define event IDs, task correlation IDs, command causation IDs, and schema-v3 migration behavior.
+- [x] P2.1c Add project task creation, assignment, dependency, and status commands with atomic event/receipt writes.
+- [x] P2.1d Add task list/detail snapshots and project-isolation tests.
+- [x] P2.2a Define execution-attempt state and migrate SQLite schema v3 to v4.
+- [x] P2.2b Persist idempotent queue, lease claim/reclaim/renewal, and attempt completion operations with fencing generations.
+- [x] P2.2c Persist revisioned recovery checkpoints and correlated execution events atomically.
+- [ ] P2.3 Implement sequential and parallel delegation, supervisor and hierarchical sub-agent flows.
+- [ ] P2.4 Implement handoff, retry/backoff, cancellation, approval gates and restart recovery.
+- [x] P2.5a Add deterministic tests for task-command duplicate delivery, dependency failure, and project scope.
+- [ ] P2.5b Add deterministic fake-runtime tests for crash/reclaim and cancellation races after execution attempts exist.
+- [x] P2.6a Expose task list/detail snapshots and event projections for clients.
+- [ ] P2.6b Expose execution snapshots and event projections for clients.
+
+**Exit criteria:** all execution states can be inspected and recovered after restart without duplicate side effects or UI orchestration.
+
+## Phase 3 — Provider ecosystem
+
+**Status: Not started.** Reuse provider/runtime interfaces; add missing account/model distinctions.
+
+- [ ] P3.1 Inventory existing provider implementations and authentication storage.
+- [ ] P3.2 Model Provider, ProviderAccount, Model and Runtime separately; define secret redaction/encryption contracts.
+- [ ] P3.3 Verify Anthropic, OpenAI, Gemini, OpenAI-compatible, Ollama and LM Studio paths.
+- [ ] P3.4 Verify supported Claude Code and Codex authentication/runtime flows; test Antigravity only where officially supported.
+- [ ] P3.5 Add capability discovery, connection health, model selection and error/retry tests.
+- [ ] P3.6 Document subscription-vs-API access and provider terms; never bypass authentication or usage restrictions.
+
+**Exit criteria:** user-owned account/runtime connections are separate from provider/model identity; credentials stay private; capability and auth state are surfaced accurately.
+
+## Phase 4 — Capability and artifact system
+
+**Status: Not started.**
+
+- [ ] P4.1 Define the Rust capability registry over existing tool/plugin/MCP/skill infrastructure.
+- [ ] P4.2 Map initial capability IDs: `code.execute`, `code.repository`, `research.web`, `document.create`, `presentation.create`, `image.generate`, `video.generate`, `audio.generate`, `media.edit`, `browser.automate`.
+- [ ] P4.3 Add artifact metadata, storage references, ownership, versions, provenance and input/output relationships.
+- [ ] P4.4 Keep binary assets outside the event log; add preview, approval and export metadata.
+- [ ] P4.5 Add permission/isolation tests and artifact version/provenance tests.
+
+**Exit criteria:** agents can produce durable, reviewable artifacts with safe binary storage and traceable lineage.
+
+## Phase 5 — Creative Studio
+
+**Status: Not started.** Reuse v2's design/review intelligence and NomiBot capabilities after import contracts are approved.
+
+- [ ] P5.1 Import/map Creative Director, Presentation Designer, Visual Designer, Video Producer, Scriptwriter, Copywriter, Editor and Reviewer definitions.
+- [ ] P5.2 Implement document, presentation, image, video, audio, social content and campaign artifact workflows through adapters.
+- [ ] P5.3 Support intermediate artifacts, revisions, previews, review and approval.
+- [ ] P5.4 Add fake-adapter end-to-end tests and one provider-backed demo where credentials are available.
+
+**Exit criteria:** a Studio project can create, revise, preview, approve and export one of each initial artifact category; no provider keys in prompts/logs/events.
+
+## Phase 6 — Internal Nomi organization
+
+**Status: Not started.**
+
+- [ ] P6.1 Create Engineering, Product, Creative and Marketing departments with versioned agent and crew definitions.
+- [ ] P6.2 Create “Build Nomi” project and backlog/review/test/document/release workflow.
+- [ ] P6.3 Create “Market Nomi” project with research, positioning, presentation, video and campaign tasks.
+- [ ] P6.4 Share project context and artifacts only via explicit participant and policy scopes.
+- [ ] P6.5 Run a restart-resilient end-to-end demonstration of engineering, creative and marketing teams collaborating.
+
+**Exit criteria:** the mission's cross-team demo is recorded with real task/execution/artifact state and approval history.
+
+## Phase 7 — Unified product interface
+
+**Status: Not started.** Select and evolve the canonical product shell; clients remain command/query surfaces.
+
+- [ ] P7.1 Map existing Nomi v2 user journeys and NomiBot desktop/mobile surfaces to Overview, Projects, Teams, Agents, Studio, Automations, Discover and Settings.
+- [ ] P7.2 Define Rust-owned command/query/event contracts for every screen.
+- [ ] P7.3 Implement project activity, agent status, task progress, approval queue, execution timeline and artifact browsing.
+- [ ] P7.4 Add simple natural-language assignment and advanced orchestration inspection.
+- [ ] P7.5 Verify UX and accessibility in applicable desktop/mobile viewports; document unverified live states.
+
+**Exit criteria:** users manage projects and workforces, not separate chatbot sessions; UI cannot bypass server-side authorization.
+
+## Phase 8 — Automation
+
+**Status: Not started.** Extend existing routines/workflows instead of adding a second scheduler.
+
+- [ ] P8.1 Map existing Scout/routines/workflow runs to task/execution state.
+- [ ] P8.2 Add scheduled and event-triggered project workflows with limits, retries, recovery and notifications.
+- [ ] P8.3 Add approval policies and safe handling of missed/duplicate triggers.
+- [ ] P8.4 Test schedule restart, retry exhaustion, cancellation and approval resumption.
+
+**Exit criteria:** automations resume safely after service restart and obey execution limits and approval policy.
+
+## Phase 9 — Ecosystem
+
+**Status: Not started.**
+
+- [ ] P9.1 Define signed/versioned import/export schemas for agents and crews, including compatibility metadata.
+- [ ] P9.2 Add preview, remix, version history, discovery and publishing flows.
+- [ ] P9.3 Ensure imports/remixes never inherit credentials, personal memory or permissions.
+- [ ] P9.4 Add malicious/untrusted package, schema compatibility and migration tests.
+
+**Exit criteria:** definitions can be safely shared/remixed while each receiving organization explicitly grants its own accounts and capabilities.
+
+## Per-milestone operating checklist
+
+For every task beyond Phase 0: inspect the implementation, identify reusable pieces, publish a concise design and acceptance criteria, write failing tests first, implement the smallest complete vertical slice, run relevant tests/static analysis after the final edit, update docs/roadmap/progress, demonstrate behavior, and list remaining limitations. A phase remains open when any acceptance condition is not verified.
