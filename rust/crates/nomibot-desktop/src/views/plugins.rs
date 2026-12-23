@@ -510,7 +510,7 @@ impl NomiBotApp {
                                 div()
                                     .text_size(px(TEXT_META))
                                     .text_color(t.text_3)
-                                    .child("Separate pay-as-you-go API keys or local Ollama. Keys stay in the in-memory secret store and are never written to SQLite."),
+                                    .child(crate::state::API_KEY_STORAGE_NOTE),
                             ),
                     )
                     .child(

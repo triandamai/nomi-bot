@@ -4,7 +4,7 @@ use nomibot_agent::{
 use nomibot_core::*;
 use nomibot_engine::{EngineConfig, EngineGatewayAdapter, NomiBotEngine};
 use nomibot_host_gateway::{build_gateway_router, GatewayState};
-use nomibot_plugins::InMemorySecretStore;
+use nomibot_plugins::default_secret_store;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -21,6 +21,13 @@ use crate::ds::blocks::{
 use crate::ds::shapes::{resolve_agent_look, AgentShapeName, AgentTone};
 use crate::ds::tokens::CrewId;
 use crate::permissions::{ComputerPermissionsState, PERMISSIONS_COMPLETED_META_KEY};
+
+#[cfg(target_os = "macos")]
+pub const API_KEY_STORAGE_NOTE: &str =
+    "Separate pay-as-you-go API keys or local Ollama. Keys are saved in your Mac's Keychain.";
+#[cfg(not(target_os = "macos"))]
+pub const API_KEY_STORAGE_NOTE: &str =
+    "Separate pay-as-you-go API keys or local Ollama. Keys are kept until you quit NomiBot.";
 
 pub const CHAT_PAGE_SIZE: usize = 20;
 pub const SHOWCASE_PAGE_SIZE: usize = 2;
@@ -289,7 +296,7 @@ impl DesktopAppState {
         );
 
         let cfg = EngineConfig::default_desktop();
-        let secrets = InMemorySecretStore::new();
+        let secrets = default_secret_store(&cfg.data_dir);
         let engine = NomiBotEngine::open(cfg.clone(), secrets).expect("failed to open NomiBot engine");
 
         let gw_engine = engine.clone();
@@ -550,7 +557,7 @@ impl DesktopAppState {
             data_dir: data_dir.to_path_buf(),
             listen_addr: "127.0.0.1:0".into(),
         };
-        let engine = NomiBotEngine::open(cfg, InMemorySecretStore::new())
+        let engine = NomiBotEngine::open(cfg, nomibot_plugins::InMemorySecretStore::new())
             .expect("failed to open persistent NomiBot engine");
         Self::init_with_engine(runtime, engine, "127.0.0.1:0".into())
     }

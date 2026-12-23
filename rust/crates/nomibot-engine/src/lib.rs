@@ -3,7 +3,7 @@
 //! The Scout, and the Remote Control Host Gateway.
 
 use async_trait::async_trait;
-use nomibot_agent::{make_assistant_message, AcpCliRuntime, AgentRuntime, NativeEngineRuntime, TurnInput, TurnOutcome};
+use nomibot_agent::{make_assistant_message, AcpCliRuntime, AgentRuntime, NativeEngineRuntime, PausedTurn, TurnInput, TurnOutcome};
 use nomibot_core::*;
 use nomibot_host_gateway::GatewayEnginePort;
 use nomibot_llm::{build_provider_from_config, FakeLlmProvider, LlmProvider, LocalHashEmbedding};
@@ -369,17 +369,10 @@ impl NomiBotEngine {
                 AcpCliRuntime::new(self.live_tx.clone()).run_turn(input).await
             }
             AgentRuntimeKind::Native => {
-                let provider = self.resolve_provider(&agent.provider_id, &agent.model_id)?;
-                let rt = NativeEngineRuntime::new(
-                    self.storage.clone(),
-                    provider,
-                    Arc::new(LocalHashEmbedding::default()),
-                    self.tools.clone(),
-                    self.skills.clone(),
-                    self.context.clone(),
-                    self.live_tx.clone(),
-                );
-                rt.run_turn(input).await
+                match self.native_runtime(&agent) {
+                    Ok(runtime) => runtime.run_turn(input).await,
+                    Err(err) => Err(err),
+                }
             }
         };
 
@@ -389,11 +382,64 @@ impl NomiBotEngine {
             self.emit_event(DomainEvent::QueueUpdated { agent_id: agent_id.to_owned() });
         }
 
+        self.record_turn_result(&agent, conversation_id, thread_id, result)
+    }
+
+    fn native_runtime(&self, agent: &AgentProfile) -> Result<NativeEngineRuntime, CoreError> {
+        let provider = self.resolve_provider(&agent.provider_id, &agent.model_id)?;
+        Ok(NativeEngineRuntime::new(
+            self.storage.clone(),
+            provider,
+            Arc::new(LocalHashEmbedding::default()),
+            self.tools.clone(),
+            self.skills.clone(),
+            self.context.clone(),
+            self.live_tx.clone(),
+        ))
+    }
+
+    async fn resume_paused_turn(
+        &self,
+        mut agent: AgentProfile,
+        paused: PausedTurn,
+        approved: bool,
+    ) -> Result<TurnOutcome, CoreError> {
+        let cancel_flag = self.cancel_flag_for(&agent.id);
+        cancel_flag.store(false, Ordering::Relaxed);
+        self.set_phase(&agent.id, AgentPhase::Thinking);
+        agent.workspace_dir = paused.workspace_dir.clone();
+
+        let conversation_id = paused.conversation_id.clone();
+        let thread_id = paused.thread_id.clone();
+        let input = TurnInput {
+            agent: agent.clone(),
+            conversation_id: conversation_id.clone(),
+            thread_id: thread_id.clone(),
+            user_text: paused.user_text.clone(),
+            skill_tags: paused.skill_tags.clone(),
+            context_refs: paused.context_refs.clone(),
+            cancel_flag,
+        };
+        let result = match self.native_runtime(&agent) {
+            Ok(runtime) => runtime.resume_turn(input, paused, approved).await,
+            Err(err) => Err(err),
+        };
+        self.record_turn_result(&agent, &conversation_id, &thread_id, result)
+    }
+
+    fn record_turn_result(
+        &self,
+        agent: &AgentProfile,
+        conversation_id: &str,
+        thread_id: &str,
+        result: Result<TurnOutcome, CoreError>,
+    ) -> Result<TurnOutcome, CoreError> {
+        let agent_id = agent.id.as_str();
         match result {
             Ok(outcome) => {
                 match &outcome {
                     TurnOutcome::Reply { text, blocks, .. } => {
-                        let msg = make_assistant_message(conversation_id, thread_id, &agent, text.clone(), blocks.clone());
+                        let msg = make_assistant_message(conversation_id, thread_id, agent, text.clone(), blocks.clone());
                         let _ = self.storage.append_message(&msg);
                         self.set_phase(agent_id, AgentPhase::Idle);
                         self.emit_event(DomainEvent::MessagePosted {
@@ -403,7 +449,7 @@ impl NomiBotEngine {
                         });
                     }
                     TurnOutcome::AwaitingApproval { request_id, tool_name, summary, blocks, .. } => {
-                        let msg = make_assistant_message(conversation_id, thread_id, &agent, summary.clone(), blocks.clone());
+                        let msg = make_assistant_message(conversation_id, thread_id, agent, summary.clone(), blocks.clone());
                         let _ = self.storage.append_message(&msg);
                         self.set_phase(agent_id, AgentPhase::WaitingApproval);
                         self.emit_event(DomainEvent::ApprovalRequested {
@@ -419,7 +465,7 @@ impl NomiBotEngine {
                         });
                     }
                     TurnOutcome::AwaitingAnswer { request_id, blocks, .. } => {
-                        let msg = make_assistant_message(conversation_id, thread_id, &agent, "Waiting for your answer.".into(), blocks.clone());
+                        let msg = make_assistant_message(conversation_id, thread_id, agent, "Waiting for your answer.".into(), blocks.clone());
                         let _ = self.storage.append_message(&msg);
                         self.set_phase(agent_id, AgentPhase::WaitingAnswer);
                         self.emit_event(DomainEvent::PromptRequested {
@@ -438,7 +484,7 @@ impl NomiBotEngine {
                         let note = make_assistant_message(
                             conversation_id,
                             thread_id,
-                            &agent,
+                            agent,
                             format!("Handed off to `{target_agent_id}`: {task}"),
                             vec![],
                         );
@@ -454,7 +500,7 @@ impl NomiBotEngine {
                         let note = make_assistant_message(
                             conversation_id,
                             thread_id,
-                            &agent,
+                            agent,
                             "Stopped.".into(),
                             vec![ContentBlock::Stopped { reason: "Stopped by user.".into(), tasks: vec![agent.name.clone()] }],
                         );
@@ -470,7 +516,7 @@ impl NomiBotEngine {
             }
             Err(err) => {
                 self.set_phase(agent_id, AgentPhase::Failed);
-                let msg = make_assistant_message(conversation_id, thread_id, &agent, err.user_message().to_owned(), vec![]);
+                let msg = make_assistant_message(conversation_id, thread_id, agent, err.user_message().to_owned(), vec![]);
                 let _ = self.storage.append_message(&msg);
                 self.emit_event(DomainEvent::MessagePosted {
                     conversation_id: conversation_id.to_owned(),
@@ -724,16 +770,35 @@ impl NomiBotEngine {
                 Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
             }
             Command::ResolveApproval { request_id, decision } => {
+                let approved = decision != ApprovalDecision::Decline;
+                let paused = PausedTurn::load(&self.storage, &request_id)?;
+                let resumable = match paused {
+                    Some(paused) => self.storage.get_agent(&paused.agent_id)?.map(|agent| (agent, paused)),
+                    None => None,
+                };
+                if approved && resumable.is_none() && self.storage.is_approval_pending(&request_id)? {
+                    return Err(CoreError::validation(
+                        Some("request_id"),
+                        "This request can't be continued. Send your message again.",
+                    ));
+                }
                 let Some((agent_id, _tool)) = self.storage.resolve_approval(&request_id, decision)? else {
                     return Err(CoreError::not_found("approval", request_id, "Approval already resolved or expired."));
                 };
-                let new_status = if decision == ApprovalDecision::Decline { ApprovalStatus::Declined } else { ApprovalStatus::Accepted };
+                let new_status = if approved { ApprovalStatus::Accepted } else { ApprovalStatus::Declined };
                 let _ = self.storage.update_approval_status_in_messages(&request_id, new_status);
+                let _ = PausedTurn::delete(&self.storage, &request_id);
                 self.set_phase(&agent_id, AgentPhase::Idle);
                 let seq = self.emit_event(DomainEvent::ApprovalResolved {
                     request_id,
                     decision: format!("{decision:?}").to_lowercase(),
                 });
+                if let Some((agent, paused)) = resumable {
+                    let engine = self.clone();
+                    tokio::spawn(async move {
+                        let _ = engine.resume_paused_turn(agent, paused, approved).await;
+                    });
+                }
                 Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
             }
             Command::AnswerPrompt { request_id, answers } => {
@@ -876,7 +941,7 @@ impl NomiBotEngine {
             Command::UpsertProvider { provider } => {
                 if let (Some(key_name), Some(secret_val)) = (provider.api_key_secret.as_deref(), provider.api_key_inline.as_deref()) {
                     if !secret_val.trim().is_empty() {
-                        self.secrets.write(key_name, secret_val);
+                        self.secrets.write(key_name, secret_val)?;
                     }
                 }
                 let mut stored = provider;
@@ -888,7 +953,14 @@ impl NomiBotEngine {
                 Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
             }
             Command::DeleteProvider { provider_id } => {
+                let (removed, kept): (Vec<_>, Vec<_>) =
+                    self.storage.list_providers()?.into_iter().partition(|p| p.id == provider_id);
                 self.storage.delete_provider(&provider_id)?;
+                if let Some(key_name) = removed.into_iter().find_map(|p| p.api_key_secret) {
+                    if !kept.iter().any(|p| p.api_key_secret.as_deref() == Some(key_name.as_str())) {
+                        self.secrets.delete(&key_name)?;
+                    }
+                }
                 let seq = self.emit_event(DomainEvent::PluginsChanged { area: "providers".into() });
                 Ok(CommandOutcome { command_id: env.command_id, committed_seq: seq, result: CommandResult::Ack })
             }

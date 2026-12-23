@@ -30,7 +30,7 @@ async fn http_tool_interpolates_secrets_and_json_pointer() {
         .await;
 
     let secrets = InMemorySecretStore::new();
-    secrets.write("WEATHER_KEY", "super-secret");
+    secrets.write("WEATHER_KEY", "super-secret").unwrap();
     let mut headers = HashMap::new();
     headers.insert("Authorization".into(), "Bearer ${secret:WEATHER_KEY}".into());
 

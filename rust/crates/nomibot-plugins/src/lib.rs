@@ -14,6 +14,8 @@ pub mod mcp_client;
 pub mod mcp_server;
 pub mod memory_registry;
 pub mod script_tool;
+#[cfg(target_os = "macos")]
+pub mod keychain_store;
 pub mod secret_store;
 pub mod skill_engine;
 pub mod tool_plugin;
@@ -27,7 +29,12 @@ pub use mcp_client::{sync_mcp_server_tools, McpClient, McpToolAdapter, McpToolDe
 pub use mcp_server::IncomingMcpServer;
 pub use memory_registry::{build_memory_backend, LocalSqliteMemory, MarkdownVaultMemory, MemoryBackend};
 pub use script_tool::ScriptToolPlugin;
-pub use secret_store::{build_plugin_http_client, interpolate_json_template, interpolate_secrets, InMemorySecretStore, SecretStore};
+#[cfg(target_os = "macos")]
+pub use keychain_store::KeychainSecretStore;
+pub use secret_store::{
+    build_plugin_http_client, default_secret_store, interpolate_json_template, interpolate_secrets, InMemorySecretStore,
+    SecretStore,
+};
 pub use skill_engine::{parse_skill_frontmatter, SkillEngine, SkillFrontmatter};
 pub use tool_plugin::{ToolContext, ToolOutcome, ToolPlugin, ToolRegistry, ToolSpec};
 pub use wasm_tool::WasmToolPlugin;

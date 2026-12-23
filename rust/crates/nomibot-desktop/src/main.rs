@@ -80,7 +80,7 @@ impl NomiBotApp {
         });
         let provider_key_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Paste API key (stored in memory secret store)")
+                .placeholder("Paste API key")
                 .masked(true)
         });
         let antigravity_code_input = cx.new(|cx| {

@@ -10,6 +10,7 @@ use nomibot_plugins::{
     ContextRegistry, ContextRequest, SkillEngine, ToolContext, ToolRegistry,
 };
 use nomibot_storage::{now_ms, Storage};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -22,6 +23,75 @@ const MAX_CUT_OFF_RETRIES: u32 = 3;
 const REPEATED_FAILURE_LIMIT: u32 = 3;
 const ANSWER_NOW: &str = "You haven't written a reply yet. Write your answer to the user now.";
 const DO_IT_NOW: &str = "Don't just say you will do it — call the appropriate tool now and report the actual result.";
+
+const DECLINED: &str = "The user declined this. Don't try it again unless they ask for it.";
+const APPROVAL_DETAIL_LIMIT: usize = 2_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ToolCall {
+    id: String,
+    name: String,
+    input: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PausedTurn {
+    pub agent_id: String,
+    pub conversation_id: String,
+    pub thread_id: String,
+    pub workspace_dir: String,
+    pub user_text: String,
+    pub skill_tags: Vec<String>,
+    pub context_refs: Vec<ContextRef>,
+    messages: Vec<LlmMessage>,
+    finished: Vec<LlmContentBlock>,
+    waiting: Vec<ToolCall>,
+}
+
+impl PausedTurn {
+    fn key(request_id: &str) -> String {
+        format!("paused_turn.{request_id}")
+    }
+
+    fn save(&self, storage: &Storage, request_id: &str) -> Result<(), CoreError> {
+        let raw = serde_json::to_string(self)
+            .map_err(|e| CoreError::runtime(format!("Could not save the paused reply: {e}"), false))?;
+        storage.set_meta(&Self::key(request_id), &raw)
+    }
+
+    pub fn load(storage: &Storage, request_id: &str) -> Result<Option<Self>, CoreError> {
+        let raw = storage.get_meta(&Self::key(request_id))?;
+        Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()))
+    }
+
+    pub fn delete(storage: &Storage, request_id: &str) -> Result<(), CoreError> {
+        storage.delete_meta(&Self::key(request_id))
+    }
+}
+
+struct Resumed {
+    approved: bool,
+    finished: Vec<LlmContentBlock>,
+    waiting: Vec<ToolCall>,
+}
+
+#[derive(Default)]
+struct TurnProgress {
+    blocks: Vec<ContentBlock>,
+    ran_tools: bool,
+    failures: HashMap<String, u32>,
+}
+
+enum ToolRound {
+    Finished(Vec<LlmContentBlock>),
+    Ended(Box<TurnOutcome>),
+}
+
+impl ToolRound {
+    fn ended(outcome: TurnOutcome) -> Self {
+        Self::Ended(Box::new(outcome))
+    }
+}
 
 /// Embedded Nomi-inspired resilient streaming agent loop:
 /// - Cache-friendly prompt assembly (`Soul -> Skill Index -> Memories -> Context -> Dynamic Meta`)
@@ -220,25 +290,34 @@ fn compact_llm_messages(messages: &mut [LlmMessage]) {
     }
 }
 
-#[async_trait]
-impl AgentRuntime for NativeEngineRuntime {
-    async fn run_turn(&self, input: TurnInput) -> Result<TurnOutcome, CoreError> {
+impl NativeEngineRuntime {
+    pub async fn resume_turn(&self, input: TurnInput, paused: PausedTurn, approved: bool) -> Result<TurnOutcome, CoreError> {
+        let resumed = Resumed { approved, finished: paused.finished, waiting: paused.waiting };
+        self.run_rounds(input, paused.messages, Some(resumed)).await
+    }
+
+    async fn run_rounds(
+        &self,
+        input: TurnInput,
+        mut messages: Vec<LlmMessage>,
+        resumed: Option<Resumed>,
+    ) -> Result<TurnOutcome, CoreError> {
         let system = self.assemble_system_prompt(&input).await;
         let tools = self.build_tool_definitions(&input.agent);
-        let mut messages = self.load_history(&input.conversation_id, &input.thread_id);
-        if messages.last().is_none_or(|m| m.role != LlmRole::User) {
-            messages.push(LlmMessage::user_text(input.user_text.clone()));
-        }
-
         let budget = input.agent.max_tool_turns.max(1);
-        let mut blocks: Vec<ContentBlock> = Vec::new();
+        let mut progress = TurnProgress::default();
         let mut nudged = false;
         let mut asked_for_answer = false;
         let mut cut_off_retries = 0u32;
-        let mut ran_tools = false;
-        let mut failures: HashMap<String, u32> = HashMap::new();
         let mut total_in = 0u32;
         let mut total_out = 0u32;
+
+        if let Some(Resumed { approved, finished, waiting }) = resumed {
+            match self.run_tool_calls(&input, &messages, waiting, finished, Some(approved), &mut progress).await? {
+                ToolRound::Finished(results) => messages.push(LlmMessage { role: LlmRole::User, content: results }),
+                ToolRound::Ended(outcome) => return Ok(*outcome),
+            }
+        }
 
         for _step in 0..budget * (1 + MAX_CONTINUATIONS) {
             if input.cancel_flag.load(Ordering::Relaxed) {
@@ -305,17 +384,17 @@ impl AgentRuntime for NativeEngineRuntime {
             }
 
             if !think_buf.trim().is_empty() {
-                blocks.push(ContentBlock::Reasoning { text: think_buf.trim().to_owned() });
+                progress.blocks.push(ContentBlock::Reasoning { text: think_buf.trim().to_owned() });
                 resp_content.insert(0, LlmContentBlock::Thinking(think_buf));
             }
             if !text_buf.trim().is_empty() {
                 resp_content.push(LlmContentBlock::Text(text_buf.clone()));
             }
 
-            let tool_calls: Vec<(String, String, Value)> = resp_content
+            let tool_calls: Vec<ToolCall> = resp_content
                 .iter()
                 .filter_map(|b| match b {
-                    LlmContentBlock::ToolUse { id, name, input } => Some((id.clone(), name.clone(), input.clone())),
+                    LlmContentBlock::ToolUse { id, name, input } => Some(ToolCall { id: id.clone(), name: name.clone(), input: input.clone() }),
                     _ => None,
                 })
                 .collect();
@@ -332,7 +411,7 @@ impl AgentRuntime for NativeEngineRuntime {
                     messages.push(LlmMessage::user_text(ANSWER_NOW));
                     continue;
                 }
-                if !nudged && !ran_tools && !tools.is_empty() && promises_work(&reply) {
+                if !nudged && !progress.ran_tools && !tools.is_empty() && promises_work(&reply) {
                     nudged = true;
                     messages.push(LlmMessage { role: LlmRole::Assistant, content: resp_content });
                     messages.push(LlmMessage::user_text(DO_IT_NOW));
@@ -341,173 +420,229 @@ impl AgentRuntime for NativeEngineRuntime {
                 self.emit_phase(&input, AgentPhase::Idle, None);
                 return Ok(TurnOutcome::Reply {
                     text: if reply.is_empty() { "I couldn't produce a reply for that request.".into() } else { reply },
-                    blocks,
+                    blocks: progress.blocks,
                     input_tokens: total_in,
                     output_tokens: total_out,
                 });
             }
 
             messages.push(LlmMessage { role: LlmRole::Assistant, content: resp_content });
-            let mut results = Vec::new();
-            let tool_ctx = ToolContext {
-                agent_id: input.agent.id.clone(),
-                agent_name: input.agent.name.clone(),
-                conversation_id: input.conversation_id.clone(),
-                thread_id: input.thread_id.clone(),
-                workspace_dir: PathBuf::from(&input.agent.workspace_dir),
-                confined: input.agent.permission_level == PermissionLevel::Confined,
-            };
-
-            for (call_id, name, args) in tool_calls {
-                self.emit_phase(&input, AgentPhase::CallingTool, Some(name.clone()));
-
-                // Engine-handled tools
-                match name.as_str() {
-                    "ask_user" => {
-                        let req_id = uuid::Uuid::new_v4().to_string();
-                        let qs = parse_ask_questions(&args);
-                        blocks.push(ContentBlock::AskUser { request_id: req_id.clone(), questions: qs.clone(), answered: false });
-                        self.emit_phase(&input, AgentPhase::WaitingAnswer, None);
-                        return Ok(TurnOutcome::AwaitingAnswer { request_id: req_id, questions: qs, blocks });
-                    }
-                    "update_todos" => {
-                        let items: Vec<TodoItem> = args
-                            .get("items")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .enumerate()
-                                    .map(|(i, v)| TodoItem {
-                                        id: v.get("id").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("t{}", i + 1)),
-                                        title: v.get("title").and_then(Value::as_str).unwrap_or("Step").to_owned(),
-                                        status: serde_json::from_value(v.get("status").cloned().unwrap_or(json!("pending"))).unwrap_or(TodoStatus::Pending),
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        blocks.push(ContentBlock::Todos { items });
-                        results.push(LlmContentBlock::ToolResult { tool_use_id: call_id, content: "Todos updated.".into(), is_error: false });
-                        continue;
-                    }
-                    "write_plan" => {
-                        let title = args.get("title").and_then(Value::as_str).unwrap_or("Plan").to_owned();
-                        let md = args.get("markdown").and_then(Value::as_str).unwrap_or("").to_owned();
-                        blocks.push(ContentBlock::Plan { version: 1, title, markdown: md });
-                        results.push(LlmContentBlock::ToolResult { tool_use_id: call_id, content: "Plan saved in chat.".into(), is_error: false });
-                        continue;
-                    }
-                    "delegate_to_agent" => {
-                        let target = args.get("target_agent_id").and_then(Value::as_str).unwrap_or("").to_owned();
-                        let task = args.get("task").and_then(Value::as_str).unwrap_or("").to_owned();
-                        self.emit_phase(&input, AgentPhase::Idle, None);
-                        return Ok(TurnOutcome::HandOff { target_agent_id: target, task });
-                    }
-                    "spawn_subagent" => {
-                        let sub_id = uuid::Uuid::new_v4().to_string();
-                        let title = args.get("title").and_then(Value::as_str).unwrap_or("Sub-agent").to_owned();
-                        let role = args.get("role").and_then(Value::as_str).map(str::to_owned);
-                        let sub_prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("").to_owned();
-                        let _ = self.live_tx.send(LiveNotification::SubagentUpdated {
-                            conversation_id: input.conversation_id.clone(),
-                            thread_id: input.thread_id.clone(),
-                            subagent_id: sub_id.clone(),
-                            title: title.clone(),
-                            status: "running".into(),
-                            step: Some(SubagentStep { id: format!("{sub_id}:start"), kind: SubagentStepKind::Text, text: sub_prompt.chars().take(120).collect() }),
-                            summary: None,
-                        });
-                        let sub_req = LlmRequest {
-                            system: format!("You are a focused sub-agent ({}). Return a concise summary only.", role.as_deref().unwrap_or("Specialist")),
-                            messages: vec![LlmMessage::user_text(sub_prompt)],
-                            tools: vec![],
-                            max_tokens: 1500,
-                            reasoning: false,
-                        };
-                        let sub_out = match self.provider.complete_stream(sub_req).await {
-                            Ok(s) => nomibot_llm::collect_stream(s).await.map(|r| r.text()).unwrap_or_else(|e| e.message),
-                            Err(e) => e.message,
-                        };
-                        let _ = self.live_tx.send(LiveNotification::SubagentUpdated {
-                            conversation_id: input.conversation_id.clone(),
-                            thread_id: input.thread_id.clone(),
-                            subagent_id: sub_id.clone(),
-                            title: title.clone(),
-                            status: "completed".into(),
-                            step: None,
-                            summary: Some(sub_out.clone()),
-                        });
-                        blocks.push(ContentBlock::SubagentCard {
-                            subagent_id: sub_id,
-                            title,
-                            role,
-                            status: SubagentStatus::Completed,
-                            steps: vec![],
-                            summary: Some(sub_out.clone()),
-                        });
-                        results.push(LlmContentBlock::ToolResult { tool_use_id: call_id, content: sub_out, is_error: false });
-                        continue;
-                    }
-                    _ => {}
-                }
-
-                // Permission check for registered tools
-                if let Some(plugin) = self.tools.get(&name) {
-                    let spec = plugin.spec();
-                    let always_ok = self.storage.is_tool_always_allowed(&input.agent.id, &name).unwrap_or(false);
-                    if evaluate_tool_permission(input.agent.permission_level, spec.read_only, spec.destructive, always_ok) == ToolPermissionOutcome::AskUser {
-                        let req_id = uuid::Uuid::new_v4().to_string();
-                        let summary = format!("Run `{name}` with {}", args.to_string().chars().take(180).collect::<String>());
-                        let target_path = args.get("path").and_then(Value::as_str).map(str::to_owned);
-                        let _ = self.storage.insert_approval(&req_id, &input.agent.id, &input.conversation_id, &input.thread_id, &name, &summary, target_path.as_deref());
-                        blocks.push(ContentBlock::Approval {
-                            request_id: req_id.clone(),
-                            tool_name: name.clone(),
-                            summary: summary.clone(),
-                            target_path: target_path.clone(),
-                            status: ApprovalStatus::Pending,
-                        });
-                        self.emit_phase(&input, AgentPhase::WaitingApproval, Some(name.clone()));
-                        return Ok(TurnOutcome::AwaitingApproval { request_id: req_id, tool_name: name, summary, target_path, blocks });
-                    }
-                }
-
-                let outcome = self.tools.execute(&name, &tool_ctx, args.clone()).await;
-                ran_tools = true;
-                if let Some(blk) = outcome.block {
-                    blocks.push(blk);
-                }
-                blocks.push(ContentBlock::ToolCall {
-                    call_id: call_id.clone(),
-                    name: name.clone(),
-                    input: args.clone(),
-                    output: Some(outcome.text.chars().take(400).collect()),
-                    is_error: outcome.is_error,
-                });
-                if outcome.is_error {
-                    let sig = format!("{name}:{}", outcome.text.chars().take(80).collect::<String>());
-                    let cnt = failures.entry(sig).or_insert(0);
-                    *cnt += 1;
-                    if *cnt >= REPEATED_FAILURE_LIMIT {
-                        self.emit_phase(&input, AgentPhase::Failed, Some("Repeated tool failure".into()));
-                        return Err(CoreError::runtime(
-                            format!("Stopped after repeating a failing '{name}' call {REPEATED_FAILURE_LIMIT} times: {}", outcome.text),
-                            false,
-                        ));
-                    }
-                }
-                results.push(LlmContentBlock::ToolResult {
-                    tool_use_id: call_id,
-                    content: outcome.text,
-                    is_error: outcome.is_error,
-                });
+            match self.run_tool_calls(&input, &messages, tool_calls, Vec::new(), None, &mut progress).await? {
+                ToolRound::Finished(results) => messages.push(LlmMessage { role: LlmRole::User, content: results }),
+                ToolRound::Ended(outcome) => return Ok(*outcome),
             }
-
-            messages.push(LlmMessage { role: LlmRole::User, content: results });
         }
 
         self.emit_phase(&input, AgentPhase::Failed, Some("Step limit reached".into()));
         Err(CoreError::runtime("Agent reached its step limit before finishing.", false))
     }
+
+    async fn run_tool_calls(
+        &self,
+        input: &TurnInput,
+        messages: &[LlmMessage],
+        calls: Vec<ToolCall>,
+        mut results: Vec<LlmContentBlock>,
+        first_call_approved: Option<bool>,
+        progress: &mut TurnProgress,
+    ) -> Result<ToolRound, CoreError> {
+        let tool_ctx = ToolContext {
+            agent_id: input.agent.id.clone(),
+            agent_name: input.agent.name.clone(),
+            conversation_id: input.conversation_id.clone(),
+            thread_id: input.thread_id.clone(),
+            workspace_dir: PathBuf::from(&input.agent.workspace_dir),
+            confined: input.agent.permission_level == PermissionLevel::Confined,
+        };
+
+        for (index, call) in calls.iter().enumerate() {
+            let ToolCall { id: call_id, name, input: args } = call.clone();
+            let decision = if index == 0 { first_call_approved } else { None };
+            self.emit_phase(input, AgentPhase::CallingTool, Some(name.clone()));
+
+            // Engine-handled tools
+            match name.as_str() {
+                "ask_user" => {
+                    let req_id = uuid::Uuid::new_v4().to_string();
+                    let qs = parse_ask_questions(&args);
+                    progress.blocks.push(ContentBlock::AskUser { request_id: req_id.clone(), questions: qs.clone(), answered: false });
+                    self.emit_phase(input, AgentPhase::WaitingAnswer, None);
+                    return Ok(ToolRound::ended(TurnOutcome::AwaitingAnswer { request_id: req_id, questions: qs, blocks: std::mem::take(&mut progress.blocks) }));
+                }
+                "update_todos" => {
+                    let items: Vec<TodoItem> = args
+                        .get("items")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .enumerate()
+                                .map(|(i, v)| TodoItem {
+                                    id: v.get("id").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("t{}", i + 1)),
+                                    title: v.get("title").and_then(Value::as_str).unwrap_or("Step").to_owned(),
+                                    status: serde_json::from_value(v.get("status").cloned().unwrap_or(json!("pending"))).unwrap_or(TodoStatus::Pending),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    progress.blocks.push(ContentBlock::Todos { items });
+                    results.push(LlmContentBlock::ToolResult { tool_use_id: call_id, content: "Todos updated.".into(), is_error: false });
+                    continue;
+                }
+                "write_plan" => {
+                    let title = args.get("title").and_then(Value::as_str).unwrap_or("Plan").to_owned();
+                    let md = args.get("markdown").and_then(Value::as_str).unwrap_or("").to_owned();
+                    progress.blocks.push(ContentBlock::Plan { version: 1, title, markdown: md });
+                    results.push(LlmContentBlock::ToolResult { tool_use_id: call_id, content: "Plan saved in chat.".into(), is_error: false });
+                    continue;
+                }
+                "delegate_to_agent" => {
+                    let target = args.get("target_agent_id").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let task = args.get("task").and_then(Value::as_str).unwrap_or("").to_owned();
+                    self.emit_phase(input, AgentPhase::Idle, None);
+                    return Ok(ToolRound::ended(TurnOutcome::HandOff { target_agent_id: target, task }));
+                }
+                "spawn_subagent" => {
+                    let sub_id = uuid::Uuid::new_v4().to_string();
+                    let title = args.get("title").and_then(Value::as_str).unwrap_or("Sub-agent").to_owned();
+                    let role = args.get("role").and_then(Value::as_str).map(str::to_owned);
+                    let sub_prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let _ = self.live_tx.send(LiveNotification::SubagentUpdated {
+                        conversation_id: input.conversation_id.clone(),
+                        thread_id: input.thread_id.clone(),
+                        subagent_id: sub_id.clone(),
+                        title: title.clone(),
+                        status: "running".into(),
+                        step: Some(SubagentStep { id: format!("{sub_id}:start"), kind: SubagentStepKind::Text, text: sub_prompt.chars().take(120).collect() }),
+                        summary: None,
+                    });
+                    let sub_req = LlmRequest {
+                        system: format!("You are a focused sub-agent ({}). Return a concise summary only.", role.as_deref().unwrap_or("Specialist")),
+                        messages: vec![LlmMessage::user_text(sub_prompt)],
+                        tools: vec![],
+                        max_tokens: 1500,
+                        reasoning: false,
+                    };
+                    let sub_out = match self.provider.complete_stream(sub_req).await {
+                        Ok(s) => nomibot_llm::collect_stream(s).await.map(|r| r.text()).unwrap_or_else(|e| e.message),
+                        Err(e) => e.message,
+                    };
+                    let _ = self.live_tx.send(LiveNotification::SubagentUpdated {
+                        conversation_id: input.conversation_id.clone(),
+                        thread_id: input.thread_id.clone(),
+                        subagent_id: sub_id.clone(),
+                        title: title.clone(),
+                        status: "completed".into(),
+                        step: None,
+                        summary: Some(sub_out.clone()),
+                    });
+                    progress.blocks.push(ContentBlock::SubagentCard {
+                        subagent_id: sub_id,
+                        title,
+                        role,
+                        status: SubagentStatus::Completed,
+                        steps: vec![],
+                        summary: Some(sub_out.clone()),
+                    });
+                    results.push(LlmContentBlock::ToolResult { tool_use_id: call_id, content: sub_out, is_error: false });
+                    continue;
+                }
+                _ => {}
+            }
+
+            if decision == Some(false) {
+                results.push(LlmContentBlock::ToolResult { tool_use_id: call_id, content: DECLINED.into(), is_error: true });
+                continue;
+            }
+
+            // Permission check for registered tools
+            if let Some(plugin) = self.tools.get(&name) {
+                let spec = plugin.spec();
+                let always_ok = self.storage.is_tool_always_allowed(&input.agent.id, &name).unwrap_or(false);
+                if decision.is_none() && evaluate_tool_permission(input.agent.permission_level, spec.read_only, spec.destructive, always_ok) == ToolPermissionOutcome::AskUser {
+                    let req_id = uuid::Uuid::new_v4().to_string();
+                    let summary = approval_summary(&name, &args);
+                    let target_path = args.get("path").and_then(Value::as_str).map(str::to_owned);
+                    PausedTurn {
+                        agent_id: input.agent.id.clone(),
+                        conversation_id: input.conversation_id.clone(),
+                        thread_id: input.thread_id.clone(),
+                        workspace_dir: input.agent.workspace_dir.clone(),
+                        user_text: input.user_text.clone(),
+                        skill_tags: input.skill_tags.clone(),
+                        context_refs: input.context_refs.clone(),
+                        messages: messages.to_vec(),
+                        finished: results,
+                        waiting: calls[index..].to_vec(),
+                    }
+                    .save(&self.storage, &req_id)?;
+                    self.storage.insert_approval(&req_id, &input.agent.id, &input.conversation_id, &input.thread_id, &name, &summary, target_path.as_deref())?;
+                    progress.blocks.push(ContentBlock::Approval {
+                        request_id: req_id.clone(),
+                        tool_name: name.clone(),
+                        summary: summary.clone(),
+                        target_path: target_path.clone(),
+                        status: ApprovalStatus::Pending,
+                    });
+                    self.emit_phase(input, AgentPhase::WaitingApproval, Some(name.clone()));
+                    return Ok(ToolRound::ended(TurnOutcome::AwaitingApproval { request_id: req_id, tool_name: name, summary, target_path, blocks: std::mem::take(&mut progress.blocks) }));
+                }
+            }
+
+            let outcome = self.tools.execute(&name, &tool_ctx, args.clone()).await;
+            progress.ran_tools = true;
+            if let Some(blk) = outcome.block {
+                progress.blocks.push(blk);
+            }
+            progress.blocks.push(ContentBlock::ToolCall {
+                call_id: call_id.clone(),
+                name: name.clone(),
+                input: args.clone(),
+                output: Some(outcome.text.chars().take(400).collect()),
+                is_error: outcome.is_error,
+            });
+            if outcome.is_error {
+                let sig = format!("{name}:{}", outcome.text.chars().take(80).collect::<String>());
+                let cnt = progress.failures.entry(sig).or_insert(0);
+                *cnt += 1;
+                if *cnt >= REPEATED_FAILURE_LIMIT {
+                    self.emit_phase(input, AgentPhase::Failed, Some("Repeated tool failure".into()));
+                    return Err(CoreError::runtime(
+                        format!("Stopped after repeating a failing '{name}' call {REPEATED_FAILURE_LIMIT} times: {}", outcome.text),
+                        false,
+                    ));
+                }
+            }
+            results.push(LlmContentBlock::ToolResult {
+                tool_use_id: call_id,
+                content: outcome.text,
+                is_error: outcome.is_error,
+            });
+        }
+
+        Ok(ToolRound::Finished(results))
+    }
+}
+
+#[async_trait]
+impl AgentRuntime for NativeEngineRuntime {
+    async fn run_turn(&self, input: TurnInput) -> Result<TurnOutcome, CoreError> {
+        let mut messages = self.load_history(&input.conversation_id, &input.thread_id);
+        if messages.last().is_none_or(|m| m.role != LlmRole::User) {
+            messages.push(LlmMessage::user_text(input.user_text.clone()));
+        }
+        self.run_rounds(input, messages, None).await
+    }
+}
+
+fn approval_summary(tool_name: &str, args: &Value) -> String {
+    if let ("run_command", Some(command)) = (tool_name, args.get("command").and_then(Value::as_str)) {
+        return format!("Run `{command}`");
+    }
+    let details = args.to_string();
+    let hidden = details.chars().count().saturating_sub(APPROVAL_DETAIL_LIMIT);
+    let shown: String = details.chars().take(APPROVAL_DETAIL_LIMIT).collect();
+    let rest = if hidden > 0 { format!("… ({hidden} more characters not shown)") } else { String::new() };
+    format!("Run `{tool_name}` with {shown}{rest}")
 }
 
 fn parse_ask_questions(args: &Value) -> Vec<AskQuestionItem> {

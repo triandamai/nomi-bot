@@ -1,10 +1,12 @@
+use nomibot_core::CoreError;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 pub trait SecretStore: Send + Sync {
     fn read(&self, key: &str) -> Option<String>;
-    fn write(&self, key: &str, value: &str);
-    fn delete(&self, key: &str);
+    fn write(&self, key: &str, value: &str) -> Result<(), CoreError>;
+    fn delete(&self, key: &str) -> Result<(), CoreError>;
 }
 
 #[derive(Default)]
@@ -23,17 +25,29 @@ impl SecretStore for InMemorySecretStore {
         self.map.lock().ok()?.get(key).cloned()
     }
 
-    fn write(&self, key: &str, value: &str) {
+    fn write(&self, key: &str, value: &str) -> Result<(), CoreError> {
         if let Ok(mut guard) = self.map.lock() {
             guard.insert(key.to_owned(), value.to_owned());
         }
+        Ok(())
     }
 
-    fn delete(&self, key: &str) {
+    fn delete(&self, key: &str) -> Result<(), CoreError> {
         if let Ok(mut guard) = self.map.lock() {
             guard.remove(key);
         }
+        Ok(())
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn default_secret_store(data_dir: &Path) -> Arc<dyn SecretStore> {
+    Arc::new(crate::keychain_store::KeychainSecretStore::for_data_dir(data_dir))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn default_secret_store(_data_dir: &Path) -> Arc<dyn SecretStore> {
+    InMemorySecretStore::new()
 }
 
 /// Replaces `${secret:KEY}` placeholders with values from `SecretStore`.

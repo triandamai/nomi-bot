@@ -9,6 +9,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tokio::process::Command;
 
+const OUTSIDE_WORKSPACE: &str = "Path is outside this agent's workspace.";
+
 /// Safely resolves a path relative to `workspace_dir` and rejects path traversal when `confined` is true.
 pub fn resolve_safe_path(workspace_dir: &Path, raw: &str, confined: bool) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
@@ -16,16 +18,35 @@ pub fn resolve_safe_path(workspace_dir: &Path, raw: &str, confined: bool) -> Res
         return Err("Path is required.".into());
     }
     let candidate = Path::new(trimmed);
-    if candidate.is_absolute() {
-        if confined && !candidate.starts_with(workspace_dir) {
-            return Err("Path is outside this agent's workspace.".into());
-        }
-        return Ok(candidate.to_path_buf());
+    if confined && candidate.is_absolute() && !candidate.starts_with(workspace_dir) {
+        return Err(OUTSIDE_WORKSPACE.into());
     }
     if confined && candidate.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("Parent directory traversal ('..') is blocked in confined mode.".into());
     }
-    Ok(workspace_dir.join(candidate))
+    let resolved = workspace_dir.join(candidate);
+    if confined && links_out_of(workspace_dir, &resolved) {
+        return Err(OUTSIDE_WORKSPACE.into());
+    }
+    Ok(resolved)
+}
+
+fn links_out_of(workspace_dir: &Path, path: &Path) -> bool {
+    let Ok(workspace) = workspace_dir.canonicalize() else {
+        return false;
+    };
+    let deepest_existing = path.ancestors().find(|p| p.symlink_metadata().is_ok());
+    !deepest_existing
+        .and_then(|p| p.canonicalize().ok())
+        .is_some_and(|real| real.starts_with(&workspace))
+}
+
+fn shorten(text: String, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let end = (0..=max_bytes).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
+    format!("{}\n…(truncated)", &text[..end])
 }
 
 pub fn register_builtin_tools(registry: &ToolRegistry, storage: Storage, skills: Arc<SkillEngine>) {
@@ -62,10 +83,7 @@ impl ToolPlugin for ReadFileTool {
             Err(e) => return ToolOutcome::err(e),
         };
         match tokio::fs::read_to_string(&path).await {
-            Ok(text) => {
-                let capped = if text.len() > 32_000 { format!("{}\n…(truncated)", &text[..32_000]) } else { text };
-                ToolOutcome::ok(capped)
-            }
+            Ok(text) => ToolOutcome::ok(shorten(text, 32_000)),
             Err(e) => ToolOutcome::err(format!("Could not read file: {e}")),
         }
     }
@@ -209,6 +227,7 @@ impl ToolPlugin for RunCommandTool {
             .current_dir(&ctx.workspace_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
         {
             Ok(c) => c,
@@ -219,7 +238,7 @@ impl ToolPlugin for RunCommandTool {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 let combined = format!("{stdout}{}", if stderr.is_empty() { String::new() } else { format!("\n{stderr}") });
-                let capped = if combined.len() > 20_000 { format!("{}\n…(truncated)", &combined[..20_000]) } else { combined };
+                let capped = shorten(combined, 20_000);
                 if out.status.success() {
                     ToolOutcome::ok(if capped.trim().is_empty() { "(ok, no output)".into() } else { capped })
                 } else {

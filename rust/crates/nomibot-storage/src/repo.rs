@@ -523,6 +523,17 @@ impl Storage {
         })
     }
 
+    pub fn is_approval_pending(&self, request_id: &str) -> Result<bool, CoreError> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM approvals WHERE request_id = ?1 AND status = 'pending')",
+                params![request_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| CoreError::runtime(format!("Could not read approval: {e}"), false))
+        })
+    }
+
     pub fn is_tool_always_allowed(&self, agent_id: &str, tool_name: &str) -> Result<bool, CoreError> {
         self.with_conn(|conn| {
             let exists: Option<i32> = conn
