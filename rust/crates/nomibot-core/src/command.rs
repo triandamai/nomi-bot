@@ -159,6 +159,15 @@ pub enum Command {
     CreateOrganization {
         name: String,
     },
+    /// Adds an optional example organization. Its plans wait until someone starts them.
+    InstallReferenceOrganization {
+        name: String,
+    },
+    DeleteOrganization {
+        organization_id: String,
+        /// Also delete crew created from templates that nothing else uses.
+        remove_unused_crew: bool,
+    },
     CreateDepartment {
         organization_id: String,
         name: String,
@@ -519,6 +528,8 @@ impl Command {
     fn minimum_schema_version(&self) -> u16 {
         match self {
             Self::ExportArtifact { .. }
+            | Self::InstallReferenceOrganization { .. }
+            | Self::DeleteOrganization { .. }
             | Self::CreateTaskPlan { .. }
             | Self::StartTaskPlan { .. }
             | Self::RequestArtifactRevision { .. }
@@ -588,7 +599,12 @@ impl Command {
                 Ok(())
             }
             Self::ExportAgentTemplate { agent_id } => require_non_empty("agent_id", agent_id),
-            Self::CreateOrganization { name } => validate_named_value("name", name, 100),
+            Self::CreateOrganization { name } | Self::InstallReferenceOrganization { name } => {
+                validate_named_value("name", name, 100)
+            }
+            Self::DeleteOrganization {
+                organization_id, ..
+            } => require_non_empty("organization_id", organization_id),
             Self::CreateDepartment {
                 organization_id,
                 name,

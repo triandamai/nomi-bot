@@ -13,7 +13,7 @@ pub(crate) struct CrewTemplate {
     pub soul: &'static str,
 }
 
-const STUDIO_CREW: [CrewTemplate; 8] = [
+pub(crate) const STUDIO_CREW: [CrewTemplate; 8] = [
     CrewTemplate { slug: "creative-director", name: "Creative Director", color: "#7C3AED", soul: "You are a creative director. Turn a brief into one clear direction: audience, message, tone, and what to avoid. Decide, then explain briefly." },
     CrewTemplate { slug: "presentation-designer", name: "Presentation Designer", color: "#2563EB", soul: "You are a presentation designer. Give each slide one idea, a headline that states the point, and few words. Build a clear story from first slide to last." },
     CrewTemplate { slug: "visual-designer", name: "Visual Designer", color: "#DB2777", soul: "You are a visual designer. Describe images precisely: subject, composition, style, light, and color. Keep a set of images consistent." },
@@ -27,7 +27,8 @@ const STUDIO_CREW: [CrewTemplate; 8] = [
 const VIDEO_FRAMES: usize = 3;
 
 impl NomiBotEngine {
-    /// Adds template agents to a project, reusing ones this host already has.
+    /// Adds template agents to a project. Projects in one organization share its agents, but
+    /// nothing is shared between organizations, because agents carry memory.
     /// `catalog` keeps templates from different sources apart.
     pub(crate) fn install_crew(
         &self,
@@ -42,6 +43,13 @@ impl NomiBotEngine {
             .filter(|p| p.participant_kind == ParticipantKind::Agent)
             .map(|p| p.role)
             .collect();
+        let project = self
+            .storage
+            .get_project(project_id)?
+            .ok_or_else(|| CoreError::not_found("project", project_id, "Project not found."))?;
+        let colleagues = self
+            .storage
+            .organization_agent_ids(&project.organization_id)?;
         let agents = self.storage.list_agents()?;
         let host = agents.iter().find(|a| a.pinned).or(agents.first());
         for template in templates {
@@ -51,7 +59,7 @@ impl NomiBotEngine {
             let source = format!("{catalog}/{}", template.slug);
             let agent_id = match agents
                 .iter()
-                .find(|a| a.base_soul_id.as_deref() == Some(source.as_str()))
+                .find(|a| a.base_soul_id.as_deref() == Some(&source) && colleagues.contains(&a.id))
             {
                 Some(agent) => agent.id.clone(),
                 None => self.create_crew_agent(template, source, host)?,
@@ -112,6 +120,44 @@ impl NomiBotEngine {
         self.install_crew(project_id, "studio", &STUDIO_CREW)
     }
 
+    /// Project agents by role.
+    pub(crate) fn project_crew(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<String, String>, CoreError> {
+        Ok(self
+            .storage
+            .list_project_participants(project_id)?
+            .into_iter()
+            .filter(|p| p.participant_kind == ParticipantKind::Agent)
+            .map(|p| (p.role, p.participant_id))
+            .collect())
+    }
+
+    pub(crate) fn plan_builder<'a>(
+        &self,
+        project_id: &str,
+        title: &'a str,
+        brief: &'a str,
+    ) -> Result<PlanBuilder<'a>, CoreError> {
+        Ok(PlanBuilder {
+            crew: self.project_crew(project_id)?,
+            title,
+            brief,
+            steps: Vec::new(),
+        })
+    }
+
+    /// Finds missing accounts or tools before any agent starts spending.
+    pub(crate) fn check_plan_can_run(&self, plan_id: &str) -> Result<(), CoreError> {
+        for step in self.storage.list_task_children(plan_id)? {
+            if let Some(deliverable) = self.storage.get_task_deliverable(&step.id)? {
+                self.production_adapter(deliverable.spec.capability)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Builds the plan for a production after checking that it can finish.
     pub(crate) fn studio_plan(
         &self,
@@ -120,20 +166,7 @@ impl NomiBotEngine {
         title: &str,
         brief: &str,
     ) -> Result<TaskPlanDraft, CoreError> {
-        let crew: HashMap<String, String> = self
-            .storage
-            .list_project_participants(project_id)?
-            .into_iter()
-            .filter(|p| p.participant_kind == ParticipantKind::Agent)
-            .map(|p| (p.role, p.participant_id))
-            .collect();
-        let plan = PlanBuilder {
-            crew,
-            title,
-            brief,
-            steps: Vec::new(),
-        }
-        .build(kind)?;
+        let plan = self.plan_builder(project_id, title, brief)?.build(kind)?;
         for deliverable in plan.steps.iter().filter_map(|s| s.deliverable.as_ref()) {
             self.production_adapter(deliverable.capability)?;
         }
@@ -217,7 +250,7 @@ impl NomiBotEngine {
     }
 }
 
-struct PlanBuilder<'a> {
+pub(crate) struct PlanBuilder<'a> {
     crew: HashMap<String, String>,
     title: &'a str,
     brief: &'a str,
@@ -225,7 +258,7 @@ struct PlanBuilder<'a> {
 }
 
 impl PlanBuilder<'_> {
-    fn step(
+    pub(crate) fn step(
         &mut self,
         key: &str,
         role: &str,
@@ -258,7 +291,11 @@ impl PlanBuilder<'_> {
         Ok(())
     }
 
-    fn file(&self, kind: ArtifactKind, capability: CapabilityId, title: String) -> DeliverableSpec {
+    pub(crate) fn file(
+        kind: ArtifactKind,
+        capability: CapabilityId,
+        title: String,
+    ) -> DeliverableSpec {
         DeliverableSpec {
             kind,
             capability,
@@ -269,7 +306,7 @@ impl PlanBuilder<'_> {
         }
     }
 
-    fn build(mut self, kind: ArtifactKind) -> Result<TaskPlanDraft, CoreError> {
+    pub(crate) fn build(mut self, kind: ArtifactKind) -> Result<TaskPlanDraft, CoreError> {
         self.step(
             "direction",
             "creative-director",
@@ -286,14 +323,14 @@ impl PlanBuilder<'_> {
             ArtifactKind::Image => {
                 self.step("prompt", "visual-designer", "Draft the image prompt", "Draft the image prompt. Do not generate anything yet.", &["direction"], None)?;
                 self.step("review", "reviewer", "Review the prompt", "Review the image prompt against the brief before money is spent on generating it.", &["prompt"], None)?;
-                let mut image = self.file(kind, CapabilityId::ImageGenerate, self.title.into());
+                let mut image = Self::file(kind, CapabilityId::ImageGenerate, self.title.into());
                 image.request_review = true;
                 self.step("final", "visual-designer", "Generate the image", "Apply the review and write the final image prompt.", &["prompt", "review"], Some(image))?;
             }
             ArtifactKind::Audio => {
                 self.step("script", "scriptwriter", "Draft the script", "Draft the narration.", &["direction"], None)?;
                 self.step("review", "editor", "Review the script", "Review the narration before it is recorded.", &["script"], None)?;
-                let mut audio = self.file(kind, CapabilityId::AudioGenerate, self.title.into());
+                let mut audio = Self::file(kind, CapabilityId::AudioGenerate, self.title.into());
                 audio.request_review = true;
                 self.step("final", "scriptwriter", "Record the narration", "Apply the review and write the final narration.", &["script", "review"], Some(audio))?;
             }
@@ -303,14 +340,14 @@ impl PlanBuilder<'_> {
                 let mut parts = Vec::new();
                 for scene in 1..=VIDEO_FRAMES {
                     let key = format!("frame-{scene}");
-                    let frame = self.file(ArtifactKind::Image, CapabilityId::ImageGenerate, format!("{} – scene {scene}", self.title));
+                    let frame = Self::file(ArtifactKind::Image, CapabilityId::ImageGenerate, format!("{} – scene {scene}", self.title));
                     self.step(&key, "visual-designer", &format!("Generate scene {scene}"), &format!("Write the image prompt for scene {scene}. Keep one style across all scenes."), &["script", "review"], Some(frame))?;
                     parts.push(key);
                 }
-                let narration = self.file(ArtifactKind::Audio, CapabilityId::AudioGenerate, format!("{} – narration", self.title));
+                let narration = Self::file(ArtifactKind::Audio, CapabilityId::AudioGenerate, format!("{} – narration", self.title));
                 self.step("narration", "scriptwriter", "Record the narration", "Write the final narration for all scenes, in order.", &["script", "review"], Some(narration))?;
                 parts.push("narration".into());
-                let mut video = self.file(kind, CapabilityId::VideoGenerate, self.title.into());
+                let mut video = Self::file(kind, CapabilityId::VideoGenerate, self.title.into());
                 video.request_review = true;
                 let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
                 self.step("final", "video-producer", "Assemble the video", "Assemble the scenes and narration.", &parts, Some(video))?;
@@ -322,11 +359,15 @@ impl PlanBuilder<'_> {
                 ))
             }
         }
-        Ok(TaskPlanDraft {
+        Ok(self.finish())
+    }
+
+    pub(crate) fn finish(self) -> TaskPlanDraft {
+        TaskPlanDraft {
             title: self.title.into(),
             description: self.brief.into(),
             steps: self.steps,
-        })
+        }
     }
 
     fn written(
@@ -337,7 +378,7 @@ impl PlanBuilder<'_> {
         reviewer: &str,
         instruction: &str,
     ) -> Result<(), CoreError> {
-        let draft = self.file(kind, capability, self.title.into());
+        let draft = Self::file(kind, capability, self.title.into());
         let mut finished = draft.clone();
         finished.revises_step = Some("draft".into());
         finished.request_review = true;

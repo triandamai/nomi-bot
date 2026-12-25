@@ -3,6 +3,7 @@
 //! The Scout, and the Remote Control Host Gateway.
 
 mod production;
+mod reference;
 mod studio;
 
 use async_trait::async_trait;
@@ -90,6 +91,16 @@ impl NomiBotEngine {
     ) -> Result<Arc<Self>, CoreError> {
         let storage = Storage::open_in_memory()?;
         Self::from_storage(config, storage, InMemorySecretStore::new(), Some(provider))
+    }
+
+    /// Like `open`, but every agent uses `provider`.
+    pub fn open_with_provider(
+        config: EngineConfig,
+        secrets: Arc<dyn SecretStore>,
+        provider: Arc<dyn LlmProvider>,
+    ) -> Result<Arc<Self>, CoreError> {
+        let storage = Storage::open_at(&config.data_dir)?;
+        Self::from_storage(config, storage, secrets, Some(provider))
     }
 
     fn from_storage(
@@ -302,6 +313,11 @@ impl NomiBotEngine {
         }
     }
 
+    /// Tells an agent still working on a task to stop.
+    fn stop_task(&self, task_id: &str) {
+        self.cancel_flag_for(task_id).store(true, Ordering::Relaxed);
+    }
+
     fn publish_event(&self, event: DomainEventEnvelope) {
         if let DomainEvent::TaskStatusChanged {
             task_id,
@@ -310,7 +326,7 @@ impl NomiBotEngine {
         } = &event.event
         {
             // Stops an agent still working on a task that was cancelled with its plan.
-            self.cancel_flag_for(task_id).store(true, Ordering::Relaxed);
+            self.stop_task(task_id);
         }
         let _ = self.events_tx.send(event);
     }
@@ -1517,8 +1533,26 @@ impl NomiBotEngine {
             | Command::AssignTask { .. }
             | Command::SetTaskStatus { .. }
             | Command::AddTaskDependency { .. }
-            | Command::CreateTaskPlan { .. }
-            | Command::StartTaskPlan { .. }) => self.apply_task(env.command_id, &command),
+            | Command::CreateTaskPlan { .. }) => self.apply_task(env.command_id, &command),
+            Command::StartTaskPlan { task_id } => {
+                self.check_plan_can_run(&task_id)?;
+                self.apply_task(env.command_id, &Command::StartTaskPlan { task_id })
+            }
+            Command::InstallReferenceOrganization { name } => {
+                let id = self.install_reference_organization(&name)?;
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: self.storage.latest_seq()?,
+                    result: CommandResult::Created { id },
+                })
+            }
+            Command::DeleteOrganization {
+                organization_id,
+                remove_unused_crew,
+            } => {
+                self.delete_organization(&organization_id, remove_unused_crew)?;
+                self.acknowledge(env.command_id)
+            }
             Command::StartStudioProduction {
                 project_id,
                 kind,

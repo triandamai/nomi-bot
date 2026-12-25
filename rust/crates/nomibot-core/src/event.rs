@@ -44,6 +44,9 @@ pub enum DomainEvent {
         organization_id: String,
         name: String,
     },
+    OrganizationDeleted {
+        organization_id: String,
+    },
     DepartmentCreated {
         department_id: String,
         organization_id: String,

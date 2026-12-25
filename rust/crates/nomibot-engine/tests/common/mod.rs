@@ -35,6 +35,36 @@ impl Harness {
             provider,
         )
         .unwrap();
+        Self::prepare(engine, dir).await
+    }
+
+    /// Like `new`, but keeps its data on disk so `restart` can reopen it.
+    pub async fn on_disk(replies: &[&str]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = open_on_disk(dir.path(), replies);
+        Self::prepare(engine, dir).await
+    }
+
+    /// Stops this engine and opens a new one on the same data.
+    pub fn restart(self, replies: &[&str]) -> Self {
+        let Self {
+            engine,
+            owner_id,
+            organization_id,
+            project_id,
+            _dir,
+        } = self;
+        drop(engine);
+        Self {
+            engine: open_on_disk(_dir.path(), replies),
+            owner_id,
+            organization_id,
+            project_id,
+            _dir,
+        }
+    }
+
+    async fn prepare(engine: Arc<NomiBotEngine>, dir: tempfile::TempDir) -> Self {
         let mut harness = Self {
             engine,
             owner_id: String::new(),
@@ -157,6 +187,20 @@ impl Harness {
     pub fn tasks(&self, project_id: &str) -> Vec<Task> {
         self.engine.storage.list_tasks(project_id).unwrap()
     }
+}
+
+fn open_on_disk(path: &std::path::Path, replies: &[&str]) -> Arc<NomiBotEngine> {
+    NomiBotEngine::open_with_provider(
+        EngineConfig {
+            host_id: "test-host".into(),
+            host_name: "Test Host".into(),
+            data_dir: path.to_path_buf(),
+            listen_addr: "127.0.0.1:0".into(),
+        },
+        nomibot_plugins::InMemorySecretStore::new(),
+        Arc::new(FakeLlmProvider::from_texts(replies.iter().copied())),
+    )
+    .unwrap()
 }
 
 pub fn envelope(command: Command) -> CommandEnvelope {
