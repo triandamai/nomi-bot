@@ -8,6 +8,7 @@ pub mod automation;
 pub mod command;
 pub mod compaction;
 pub mod content_blocks;
+pub mod crew_package;
 pub mod deliverable;
 pub mod error;
 pub mod event;
@@ -33,6 +34,7 @@ pub use content_blocks::{
     ApprovalStatus, AskQuestionItem, ContentBlock, SubagentStatus, SubagentStep, SubagentStepKind,
     TodoItem, TodoStatus,
 };
+pub use crew_package::*;
 pub use deliverable::{
     escape_html, export_file_name, markdown_to_html, preview_excerpt, preview_kind, render_export,
     role_allows, slides_to_html, split_slides, ArtifactAction, ArtifactExport,

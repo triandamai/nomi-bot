@@ -70,6 +70,16 @@ pub enum SnapshotQuery {
         limit: Option<u32>,
     },
     StudioStatus,
+    CrewCatalog {
+        search: Option<String>,
+    },
+    /// Checks and describes a package file without saving it.
+    CrewPackageFile {
+        package: String,
+    },
+    CrewPackageDetail {
+        digest: String,
+    },
     ProjectAutomations {
         project_id: String,
     },
@@ -117,6 +127,8 @@ pub enum SnapshotData {
     TaskExecutionHistory(TaskExecutionHistorySnapshot),
     ExecutionAttemptDetail(ExecutionAttemptDetailSnapshot),
     StudioStatus(crate::plan::StudioStatusSnapshot),
+    CrewCatalog(crate::crew_package::CrewCatalogSnapshot),
+    CrewPackagePreview(crate::crew_package::CrewPackagePreview),
     ProjectAutomations(crate::automation::ProjectAutomationsSnapshot),
     WorkspaceOverview(WorkspaceOverviewSnapshot),
     AgentList(AgentListSnapshot),

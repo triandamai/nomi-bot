@@ -310,6 +310,25 @@ pub enum Command {
         settings: StudioSettings,
     },
 
+    // Shared crews
+    /// Signs a project's crew and adds it to the local catalog. Returns the file to share.
+    PublishCrew {
+        project_id: String,
+        slug: String,
+        name: String,
+        version: String,
+        description: String,
+        plan_task_ids: Vec<String>,
+        based_on: Option<String>,
+    },
+    ImportCrewPackage {
+        package: String,
+    },
+    InstallCrewPackage {
+        digest: String,
+        project_id: String,
+    },
+
     // Automations
     SaveAutomation {
         automation: AutomationDraft,
@@ -556,6 +575,9 @@ impl Command {
             | Self::InstallStudioCrew { .. }
             | Self::StartStudioProduction { .. }
             | Self::UpdateStudioSettings { .. }
+            | Self::PublishCrew { .. }
+            | Self::ImportCrewPackage { .. }
+            | Self::InstallCrewPackage { .. }
             | Self::SaveAutomation { .. }
             | Self::DeleteAutomation { .. }
             | Self::RunAutomationNow { .. }
@@ -712,6 +734,12 @@ impl Command {
             } => {
                 require_non_empty("project_id", project_id)?;
                 plan.validate()
+            }
+            Self::PublishCrew { project_id, .. } => require_non_empty("project_id", project_id),
+            Self::ImportCrewPackage { package } => require_non_empty("package", package),
+            Self::InstallCrewPackage { digest, project_id } => {
+                require_non_empty("digest", digest)?;
+                require_non_empty("project_id", project_id)
             }
             Self::SaveAutomation { automation } => automation.validate(),
             Self::DeleteAutomation { automation_id } | Self::RunAutomationNow { automation_id } => {

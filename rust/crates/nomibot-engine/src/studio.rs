@@ -13,6 +13,19 @@ pub(crate) struct CrewTemplate {
     pub soul: &'static str,
 }
 
+impl CrewTemplate {
+    fn agent(&self) -> PackagedAgent {
+        PackagedAgent {
+            role: self.slug.into(),
+            name: self.name.into(),
+            title: self.name.into(),
+            avatar_seed: self.slug.into(),
+            accent_color: self.color.into(),
+            instructions: self.soul.into(),
+        }
+    }
+}
+
 pub(crate) const STUDIO_CREW: [CrewTemplate; 8] = [
     CrewTemplate { slug: "creative-director", name: "Creative Director", color: "#7C3AED", soul: "You are a creative director. Turn a brief into one clear direction: audience, message, tone, and what to avoid. Decide, then explain briefly." },
     CrewTemplate { slug: "presentation-designer", name: "Presentation Designer", color: "#2563EB", soul: "You are a presentation designer. Give each slide one idea, a headline that states the point, and few words. Build a clear story from first slide to last." },
@@ -62,7 +75,7 @@ impl NomiBotEngine {
                 .find(|a| a.base_soul_id.as_deref() == Some(&source) && colleagues.contains(&a.id))
             {
                 Some(agent) => agent.id.clone(),
-                None => self.create_crew_agent(template, source, host)?,
+                None => self.create_crew_agent(&template.agent(), source, host)?,
             };
             let (_, event) =
                 self.storage
@@ -72,9 +85,9 @@ impl NomiBotEngine {
         Ok(())
     }
 
-    fn create_crew_agent(
+    pub(crate) fn create_crew_agent(
         &self,
-        template: &CrewTemplate,
+        template: &PackagedAgent,
         source: String,
         host: Option<&AgentProfile>,
     ) -> Result<String, CoreError> {
@@ -85,11 +98,11 @@ impl NomiBotEngine {
         let now = now_ms();
         self.storage.upsert_agent(&AgentProfile {
             id: id.clone(),
-            name: template.name.into(),
-            title: template.name.into(),
-            avatar_seed: template.slug.into(),
-            accent_color: template.color.into(),
-            system_soul: template.soul.into(),
+            name: template.name.clone(),
+            title: template.title.clone(),
+            avatar_seed: template.avatar_seed.clone(),
+            accent_color: template.accent_color.clone(),
+            system_soul: template.instructions.clone(),
             base_soul_id: Some(source),
             workspace_dir: workspace.to_string_lossy().into_owned(),
             // Use whichever model the person already set up for their main agent.
@@ -111,7 +124,7 @@ impl NomiBotEngine {
         self.storage.ensure_main_thread(&id)?;
         self.emit_event(DomainEvent::AgentCreated {
             agent_id: id.clone(),
-            name: template.name.into(),
+            name: template.name.clone(),
         });
         Ok(id)
     }

@@ -3,6 +3,7 @@
 //! The Scout, and the Remote Control Host Gateway.
 
 mod automation;
+mod packages;
 mod production;
 mod reference;
 mod studio;
@@ -1587,6 +1588,44 @@ impl NomiBotEngine {
                     },
                 )
             }
+            Command::PublishCrew {
+                project_id,
+                slug,
+                name,
+                version,
+                description,
+                plan_task_ids,
+                based_on,
+            } => {
+                let signed = self.publish_crew(packages::PublishRequest {
+                    project_id,
+                    slug,
+                    name,
+                    version,
+                    description,
+                    plan_task_ids,
+                    based_on,
+                })?;
+                let payload = serde_json::to_value(signed)
+                    .map_err(|_| CoreError::runtime("Could not write the package.", false))?;
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: self.storage.latest_seq()?,
+                    result: CommandResult::ExportedJson { payload },
+                })
+            }
+            Command::ImportCrewPackage { package } => {
+                let id = self.import_crew(&package)?;
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: self.storage.latest_seq()?,
+                    result: CommandResult::Created { id },
+                })
+            }
+            Command::InstallCrewPackage { digest, project_id } => {
+                self.install_crew_package(&digest, &project_id)?;
+                self.acknowledge(env.command_id)
+            }
             Command::SaveAutomation { automation } => {
                 let id = self.storage.save_automation(&automation, now)?;
                 let seq = self.emit_event(DomainEvent::AutomationsChanged {
@@ -2804,6 +2843,15 @@ impl NomiBotEngine {
                     automations: self.storage.list_automations(Some(&project_id))?,
                     runs: self.storage.list_automation_runs(&project_id, 50)?,
                 })
+            }
+            SnapshotQuery::CrewCatalog { search } => {
+                SnapshotData::CrewCatalog(self.crew_catalog(search.as_deref())?)
+            }
+            SnapshotQuery::CrewPackageFile { package } => {
+                SnapshotData::CrewPackagePreview(self.preview_crew(&package)?)
+            }
+            SnapshotQuery::CrewPackageDetail { digest } => {
+                SnapshotData::CrewPackagePreview(self.saved_crew_preview(&digest)?)
             }
             SnapshotQuery::StudioStatus => SnapshotData::StudioStatus(self.studio_status()?),
             SnapshotQuery::ProjectTasks { project_id } => {

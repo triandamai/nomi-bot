@@ -10,7 +10,7 @@ pub struct Harness {
     pub owner_id: String,
     pub organization_id: String,
     pub project_id: String,
-    _dir: tempfile::TempDir,
+    pub _dir: tempfile::TempDir,
 }
 
 impl Harness {

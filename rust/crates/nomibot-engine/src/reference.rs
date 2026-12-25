@@ -135,7 +135,7 @@ impl NomiBotEngine {
         Ok(project.id)
     }
 
-    fn save_plan(&self, project_id: &str, plan: TaskPlanDraft) -> Result<(), CoreError> {
+    pub(crate) fn save_plan(&self, project_id: &str, plan: TaskPlanDraft) -> Result<(), CoreError> {
         self.apply_task(
             uuid::Uuid::new_v4().to_string(),
             &Command::CreateTaskPlan {

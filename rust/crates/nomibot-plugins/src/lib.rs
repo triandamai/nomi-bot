@@ -13,6 +13,7 @@ pub mod marketplace;
 pub mod mcp_client;
 pub mod mcp_server;
 pub mod memory_registry;
+pub mod crew_signing;
 pub mod production;
 pub mod script_tool;
 pub mod secret_store;
@@ -27,6 +28,9 @@ pub use marketplace::{install_plugin_bundle, register_custom_tool, uninstall_plu
 pub use mcp_client::{sync_mcp_server_tools, McpClient, McpToolAdapter, McpToolDescriptor};
 pub use mcp_server::IncomingMcpServer;
 pub use memory_registry::{build_memory_backend, LocalSqliteMemory, MarkdownVaultMemory, MemoryBackend};
+pub use crew_signing::{
+    ensure_publisher_id, package_digest, publisher_id, sign_crew, verify_crew,
+};
 pub use production::{
     AudioApiAdapter, DocumentAdapter, FfmpegVideoAdapter, ImageApiAdapter, MediaApiConfig,
     PresentationAdapter, ProductionAdapter, ProductionInput, ProductionOutput, ProductionRegistry,

@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 12;
+pub const CURRENT_SCHEMA_VERSION: i32 = 13;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -768,8 +768,26 @@ CREATE TABLE IF NOT EXISTS automation_runs (
 CREATE INDEX IF NOT EXISTS idx_automation_runs_plan ON automation_runs(plan_task_id);
 "#;
 
+const MIGRATION_V13: &str = r#"
+CREATE TABLE IF NOT EXISTS crew_packages (
+    digest TEXT PRIMARY KEY,
+    publisher TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    version TEXT NOT NULL,
+    signed_json TEXT NOT NULL,
+    added_at_ms INTEGER NOT NULL,
+    UNIQUE (publisher, slug, version)
+);
+CREATE TABLE IF NOT EXISTS crew_installs (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    digest TEXT NOT NULL REFERENCES crew_packages(digest) ON DELETE CASCADE,
+    installed_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (project_id, digest)
+);
+"#;
+
 /// Migrations that need nothing beyond their SQL, in order.
-const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10), (11, MIGRATION_V11), (12, MIGRATION_V12)];
+const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10), (11, MIGRATION_V11), (12, MIGRATION_V12), (13, MIGRATION_V13)];
 
 pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
     let mut version: i32 = conn
