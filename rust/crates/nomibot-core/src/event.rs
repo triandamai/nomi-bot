@@ -108,6 +108,8 @@ pub enum DomainEvent {
     TaskCreated {
         task_id: String,
         project_id: String,
+        #[serde(default)]
+        parent_task_id: Option<String>,
     },
     TaskAssigned {
         task_id: String,
@@ -148,6 +150,21 @@ pub enum DomainEvent {
         attempt_id: String,
         task_id: String,
         status: ExecutionAttemptStatus,
+    },
+    ExecutionAttemptAwaitingApproval {
+        attempt_id: String,
+        task_id: String,
+        request_id: String,
+    },
+    ExecutionAttemptAwaitingChildren {
+        attempt_id: String,
+        task_id: String,
+        child_task_id: String,
+    },
+    ExecutionAttemptResumed {
+        attempt_id: String,
+        task_id: String,
+        reason: String,
     },
     MessagePosted {
         conversation_id: String,

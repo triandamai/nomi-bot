@@ -42,7 +42,11 @@ pub fn evaluate_tool_permission(
 /// 2. Imminent deadlines (due within 24h) before missed deadlines before undated
 /// 3. Replies & NextSteps before Ideas
 /// 4. Round-robin diversity by agent so one noisy agent doesn't crowd out the rest
-pub fn rank_scout_today(items: &[FollowUpItem], now_ms: u64, max_items: usize) -> Vec<FollowUpItem> {
+pub fn rank_scout_today(
+    items: &[FollowUpItem],
+    now_ms: u64,
+    max_items: usize,
+) -> Vec<FollowUpItem> {
     const DAY_MS: u64 = 86_400_000;
     let mut open: Vec<&FollowUpItem> = items
         .iter()
@@ -127,10 +131,13 @@ pub fn extract_skill_tags(text: &str) -> Vec<String> {
     let mut tags = Vec::new();
     for token in text.split_whitespace() {
         if let Some(raw) = token.strip_prefix('$') {
-            let slug = raw.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+            let slug =
+                raw.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
             if !slug.is_empty()
                 && slug.starts_with(|c: char| c.is_ascii_lowercase())
-                && slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+                && slug
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
                 && !tags.iter().any(|t: &String| t == slug)
             {
                 tags.push(slug.to_owned());
@@ -185,5 +192,8 @@ pub fn is_read_only_sql(sql: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_uppercase();
-    matches!(first_word.as_str(), "SELECT" | "WITH" | "VALUES" | "EXPLAIN")
+    matches!(
+        first_word.as_str(),
+        "SELECT" | "WITH" | "VALUES" | "EXPLAIN"
+    )
 }

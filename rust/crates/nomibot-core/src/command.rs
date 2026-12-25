@@ -17,6 +17,7 @@ use std::collections::HashMap;
 pub const MAX_MESSAGE_LEN: usize = 32_000;
 pub const LEGACY_COMMAND_SCHEMA_VERSION: u16 = 1;
 pub const CURRENT_COMMAND_SCHEMA_VERSION: u16 = 4;
+pub const TASK_COMMAND_SCHEMA_VERSION: u16 = 3;
 pub const MAX_TASK_TITLE_LEN: usize = 200;
 pub const MAX_TASK_DESCRIPTION_LEN: usize = 20_000;
 
@@ -168,6 +169,16 @@ pub enum Command {
         description: String,
         priority: TaskPriority,
         assignee: Option<TaskAssignee>,
+    },
+    CreateSubtask {
+        parent_task_id: String,
+        title: String,
+        description: String,
+        priority: TaskPriority,
+        assignee: Option<TaskAssignee>,
+    },
+    DispatchReadySubtasks {
+        parent_task_id: String,
     },
     AssignTask {
         task_id: String,
@@ -429,7 +440,9 @@ impl Command {
             Self::CreateTask { .. }
             | Self::AssignTask { .. }
             | Self::SetTaskStatus { .. }
-            | Self::AddTaskDependency { .. } => 3,
+            | Self::AddTaskDependency { .. } => TASK_COMMAND_SCHEMA_VERSION,
+            Self::CreateSubtask { .. } => CURRENT_COMMAND_SCHEMA_VERSION,
+            Self::DispatchReadySubtasks { .. } => CURRENT_COMMAND_SCHEMA_VERSION,
             Self::CreateOrganization { .. }
             | Self::CreateDepartment { .. }
             | Self::CreateProject { .. }
@@ -519,6 +532,24 @@ impl Command {
                     require_non_empty("assignee_id", &assignee.participant_id)?;
                 }
                 Ok(())
+            }
+            Self::CreateSubtask {
+                parent_task_id,
+                title,
+                description,
+                assignee,
+                ..
+            } => {
+                require_non_empty("parent_task_id", parent_task_id)?;
+                validate_named_value("title", title, MAX_TASK_TITLE_LEN)?;
+                validate_text_limit("description", description, MAX_TASK_DESCRIPTION_LEN)?;
+                if let Some(assignee) = assignee {
+                    require_non_empty("assignee_id", &assignee.participant_id)?;
+                }
+                Ok(())
+            }
+            Self::DispatchReadySubtasks { parent_task_id } => {
+                require_non_empty("parent_task_id", parent_task_id)
             }
             Self::AssignTask { task_id, assignee } => {
                 require_non_empty("task_id", task_id)?;

@@ -1,10 +1,7 @@
 use crate::compaction::ContextBudgetState;
+use crate::event::DomainEventEnvelope;
 use crate::model::{
-    AgentPhase, AgentProfile, Artifact, ArtifactApproval, ArtifactVersion, ChannelView,
-    ContextProviderView, Department, DepartmentParticipant, FollowUpItem, IncomingMcpGrant,
-    McpServerConfig, MemoryBackendConfig, MemoryItem, MessageView, Organization, PairedDeviceView,
-    Project, ProjectContext, ProjectParticipant, ProviderConfig, QueueItemView, RoutineSpec,
-    ScoutConfig, SkillView, Task, TaskDependency, ThreadSummary,
+    AgentPhase, AgentProfile, Artifact, ArtifactApproval, ArtifactVersion, ChannelView, ContextProviderView, Department, DepartmentParticipant, ExecutionAttempt, ExecutionAttemptStatus, FollowUpItem, IncomingMcpGrant, McpServerConfig, MemoryBackendConfig, MemoryItem, MessageView, Organization, PairedDeviceView, Project, ProjectContext, ProjectParticipant, ProviderConfig, QueueItemView, RoutineSpec, ScoutConfig, SkillView, Task, TaskDependency, ThreadSummary,
 };
 use crate::plugin_manifest::CustomToolManifest;
 use crate::workflow_graph::WorkflowGraph;
@@ -54,6 +51,13 @@ pub enum SnapshotQuery {
     TaskDetail {
         task_id: String,
     },
+    TaskExecutionHistory {
+        task_id: String,
+    },
+    ExecutionAttemptDetail {
+        attempt_id: String,
+        limit: Option<u32>,
+    },
     WorkspaceOverview,
     AgentList,
     Conversation {
@@ -93,6 +97,8 @@ pub enum SnapshotData {
     ArtifactVersion(ArtifactVersionSnapshot),
     ArtifactApprovals(ArtifactApprovalListSnapshot),
     TaskDetail(TaskDetailSnapshot),
+    TaskExecutionHistory(TaskExecutionHistorySnapshot),
+    ExecutionAttemptDetail(ExecutionAttemptDetailSnapshot),
     WorkspaceOverview(WorkspaceOverviewSnapshot),
     AgentList(AgentListSnapshot),
     Conversation(ConversationSnapshot),
@@ -163,6 +169,56 @@ pub struct TaskDetailSnapshot {
     pub task: Task,
     pub dependencies: Vec<TaskDependency>,
     pub dependents: Vec<TaskDependency>,
+    pub children: Vec<Task>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecutionAttemptView {
+    pub id: String,
+    pub task_id: String,
+    pub attempt_number: u32,
+    pub status: ExecutionAttemptStatus,
+    pub lease_owner: Option<String>,
+    pub lease_generation: u64,
+    pub lease_expires_at_ms: Option<u64>,
+    pub available_at_ms: u64,
+    pub approval_request_id: Option<String>,
+    pub checkpoint_revision: u64,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
+}
+
+impl From<ExecutionAttempt> for ExecutionAttemptView {
+    fn from(attempt: ExecutionAttempt) -> Self {
+        Self {
+            id: attempt.id,
+            task_id: attempt.task_id,
+            attempt_number: attempt.attempt_number,
+            status: attempt.status,
+            lease_owner: attempt.lease_owner,
+            lease_generation: attempt.lease_generation,
+            lease_expires_at_ms: attempt.lease_expires_at_ms,
+            available_at_ms: attempt.available_at_ms,
+            approval_request_id: attempt.approval_request_id,
+            checkpoint_revision: attempt.checkpoint_revision,
+            created_at_ms: attempt.created_at_ms,
+            updated_at_ms: attempt.updated_at_ms,
+            finished_at_ms: attempt.finished_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskExecutionHistorySnapshot {
+    pub task_id: String,
+    pub attempts: Vec<ExecutionAttemptView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecutionAttemptDetailSnapshot {
+    pub attempt: ExecutionAttemptView,
+    pub events: Vec<DomainEventEnvelope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

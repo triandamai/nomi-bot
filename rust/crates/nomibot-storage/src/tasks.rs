@@ -1,4 +1,5 @@
 use crate::database::Storage;
+use crate::executions::enqueue_attempt_in_transaction;
 use crate::repo::append_event_to_connection_with_metadata;
 use nomibot_core::*;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
@@ -10,7 +11,7 @@ use sha2::{Digest, Sha256};
 pub struct TaskCommandResult {
     pub result: CommandResult,
     pub committed_seq: u64,
-    pub event: Option<DomainEventEnvelope>,
+    pub events: Vec<DomainEventEnvelope>,
 }
 
 fn enum_from_db<T: DeserializeOwned>(value: String, column: usize) -> rusqlite::Result<T> {
@@ -45,6 +46,7 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
         id: row.get(0)?,
         project_id: row.get(1)?,
+        parent_task_id: row.get(12)?,
         title: row.get(2)?,
         description: row.get(3)?,
         status,
@@ -61,7 +63,7 @@ fn query_task(conn: &Connection, task_id: &str) -> Result<Option<Task>, CoreErro
     conn.query_row(
         "SELECT id, project_id, title, description, status, priority,
                 assignee_kind, assignee_id, created_by, correlation_id,
-                created_at_ms, updated_at_ms
+                created_at_ms, updated_at_ms, parent_task_id
          FROM tasks WHERE id = ?1",
         params![task_id],
         task_from_row,
@@ -270,6 +272,7 @@ fn priority_string(priority: TaskPriority) -> &'static str {
 
 struct NewTask<'a> {
     project_id: &'a str,
+    parent_task_id: Option<&'a str>,
     title: &'a str,
     description: &'a str,
     priority: TaskPriority,
@@ -283,6 +286,21 @@ fn create_task(
     timestamp_ms: u64,
 ) -> Result<(Task, DomainEventEnvelope), CoreError> {
     ensure_project_active(tx, draft.project_id)?;
+    if let Some(parent_task_id) = draft.parent_task_id {
+        let parent = require_task(tx, parent_task_id)?;
+        if parent.project_id != draft.project_id {
+            return Err(CoreError::validation(
+                Some("parent_task_id"),
+                "Parent and child tasks must belong to the same project.",
+            ));
+        }
+        if parent.status != TaskStatus::InProgress {
+            return Err(CoreError::conflict(
+                "Only an in-progress task can create a subtask.",
+                None,
+            ));
+        }
+    }
     if let Some(assignee) = draft.assignee {
         ensure_assignee_in_project(tx, draft.project_id, assignee)?;
     }
@@ -304,6 +322,7 @@ fn create_task(
     let task = Task {
         id: task_id.clone(),
         project_id: draft.project_id.to_owned(),
+        parent_task_id: draft.parent_task_id.map(ToOwned::to_owned),
         title: draft.title.to_owned(),
         description: draft.description.to_owned(),
         status: TaskStatus::Pending,
@@ -319,8 +338,8 @@ fn create_task(
         "INSERT INTO tasks (
             id, project_id, title, description, status, priority,
             assignee_kind, assignee_id, created_by, correlation_id,
-            created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            created_at_ms, updated_at_ms, parent_task_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             task.id,
             task.project_id,
@@ -333,7 +352,8 @@ fn create_task(
             task.created_by,
             task.correlation_id,
             timestamp_ms as i64,
-            timestamp_ms as i64
+            timestamp_ms as i64,
+            task.parent_task_id
         ],
     )
     .map_err(|error| CoreError::runtime(format!("Could not create task: {error}"), false))?;
@@ -342,6 +362,7 @@ fn create_task(
         DomainEvent::TaskCreated {
             task_id: task.id.clone(),
             project_id: task.project_id.clone(),
+            parent_task_id: task.parent_task_id.clone(),
         },
         timestamp_ms,
         Some(&task.correlation_id),
@@ -446,6 +467,29 @@ fn set_task_status(
             ));
         }
     }
+    if status == TaskStatus::Succeeded {
+        let has_incomplete_children: bool = tx
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM tasks child
+                    WHERE child.parent_task_id = ?1 AND child.status <> 'succeeded'
+                )",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| {
+                CoreError::runtime(
+                    format!("Could not check child task completion: {error}"),
+                    false,
+                )
+            })?;
+        if has_incomplete_children {
+            return Err(CoreError::conflict(
+                "Complete every delegated subtask before completing this task.",
+                None,
+            ));
+        }
+    }
     tx.execute(
         "UPDATE tasks SET status = ?1, updated_at_ms = ?2 WHERE id = ?3",
         params![status_string(status), timestamp_ms as i64, task_id],
@@ -463,6 +507,394 @@ fn set_task_status(
         Some(command_id),
     )
     .map(Some)
+}
+
+fn dispatch_ready_subtasks(
+    tx: &Transaction<'_>,
+    command_id: &str,
+    parent_task_id: &str,
+    timestamp_ms: u64,
+) -> Result<Vec<DomainEventEnvelope>, CoreError> {
+    let parent = require_task(tx, parent_task_id)?;
+    ensure_project_active(tx, &parent.project_id)?;
+    if parent.status != TaskStatus::InProgress {
+        return Err(CoreError::conflict(
+            "Only an in-progress supervisor task can dispatch subtasks.",
+            None,
+        ));
+    }
+    let child_ids = {
+        let mut statement = tx
+            .prepare(
+                "SELECT child.id
+                 FROM tasks child
+                 WHERE child.project_id = ?1
+                   AND child.parent_task_id = ?2
+                   AND child.status = 'pending'
+                   AND child.assignee_kind = 'agent'
+                   AND NOT EXISTS (
+                       SELECT 1
+                       FROM task_dependencies dependency
+                       JOIN tasks prerequisite ON prerequisite.id = dependency.depends_on_task_id
+                       WHERE dependency.task_id = child.id
+                         AND prerequisite.status <> 'succeeded'
+                   )
+                 ORDER BY child.created_at_ms, child.id",
+            )
+            .map_err(|error| {
+                CoreError::runtime(
+                    format!("Could not prepare subtask dispatch: {error}"),
+                    false,
+                )
+            })?;
+        let rows = statement
+            .query_map(params![parent.project_id, parent_task_id], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|error| {
+                CoreError::runtime(format!("Could not query ready subtasks: {error}"), false)
+            })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|error| {
+            CoreError::runtime(format!("Could not decode ready subtasks: {error}"), false)
+        })?
+    };
+
+    let mut events = Vec::with_capacity(child_ids.len() * 2);
+    for child_id in child_ids {
+        if let Some(event) = set_task_status(
+            tx,
+            command_id,
+            &child_id,
+            TaskStatus::InProgress,
+            timestamp_ms,
+        )? {
+            events.push(event);
+        }
+        let (_, event) = enqueue_attempt_in_transaction(tx, command_id, &child_id, timestamp_ms)?;
+        events.push(event);
+    }
+    Ok(events)
+}
+
+fn cancel_active_attempts(
+    tx: &Transaction<'_>,
+    command_id: &str,
+    task_id: &str,
+    timestamp_ms: u64,
+) -> Result<Vec<DomainEventEnvelope>, CoreError> {
+    let task = require_task(tx, task_id)?;
+    let attempt_ids = {
+        let mut statement = tx
+            .prepare(
+                "SELECT id FROM task_execution_attempts
+                 WHERE task_id = ?1
+                   AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_children')
+                 ORDER BY attempt_number",
+            )
+            .map_err(|error| {
+                CoreError::runtime(
+                    format!("Could not prepare task cancellation: {error}"),
+                    false,
+                )
+            })?;
+        let rows = statement
+            .query_map(params![task_id], |row| row.get::<_, String>(0))
+            .map_err(|error| {
+                CoreError::runtime(
+                    format!("Could not query task attempts to cancel: {error}"),
+                    false,
+                )
+            })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|error| {
+            CoreError::runtime(
+                format!("Could not decode task attempts to cancel: {error}"),
+                false,
+            )
+        })?
+    };
+    let mut events = Vec::with_capacity(attempt_ids.len());
+    for attempt_id in attempt_ids {
+        tx.execute(
+            "UPDATE task_execution_attempts
+             SET status = 'cancelled', lease_owner = NULL, lease_expires_at_ms = NULL,
+                 updated_at_ms = ?1, finished_at_ms = ?1
+             WHERE id = ?2",
+            params![timestamp_ms as i64, attempt_id],
+        )
+        .map_err(|error| {
+            CoreError::runtime(
+                format!("Could not cancel task execution attempt: {error}"),
+                false,
+            )
+        })?;
+        events.push(append_event_to_connection_with_metadata(
+            tx,
+            DomainEvent::ExecutionAttemptFinished {
+                attempt_id,
+                task_id: task_id.to_owned(),
+                status: ExecutionAttemptStatus::Cancelled,
+            },
+            timestamp_ms,
+            Some(&task.correlation_id),
+            Some(command_id),
+        )?);
+    }
+    Ok(events)
+}
+
+pub(crate) fn resume_waiting_parent(
+    tx: &Transaction<'_>,
+    command_id: &str,
+    parent_task_id: &str,
+    timestamp_ms: u64,
+) -> Result<Option<DomainEventEnvelope>, CoreError> {
+    let parent = require_task(tx, parent_task_id)?;
+    if parent.status != TaskStatus::InProgress {
+        return Ok(None);
+    }
+    let children_complete: bool = tx
+        .query_row(
+            "SELECT NOT EXISTS(
+                SELECT 1 FROM tasks
+                WHERE parent_task_id = ?1 AND status <> 'succeeded'
+            )",
+            params![parent_task_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| {
+            CoreError::runtime(
+                format!("Could not check delegated completion: {error}"),
+                false,
+            )
+        })?;
+    if !children_complete {
+        return Ok(None);
+    }
+    let attempt_id: Option<String> = tx
+        .query_row(
+            "SELECT id FROM task_execution_attempts
+             WHERE task_id = ?1 AND status = 'awaiting_children'",
+            params![parent_task_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| {
+            CoreError::runtime(
+                format!("Could not find waiting supervisor attempt: {error}"),
+                false,
+            )
+        })?;
+    let Some(attempt_id) = attempt_id else {
+        return Ok(None);
+    };
+    tx.execute(
+        "UPDATE task_execution_attempts
+         SET status = 'queued', available_at_ms = ?1, updated_at_ms = ?1
+         WHERE id = ?2 AND status = 'awaiting_children'",
+        params![timestamp_ms as i64, attempt_id],
+    )
+    .map_err(|error| {
+        CoreError::runtime(
+            format!("Could not resume supervisor execution: {error}"),
+            false,
+        )
+    })?;
+    append_event_to_connection_with_metadata(
+        tx,
+        DomainEvent::ExecutionAttemptResumed {
+            attempt_id,
+            task_id: parent_task_id.to_owned(),
+            reason: "children".into(),
+        },
+        timestamp_ms,
+        Some(&parent.correlation_id),
+        Some(command_id),
+    )
+    .map(Some)
+}
+
+fn fail_waiting_ancestors(
+    tx: &Transaction<'_>,
+    command_id: &str,
+    failed_task: &Task,
+    timestamp_ms: u64,
+) -> Result<Vec<DomainEventEnvelope>, CoreError> {
+    let mut events = Vec::new();
+    let mut parent_task_id = failed_task.parent_task_id.clone();
+    while let Some(parent_id) = parent_task_id {
+        let parent = require_task(tx, &parent_id)?;
+        if parent.status != TaskStatus::InProgress {
+            break;
+        }
+        let waiting_attempt: Option<String> = tx
+            .query_row(
+                "SELECT id FROM task_execution_attempts
+                 WHERE task_id = ?1 AND status = 'awaiting_children'",
+                params![parent_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| {
+                CoreError::runtime(
+                    format!("Could not find parent execution to fail: {error}"),
+                    false,
+                )
+            })?;
+        let Some(attempt_id) = waiting_attempt else {
+            break;
+        };
+        tx.execute(
+            "UPDATE task_execution_attempts
+             SET status = 'failed', updated_at_ms = ?1, finished_at_ms = ?1
+             WHERE id = ?2 AND status = 'awaiting_children'",
+            params![timestamp_ms as i64, attempt_id],
+        )
+        .map_err(|error| {
+            CoreError::runtime(
+                format!("Could not fail supervisor execution: {error}"),
+                false,
+            )
+        })?;
+        events.push(append_event_to_connection_with_metadata(
+            tx,
+            DomainEvent::ExecutionAttemptFinished {
+                attempt_id,
+                task_id: parent_id.clone(),
+                status: ExecutionAttemptStatus::Failed,
+            },
+            timestamp_ms,
+            Some(&parent.correlation_id),
+            Some(command_id),
+        )?);
+        events.extend(set_task_status_and_dispatch_ready_children(
+            tx,
+            command_id,
+            &parent_id,
+            TaskStatus::Failed,
+            timestamp_ms,
+        )?);
+        parent_task_id = parent.parent_task_id;
+    }
+    Ok(events)
+}
+
+pub(crate) fn set_task_status_and_dispatch_ready_children(
+    tx: &Transaction<'_>,
+    command_id: &str,
+    task_id: &str,
+    status: TaskStatus,
+    timestamp_ms: u64,
+) -> Result<Vec<DomainEventEnvelope>, CoreError> {
+    let task = require_task(tx, task_id)?;
+    let mut events = set_task_status(tx, command_id, task_id, status, timestamp_ms)?
+        .into_iter()
+        .collect::<Vec<_>>();
+    if status == TaskStatus::Succeeded {
+        if let Some(ref parent_task_id) = task.parent_task_id {
+            let parent = require_task(tx, parent_task_id)?;
+            if parent.status == TaskStatus::InProgress {
+                events.extend(dispatch_ready_subtasks(
+                    tx,
+                    command_id,
+                    parent_task_id,
+                    timestamp_ms,
+                )?);
+                if let Some(event) =
+                    resume_waiting_parent(tx, command_id, parent_task_id, timestamp_ms)?
+                {
+                    events.push(event);
+                }
+            }
+        }
+    }
+    if matches!(status, TaskStatus::Cancelled | TaskStatus::Failed) {
+        let descendant_ids = {
+            let mut statement = tx
+                .prepare(
+                    "WITH RECURSIVE descendants(id, depth) AS (
+                        SELECT id, 1 FROM tasks WHERE parent_task_id = ?1
+                        UNION ALL
+                        SELECT child.id, descendants.depth + 1
+                        FROM tasks child
+                        JOIN descendants ON child.parent_task_id = descendants.id
+                    )
+                    SELECT task.id
+                    FROM tasks task
+                    JOIN descendants ON descendants.id = task.id
+                    WHERE task.status IN ('pending', 'in_progress')
+                    ORDER BY descendants.depth DESC, task.id",
+                )
+                .map_err(|error| {
+                    CoreError::runtime(
+                        format!("Could not find delegated tasks to cancel: {error}"),
+                        false,
+                    )
+                })?;
+            let rows = statement
+                .query_map(params![task_id], |row| row.get::<_, String>(0))
+                .map_err(|error| {
+                    CoreError::runtime(
+                        format!("Could not query delegated tasks to cancel: {error}"),
+                        false,
+                    )
+                })?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|error| {
+                CoreError::runtime(
+                    format!("Could not decode delegated tasks to cancel: {error}"),
+                    false,
+                )
+            })?
+        };
+        for descendant_id in descendant_ids {
+            events.extend(set_task_status(
+                tx,
+                command_id,
+                &descendant_id,
+                TaskStatus::Cancelled,
+                timestamp_ms,
+            )?);
+        }
+        let cancelled_attempts = cancel_active_attempts(tx, command_id, task_id, timestamp_ms)?;
+        events.extend(cancelled_attempts);
+        for descendant_id in {
+            let mut statement = tx
+                .prepare(
+                    "WITH RECURSIVE descendants(id) AS (
+                        SELECT id FROM tasks WHERE parent_task_id = ?1
+                        UNION ALL
+                        SELECT child.id
+                        FROM tasks child
+                        JOIN descendants ON child.parent_task_id = descendants.id
+                    )
+                    SELECT id FROM descendants",
+                )
+                .map_err(|error| {
+                    CoreError::runtime(
+                        format!("Could not enumerate delegated tasks: {error}"),
+                        false,
+                    )
+                })?;
+            let rows = statement
+                .query_map(params![task_id], |row| row.get::<_, String>(0))
+                .map_err(|error| {
+                    CoreError::runtime(format!("Could not query delegated tasks: {error}"), false)
+                })?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|error| {
+                CoreError::runtime(format!("Could not decode delegated tasks: {error}"), false)
+            })?
+        } {
+            events.extend(cancel_active_attempts(
+                tx,
+                command_id,
+                &descendant_id,
+                timestamp_ms,
+            )?);
+        }
+    }
+    if matches!(status, TaskStatus::Failed | TaskStatus::Cancelled) {
+        events.extend(fail_waiting_ancestors(tx, command_id, &task, timestamp_ms)?);
+    }
+    Ok(events)
 }
 
 fn would_create_dependency_cycle(
@@ -510,6 +942,30 @@ fn add_task_dependency(
         return Err(CoreError::conflict(
             "Dependencies can only be changed on pending tasks.",
             None,
+        ));
+    }
+    let depends_on_parent: bool = tx
+        .query_row(
+            "WITH RECURSIVE ancestors(task_id) AS (
+                SELECT parent_task_id FROM tasks
+                WHERE id = ?1 AND parent_task_id IS NOT NULL
+                UNION ALL
+                SELECT parent.parent_task_id
+                FROM tasks parent
+                JOIN ancestors child ON parent.id = child.task_id
+                WHERE parent.parent_task_id IS NOT NULL
+             )
+             SELECT EXISTS(SELECT 1 FROM ancestors WHERE task_id = ?2)",
+            params![task_id, depends_on_task_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| {
+            CoreError::runtime(format!("Could not check task hierarchy: {error}"), false)
+        })?;
+    if depends_on_parent {
+        return Err(CoreError::validation(
+            Some("depends_on_task_id"),
+            "A delegated task cannot depend on its parent or an ancestor task.",
         ));
     }
     let already_exists: bool = tx
@@ -629,11 +1085,11 @@ impl Storage {
                 return Ok(TaskCommandResult {
                     result,
                     committed_seq,
-                    event: None,
+                    events: Vec::new(),
                 });
             }
 
-            let (result, event) = match command {
+            let (result, events) = match command {
                 Command::CreateTask {
                     project_id,
                     title,
@@ -646,6 +1102,7 @@ impl Storage {
                         command_id,
                         NewTask {
                             project_id,
+                            parent_task_id: None,
                             title,
                             description,
                             priority: *priority,
@@ -653,15 +1110,50 @@ impl Storage {
                         },
                         timestamp_ms,
                     )?;
-                    (CommandResult::Created { id: task.id }, Some(event))
+                    (CommandResult::Created { id: task.id }, vec![event])
                 }
+                Command::CreateSubtask {
+                    parent_task_id,
+                    title,
+                    description,
+                    priority,
+                    assignee,
+                } => {
+                    let parent = require_task(&tx, parent_task_id)?;
+                    let (task, event) = create_task(
+                        &tx,
+                        command_id,
+                        NewTask {
+                            project_id: &parent.project_id,
+                            parent_task_id: Some(parent_task_id),
+                            title,
+                            description,
+                            priority: *priority,
+                            assignee: assignee.as_ref(),
+                        },
+                        timestamp_ms,
+                    )?;
+                    (CommandResult::Created { id: task.id }, vec![event])
+                }
+                Command::DispatchReadySubtasks { parent_task_id } => (
+                    CommandResult::Ack,
+                    dispatch_ready_subtasks(&tx, command_id, parent_task_id, timestamp_ms)?,
+                ),
                 Command::AssignTask { task_id, assignee } => (
                     CommandResult::Ack,
-                    assign_task(&tx, command_id, task_id, assignee.as_ref(), timestamp_ms)?,
+                    assign_task(&tx, command_id, task_id, assignee.as_ref(), timestamp_ms)?
+                        .into_iter()
+                        .collect(),
                 ),
                 Command::SetTaskStatus { task_id, status } => (
                     CommandResult::Ack,
-                    set_task_status(&tx, command_id, task_id, *status, timestamp_ms)?,
+                    set_task_status_and_dispatch_ready_children(
+                        &tx,
+                        command_id,
+                        task_id,
+                        *status,
+                        timestamp_ms,
+                    )?,
                 ),
                 Command::AddTaskDependency {
                     task_id,
@@ -674,7 +1166,9 @@ impl Storage {
                         task_id,
                         depends_on_task_id,
                         timestamp_ms,
-                    )?,
+                    )?
+                    .into_iter()
+                    .collect(),
                 ),
                 _ => {
                     return Err(CoreError::validation(
@@ -683,10 +1177,11 @@ impl Storage {
                     ));
                 }
             };
-            let committed_seq = match &event {
-                Some(event) => event.seq,
-                None => current_sequence(&tx)?,
-            };
+            let committed_seq = events
+                .last()
+                .map(|event| event.seq)
+                .map(Ok)
+                .unwrap_or_else(|| current_sequence(&tx))?;
             insert_receipt(
                 &tx,
                 command_id,
@@ -701,7 +1196,7 @@ impl Storage {
             Ok(TaskCommandResult {
                 result,
                 committed_seq,
-                event,
+                events,
             })
         })
     }
@@ -717,7 +1212,7 @@ impl Storage {
                 .prepare(
                     "SELECT id, project_id, title, description, status, priority,
                             assignee_kind, assignee_id, created_by, correlation_id,
-                            created_at_ms, updated_at_ms
+                            created_at_ms, updated_at_ms, parent_task_id
                      FROM tasks WHERE project_id = ?1
                      ORDER BY created_at_ms, id",
                 )
@@ -748,6 +1243,34 @@ impl Storage {
         self.with_conn(|conn| {
             require_task(conn, task_id)?;
             read_dependencies(conn, task_id, true)
+        })
+    }
+
+    pub fn list_task_children(&self, task_id: &str) -> Result<Vec<Task>, CoreError> {
+        self.with_conn(|conn| {
+            let parent = require_task(conn, task_id)?;
+            let mut statement = conn
+                .prepare(
+                    "SELECT id, project_id, title, description, status, priority,
+                            assignee_kind, assignee_id, created_by, correlation_id,
+                            created_at_ms, updated_at_ms, parent_task_id
+                     FROM tasks
+                     WHERE project_id = ?1 AND parent_task_id = ?2
+                     ORDER BY created_at_ms, id",
+                )
+                .map_err(|error| {
+                    CoreError::runtime(format!("Could not list child tasks: {error}"), false)
+                })?;
+            let children = statement
+                .query_map(params![parent.project_id, task_id], task_from_row)
+                .map_err(|error| {
+                    CoreError::runtime(format!("Could not query child tasks: {error}"), false)
+                })?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| {
+                    CoreError::runtime(format!("Could not decode child tasks: {error}"), false)
+                })?;
+            Ok(children)
         })
     }
 }

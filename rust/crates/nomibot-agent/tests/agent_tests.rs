@@ -1,8 +1,6 @@
 use nomibot_agent::*;
 use nomibot_core::*;
-use nomibot_llm::{
-    FakeLlmProvider, LlmContentBlock, LlmResponse, LocalHashEmbedding, StopReason,
-};
+use nomibot_llm::{FakeLlmProvider, LlmContentBlock, LlmResponse, LocalHashEmbedding, StopReason};
 use nomibot_plugins::{
     register_builtin_tools, register_default_context_providers, ContextRegistry, SkillEngine,
     ToolRegistry,
@@ -42,7 +40,12 @@ fn test_agent(ws: &str, perm: PermissionLevel) -> AgentProfile {
 
 fn setup_runtime(
     responses: Vec<LlmResponse>,
-) -> (NativeEngineRuntime, Storage, broadcast::Receiver<LiveNotification>, tempfile::TempDir) {
+) -> (
+    NativeEngineRuntime,
+    Storage,
+    broadcast::Receiver<LiveNotification>,
+    tempfile::TempDir,
+) {
     let tmp = tempfile::tempdir().unwrap();
     let storage = Storage::open_in_memory().unwrap();
     let tools = ToolRegistry::new();
@@ -53,7 +56,15 @@ fn setup_runtime(
     let (live_tx, live_rx) = broadcast::channel(64);
     let provider = Arc::new(FakeLlmProvider::new(responses));
     let embeddings = Arc::new(LocalHashEmbedding::default());
-    let rt = NativeEngineRuntime::new(storage.clone(), provider, embeddings, tools, skills, context, live_tx);
+    let rt = NativeEngineRuntime::new(
+        storage.clone(),
+        provider,
+        embeddings,
+        tools,
+        skills,
+        context,
+        live_tx,
+    );
     (rt, storage, live_rx, tmp)
 }
 
@@ -62,7 +73,9 @@ async fn native_engine_nudges_promises_work_and_runs_tool() {
     let responses = vec![
         // First response only promises work without calling a tool -> triggers nudge!
         LlmResponse {
-            content: vec![LlmContentBlock::Text("I'll list the files right now.".into())],
+            content: vec![LlmContentBlock::Text(
+                "I'll list the files right now.".into(),
+            )],
             stop_reason: StopReason::EndTurn,
             input_tokens: 10,
             output_tokens: 5,
@@ -95,6 +108,7 @@ async fn native_engine_nudges_promises_work_and_runs_tool() {
             user_text: "What files are here?".into(),
             skill_tags: vec![],
             context_refs: vec![],
+            execution_context: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
         })
         .await
@@ -103,7 +117,9 @@ async fn native_engine_nudges_promises_work_and_runs_tool() {
     match out {
         TurnOutcome::Reply { text, blocks, .. } => {
             assert_eq!(text, "Directory is empty.");
-            assert!(blocks.iter().any(|b| matches!(b, ContentBlock::ToolCall { name, .. } if name == "list_files")));
+            assert!(blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolCall { name, .. } if name == "list_files")));
         }
         other => panic!("unexpected outcome: {other:?}"),
     }
@@ -130,13 +146,126 @@ async fn native_engine_pauses_on_destructive_tool_for_approval() {
             user_text: "Run echo".into(),
             skill_tags: vec![],
             context_refs: vec![],
+            execution_context: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
         })
         .await
         .unwrap();
 
-    assert!(matches!(out, TurnOutcome::AwaitingApproval { ref tool_name, .. } if tool_name == "run_command"));
+    assert!(
+        matches!(out, TurnOutcome::AwaitingApproval { ref tool_name, .. } if tool_name == "run_command")
+    );
     assert_eq!(storage.count_pending_approvals(Some("a1")).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn task_approval_resumes_only_the_matching_tool_arguments_once() {
+    let tool_use = || LlmResponse {
+        content: vec![LlmContentBlock::ToolUse {
+            id: "c1".into(),
+            name: "run_command".into(),
+            input: json!({"command": "echo approval-resumed"}),
+        }],
+        stop_reason: StopReason::ToolUse,
+        input_tokens: 10,
+        output_tokens: 5,
+    };
+    let responses = vec![
+        tool_use(),
+        tool_use(),
+        LlmResponse {
+            content: vec![LlmContentBlock::Text(
+                "The approved command completed.".into(),
+            )],
+            stop_reason: StopReason::EndTurn,
+            input_tokens: 12,
+            output_tokens: 6,
+        },
+    ];
+    let (runtime, storage, _, tmp) = setup_runtime(responses);
+    let agent = test_agent(tmp.path().to_str().unwrap(), PermissionLevel::Confined);
+    storage.upsert_agent(&agent).unwrap();
+    let (organization, _, _) = storage.create_organization("Task approval", 10).unwrap();
+    let (project, _) = storage
+        .create_project(&organization.id, None, "Approval project", "", 20)
+        .unwrap();
+    let task = storage
+        .apply_task_command(
+            "approval-task-create",
+            &Command::CreateTask {
+                project_id: project.id,
+                title: "Run an approved command".into(),
+                description: String::new(),
+                priority: TaskPriority::Normal,
+                assignee: None,
+            },
+            30,
+        )
+        .unwrap();
+    let CommandResult::Created { id: task_id } = task.result else {
+        panic!("expected task id");
+    };
+    storage
+        .apply_task_command(
+            "approval-task-start",
+            &Command::SetTaskStatus {
+                task_id: task_id.clone(),
+                status: TaskStatus::InProgress,
+            },
+            40,
+        )
+        .unwrap();
+    let attempt = storage
+        .enqueue_execution_attempt("approval-attempt-create", &task_id, 50)
+        .unwrap()
+        .value;
+    let conversation_id = format!("task-{task_id}");
+    let thread_id = format!("task-thread-{task_id}");
+    let make_input = || TurnInput {
+        agent: agent.clone(),
+        conversation_id: conversation_id.clone(),
+        thread_id: thread_id.clone(),
+        user_text: "Run the approved command.".into(),
+        skill_tags: Vec::new(),
+        context_refs: Vec::new(),
+        execution_context: Some(TaskExecutionContext {
+            task_id: task_id.clone(),
+            attempt_id: attempt.id.clone(),
+        }),
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+    };
+
+    let waiting = runtime.run_turn(make_input()).await.unwrap();
+    let TurnOutcome::AwaitingApproval { request_id, .. } = waiting else {
+        panic!("expected an approval request");
+    };
+    storage
+        .resolve_approval(&request_id, ApprovalDecision::Accept)
+        .unwrap()
+        .expect("pending task approval");
+    assert!(!storage
+        .consume_execution_approval(
+            &task_id,
+            &attempt.id,
+            "a1",
+            "run_command",
+            &json!({"command": "echo different"}),
+        )
+        .unwrap());
+    let resumed = runtime.run_turn(make_input()).await.unwrap();
+    assert!(
+        matches!(resumed, TurnOutcome::Reply { ref text, .. } if text.contains("approved command completed"))
+    );
+    assert_eq!(storage.count_pending_approvals(Some("a1")).unwrap(), 0);
+    assert!(!storage
+        .consume_execution_approval(
+            &task_id,
+            &attempt.id,
+            "a1",
+            "run_command",
+            &json!({"command": "echo approval-resumed"}),
+        )
+        .unwrap());
 }
 
 #[tokio::test]
@@ -161,7 +290,9 @@ async fn native_engine_spawns_inline_subagent_and_streams_card() {
         },
         // Parent LLM final reply
         LlmResponse {
-            content: vec![LlmContentBlock::Text("Sub-agent reports: all deps look clean.".into())],
+            content: vec![LlmContentBlock::Text(
+                "Sub-agent reports: all deps look clean.".into(),
+            )],
             stop_reason: StopReason::EndTurn,
             input_tokens: 15,
             output_tokens: 7,
@@ -176,6 +307,7 @@ async fn native_engine_spawns_inline_subagent_and_streams_card() {
             user_text: "Audit dependencies".into(),
             skill_tags: vec![],
             context_refs: vec![],
+            execution_context: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
         })
         .await
@@ -218,11 +350,14 @@ async fn native_engine_handles_ask_user_card() {
             user_text: "Deploy now".into(),
             skill_tags: vec![],
             context_refs: vec![],
+            execution_context: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
         })
         .await
         .unwrap();
-    assert!(matches!(out, TurnOutcome::AwaitingAnswer { ref questions, .. } if questions.len() == 1));
+    assert!(
+        matches!(out, TurnOutcome::AwaitingAnswer { ref questions, .. } if questions.len() == 1)
+    );
 }
 
 #[tokio::test]
@@ -255,6 +390,7 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"text":"done"}}'
             user_text: "hi".into(),
             skill_tags: vec![],
             context_refs: vec![],
+            execution_context: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
         })
         .await
@@ -263,7 +399,9 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"text":"done"}}'
     match out {
         TurnOutcome::Reply { text, blocks, .. } => {
             assert_eq!(text, "Hello from ACP!");
-            assert!(blocks.iter().any(|b| matches!(b, ContentBlock::SubagentCard { title, .. } if title == "Search repo")));
+            assert!(blocks.iter().any(
+                |b| matches!(b, ContentBlock::SubagentCard { title, .. } if title == "Search repo")
+            ));
         }
         other => panic!("unexpected: {other:?}"),
     }
@@ -293,7 +431,13 @@ fn subscription_specs_include_claude_codex_gemini_and_opencode() {
 fn build_cli_invocation_covers_grok_antigravity_muse_and_pi() {
     use nomibot_agent::{build_cli_invocation, parse_cli_stream_line, CliProtocol, CliStreamEvent};
 
-    let grok = build_cli_invocation(AcpFlavor::Grok, None, "build api", "/tmp", "grok-code-fast-1");
+    let grok = build_cli_invocation(
+        AcpFlavor::Grok,
+        None,
+        "build api",
+        "/tmp",
+        "grok-code-fast-1",
+    );
     assert_eq!(grok.protocol, CliProtocol::AcpJsonRpc);
     assert_eq!(grok.bin, "grok");
     assert!(grok.stdin_payload.is_some());
@@ -504,7 +648,13 @@ fn build_cli_invocation_selects_native_streaming_protocol_and_custom_override() 
     assert!(codex.args.contains(&"exec".to_owned()));
     assert!(codex.args.contains(&"--json".to_owned()));
 
-    let gemini = build_cli_invocation(AcpFlavor::GeminiCli, None, "summarize", "/tmp", "gemini-2.5-pro");
+    let gemini = build_cli_invocation(
+        AcpFlavor::GeminiCli,
+        None,
+        "summarize",
+        "/tmp",
+        "gemini-2.5-pro",
+    );
     assert_eq!(gemini.protocol, CliProtocol::GeminiStreamJson);
     assert_eq!(gemini.bin, "gemini");
     assert!(gemini.stdin_payload.is_none());
@@ -515,7 +665,13 @@ fn build_cli_invocation_selects_native_streaming_protocol_and_custom_override() 
     assert_eq!(opencode.bin, "opencode");
     assert!(opencode.stdin_payload.is_none());
 
-    let custom = build_cli_invocation(AcpFlavor::ClaudeCode, Some("sh /tmp/fake.sh"), "hi", "/tmp", "sonnet");
+    let custom = build_cli_invocation(
+        AcpFlavor::ClaudeCode,
+        Some("sh /tmp/fake.sh"),
+        "hi",
+        "/tmp",
+        "sonnet",
+    );
     assert_eq!(custom.protocol, CliProtocol::AcpJsonRpc);
     assert_eq!(custom.bin, "sh");
     assert!(custom.stdin_payload.is_some());

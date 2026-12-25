@@ -36,12 +36,12 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 
 ## Phase 2 — Project task lifecycle
 
-- **Status:** In progress; project task state and durable execution-attempt persistence are implemented. Runtime orchestration remains open.
+- **Status:** Implemented locally through P2.4. Project task state, durable execution attempts, client-safe snapshots, runtime dispatch, retry/backoff, handoff, approval, cancellation, and recovery are in place. Hosts own the long-running worker loop.
 - **Design:** ADR 0004 chooses a separate project-scoped `Task` domain rather than overloading runtime `delegations` or workflow-run records.
 - **P2.1 task slice:** Schema v3 stores task lifecycle/dependencies, participant-based assignment, idempotent task-command receipts, and event/correlation/causation metadata. Commands and task list/detail snapshots run through the Rust engine.
 - **P2.1 verification:** Core 14 tests, storage 13 tests, and engine task tests 2 tests passed. Coverage includes schema-v1/v2 migrations, task durability across reopen, idempotent replay/conflict, assignment and dependency scope, cycle rejection, status gating, and event metadata.
 - **P2.1 workspace checks:** `cd rust && cargo test --workspace` passed (104 tests); `cd mobile/rust && cargo test --workspace` passed (12 tests). Clippy with `-D warnings` passed in both Rust workspaces. The targeted `rustfmt --check` for the task storage module and task integration tests passed. `cargo fmt --all --check` still reports extensive workspace formatting diffs; no broad reformat was applied. `git diff --check` passed.
-- **Tracking:** P2.1a–P2.1d, P2.2a–P2.2c, P2.5a, and P2.6a are implemented; P2.3, P2.4, P2.5b, and P2.6b remain open in `docs/roadmap/implementation-roadmap.md`.
+- **Tracking:** P2.1a–P2.1d, P2.2a–P2.2c, P2.3, P2.4, P2.5a–P2.5b, P2.6a, and P2.6b are implemented locally. A background worker loop and configurable retry policy are follow-ups.
 
 ### P2.2 — Durable execution attempts
 
@@ -50,8 +50,34 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Implementation:** SQLite schema v4 stores queued/running/succeeded/failed attempts, one active attempt per task, expiring worker leases with monotonically increasing fencing generations, bounded revisioned checkpoints, and operation receipts. `NomiBotEngine` exposes Rust methods that publish committed attempt events to subscribers. Checkpoint contents stay outside the event log; writes reject strings matched by the existing probable-secret heuristic, which is defense in depth rather than encryption or a complete detector.
 - **Verification:** Focused core tests passed (14), storage tests passed (15), and engine task tests passed (3). Full `cd rust && cargo test --workspace` passed (107 tests); full `cd mobile/rust && cargo test --workspace` passed (12 tests). Clippy with `-D warnings` passed in both Rust workspaces. Coverage includes v3→v4 migration, reopen/reclaim recovery, checkpoint persistence, lease renewal, stale worker/revision rejection, idempotent operation replay, and engine event publication.
 - **Formatting:** `cd rust && cargo fmt --all --check` remains failing on extensive workspace formatting differences. `git diff --check` passed; no workspace-wide formatting pass was applied.
-- **Scope limits:** No runtime adapter executes work from these attempts; completion does not finalize task status; retries, cancellation, approvals, delegation, and client execution snapshots remain later Phase 2 work.
-- **Tracking:** P2.2a–P2.2c are implemented. P2.3, P2.4, P2.5b, and P2.6b remain open in `docs/roadmap/implementation-roadmap.md`.
+- **Scope limits:** No runtime adapter executes work from these attempts; completion does not finalize task status. Retries, task cancellation, approvals, and runtime handoff remain later Phase 2 work.
+- **P2.6b snapshots:** Rust snapshot queries expose ordered task attempt history and individual attempt details with matching execution events. Client views contain status, lease generation, timestamps, and checkpoint revision, but not checkpoint JSON. Event retrieval is scoped by task correlation and filtered by attempt ID, with a bounded event limit.
+- **P2.6b verification:** `engine_execution_operations_publish_persisted_attempt_events` verifies multiple attempts remain isolated in their detail event projections, zero-limit requests stay bounded, and checkpoint contents are not serialized.
+- **Tracking:** P2.2a–P2.2c, P2.3, P2.4, P2.5a–P2.5b, P2.6a, and P2.6b are implemented locally. Schema v6 extends the earlier v4 attempt model; see the P2.4 section below.
+
+### P2.3 — Durable delegation scheduling
+
+- **Status:** Implemented for the task-queue orchestration boundary. Runtime invocation and handoff remain tracked under P2.4.
+- **Design:** ADR 0006 uses task prerequisites for sequential ordering, independent eligible tasks for parallel work, parent/child links for supervisor fan-out/fan-in, and a versioned Rust command to dispatch ready children without moving orchestration into clients.
+- **Implementation:** SQLite schema v5 adds nullable task parent links. `CreateSubtask` creates an idempotent child only from an in-progress same-project parent; assignment validates project membership. `DispatchReadySubtasks` atomically transitions eligible agent-assigned children to in-progress and creates their execution attempts. The transaction includes task status events, attempt events, and the command receipt, so replay does not enqueue duplicate attempts. Independent children enter the queue together; when a prerequisite child succeeds, the same transaction dispatches newly-ready siblings. Human-assigned and unassigned children remain pending. Parent success remains gated on all direct children succeeding.
+- **Verification:** `supervisor_dispatch_queues_ready_subtasks_and_respects_dependency_order` checks parallel claims, sequential prerequisite gating, event counts, replay idempotency, and supervisor completion. Existing hierarchy tests cover subtask replay, pending-parent rejection, parent/child snapshots, and fan-in gating. Core tests require schema v4 for the new command; storage migration tests cover schema-v3 to v5.
+- **Scope boundary:** This slice created durable worker queue entries. P2.4 subsequently connected those entries to `AgentRuntime`, including durable handoff, retry, approval, cancellation, and recovery.
+
+### P2.5b — Fake-runtime execution races
+
+- **Status:** Implemented for lease reclaim and runtime cancellation/finish ordering.
+- **Verification:** `fake_runtime_reclaim_fences_the_crashed_workers_completion` runs a fake runtime, reopens the file-backed engine after the first worker crashes before the finish write, reclaims the same attempt with a newer fencing generation, and rejects the old worker's late completion. `fake_runtime_cancellation_wins_over_a_late_success_completion` gates a fake runtime, sets its cancellation flag while it is running, persists the failed/cancelled attempt result, and rejects a subsequent success from that lease.
+- **Scope boundary:** These tests established attempt fencing and fake-runtime race coverage. P2.4 subsequently added task-level cancellation propagation and runtime handoff.
+
+### P2.4 — Runtime task orchestration
+
+- **Status:** Implemented locally; Phase 2 exit criteria are met for a host-driven worker.
+- **Design:** ADR 0008 keeps claiming, outcome mapping, retries, child scheduling, approvals, and cancellation in Rust. `run_next_execution` is the one-at-a-time worker entry point; a host owns its loop and shutdown policy.
+- **Implementation:** SQLite schema v6 migrates existing attempts while preserving lease generations and checkpoints, and adds due times plus awaiting-approval/awaiting-children states. The engine now selects the assigned native or ACP runtime, passes task/attempt context to NativeEngineRuntime, persists assistant replies, and transitions successful tasks. Runtime handoffs create idempotent child tasks, dispatch eligible children, pause supervisors without a lease, and requeue the parent after all children succeed. Retryable provider/runtime failures create bounded exponential-backoff attempts; non-retryable and exhausted failures are terminal. Cancellation sets the runtime flag, cancels active attempts and unfinished descendants, and prevents stale completion from winning. Approval decisions are tied to task/attempt identity, recover on startup if accepted or declined before a crash, and resume accepted native tool execution with a one-time grant matched to tool arguments.
+- **Verification coverage:** Fake-runtime integration tests exercise reply completion, automatic runtime selection, retry scheduling, handoff/fan-in, child failure propagation, approval accept/decline and restart recovery, task cancellation during a running turn, descendant cancellation, crash reclaim, and stale completion fencing. A NativeEngineRuntime test verifies the task approval grant is argument-scoped and consumed once. A schema-v5 migration test verifies running leases/checkpoints survive schema-v6 migration and reclaim.
+- **Checks:** `cd rust && cargo test --workspace` passed (126 tests); `cd rust && cargo clippy --workspace --all-targets -- -D warnings` passed. `cd mobile/rust && cargo test --workspace` passed (12 tests) and mobile Clippy passed. Targeted `rustfmt --check` across changed Rust files and `git diff --check` passed. `cargo fmt --all --check` still reports pre-existing formatting differences in unrelated Scout/plugin files; no wider workspace formatting was applied. Kotlin tests were not run because no Kotlin sources changed.
+- **Scope limits:** `run_next_execution` claims one item; the daemon/desktop does not yet own a continuously running worker loop or configurable concurrency/retry policy. ACP-specific permission approval behavior remains adapter-specific. External side effects remain at-least-once, not exactly-once.
+- **Schema renumbering:** When this work was integrated after the provider and artifact slices, its hierarchy and orchestration migrations became schema v8 and v9. References to v5/v6 in the Phase 2 sections above describe the original branch numbering.
 
 ## Phase 3 — Provider ecosystem
 

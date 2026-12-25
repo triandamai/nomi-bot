@@ -180,6 +180,29 @@ fn legacy_domain_events_default_to_schema_v1() {
 }
 
 #[test]
+fn schema_v4_task_created_event_defaults_to_root_parent() {
+    let legacy = serde_json::json!({
+        "schema_version": 4,
+        "seq": 8,
+        "timestamp_ms": 43,
+        "event": {
+            "type": "task_created",
+            "task_id": "task-1",
+            "project_id": "project-1"
+        }
+    });
+    let parsed: DomainEventEnvelope = serde_json::from_value(legacy).unwrap();
+    assert_eq!(parsed.schema_version, 4);
+    assert!(matches!(
+        parsed.event,
+        DomainEvent::TaskCreated {
+            parent_task_id: None,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn current_event_schema_includes_execution_and_artifact_approval_events() {
     assert_eq!(CURRENT_EVENT_SCHEMA_VERSION, 6);
 }
@@ -200,8 +223,7 @@ fn model_descriptor_keeps_provider_model_identity_separate_from_runtime() {
 }
 
 #[test]
-fn task_commands_require_schema_v3_artifact_commands_require_v4_and_v2_organization_commands_remain_supported(
-) {
+fn command_minimum_schema_versions_gate_task_subtask_and_artifact_commands() {
     let organization_command = CommandEnvelope {
         schema_version: 2,
         command_id: "project-create".into(),
@@ -231,7 +253,7 @@ fn task_commands_require_schema_v3_artifact_commands_require_v4_and_v2_organizat
     };
     assert!(task_command.validate().is_err());
     let task_command = CommandEnvelope {
-        schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
+        schema_version: 3,
         ..task_command
     };
     task_command.validate().unwrap();
@@ -263,6 +285,42 @@ fn task_commands_require_schema_v3_artifact_commands_require_v4_and_v2_organizat
         ..artifact_command
     };
     artifact_command.validate().unwrap();
+
+    let subtask = CommandEnvelope {
+        schema_version: 3,
+        command_id: "subtask-create".into(),
+        issued_at_ms: 1,
+        host_id: None,
+        command: Command::CreateSubtask {
+            parent_task_id: "parent-1".into(),
+            title: "Child work".into(),
+            description: String::new(),
+            priority: TaskPriority::Normal,
+            assignee: None,
+        },
+    };
+    assert!(subtask.validate().is_err());
+    let subtask = CommandEnvelope {
+        schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
+        ..subtask
+    };
+    subtask.validate().unwrap();
+
+    let dispatch = CommandEnvelope {
+        schema_version: 3,
+        command_id: "subtask-dispatch".into(),
+        issued_at_ms: 1,
+        host_id: None,
+        command: Command::DispatchReadySubtasks {
+            parent_task_id: "parent-1".into(),
+        },
+    };
+    assert!(dispatch.validate().is_err());
+    let dispatch = CommandEnvelope {
+        schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
+        ..dispatch
+    };
+    dispatch.validate().unwrap();
 }
 
 #[test]

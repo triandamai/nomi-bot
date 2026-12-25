@@ -16,9 +16,7 @@ pub enum CoreError {
         reason: String,
     },
     #[error("{reason}")]
-    PermissionDenied {
-        reason: String,
-    },
+    PermissionDenied { reason: String },
     #[error("{reason}")]
     Conflict {
         reason: String,
@@ -30,24 +28,13 @@ pub enum CoreError {
         retry_after_secs: Option<u64>,
     },
     #[error("{reason}")]
-    Transport {
-        reason: String,
-        retryable: bool,
-    },
+    Transport { reason: String, retryable: bool },
     #[error("{reason}")]
-    Runtime {
-        reason: String,
-        retryable: bool,
-    },
+    Runtime { reason: String, retryable: bool },
     #[error("{reason}")]
-    Lifecycle {
-        reason: String,
-    },
+    Lifecycle { reason: String },
     #[error("{reason}")]
-    PluginError {
-        plugin_id: String,
-        reason: String,
-    },
+    PluginError { plugin_id: String, reason: String },
 }
 
 impl CoreError {
@@ -58,7 +45,11 @@ impl CoreError {
         }
     }
 
-    pub fn not_found(entity: impl Into<String>, id: impl Into<String>, reason: impl Into<String>) -> Self {
+    pub fn not_found(
+        entity: impl Into<String>,
+        id: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
         Self::NotFound {
             entity: entity.into(),
             id: id.into(),

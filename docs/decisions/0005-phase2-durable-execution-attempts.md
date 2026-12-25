@@ -28,7 +28,7 @@ Every persisted execution operation has an operation ID and a request fingerprin
 
 - Local SQLite is the first persistence adapter; the future Postgres service can implement the same domain operations.
 - This slice does not run a provider/runtime or make tool effects exactly once.
-- The attempt API is internal Rust execution infrastructure. User-facing execution snapshots remain P2.6b.
+- The Rust snapshot API exposes attempt history and attempt-scoped event projections. It omits checkpoint contents; checkpoints remain internal recovery data.
 - A completed attempt does not by itself finalize the task. P2.4 owns task-level retry and terminal-status policy.
 
 ## Acceptance criteria
@@ -38,3 +38,4 @@ Every persisted execution operation has an operation ID and a request fingerprin
 - A lease generation prevents an expired/reclaimed worker from saving checkpoints or finishing an attempt.
 - Checkpoints and operation receipts survive reopening the database.
 - Identical operation replays do not append another event; conflicting operation-ID reuse is rejected.
+- Task history and attempt detail snapshots expose status, lease/checkpoint revision metadata, and correlated events without serializing checkpoint JSON to clients.

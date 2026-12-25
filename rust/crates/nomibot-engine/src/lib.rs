@@ -4,8 +4,8 @@
 
 use async_trait::async_trait;
 use nomibot_agent::{
-    make_assistant_message, AcpCliRuntime, AgentRuntime, NativeEngineRuntime, TurnInput,
-    TurnOutcome,
+    make_assistant_message, AcpCliRuntime, AgentRuntime, NativeEngineRuntime, TaskExecutionContext,
+    TurnInput, TurnOutcome,
 };
 use nomibot_core::*;
 use nomibot_host_gateway::GatewayEnginePort;
@@ -143,6 +143,12 @@ impl NomiBotEngine {
             started_at_ms: now_ms(),
             active_pairing: Arc::new(Mutex::new(None)),
         });
+        for event in engine
+            .storage
+            .recover_resolved_execution_approvals(now_ms())?
+        {
+            engine.publish_event(event);
+        }
         engine.seed_defaults_if_empty();
         Ok(engine)
     }
@@ -287,8 +293,13 @@ impl NomiBotEngine {
         let _ = self.events_tx.send(event);
     }
 
-    fn publish_execution_operation<T>(&self, operation: ExecutionOperation<T>) -> T {
-        if let Some(event) = operation.event {
+    fn publish_execution_operation<T>(&self, mut operation: ExecutionOperation<T>) -> T {
+        let mut events = std::mem::take(&mut operation.additional_events);
+        if let Some(event) = operation.event.take() {
+            events.push(event);
+        }
+        events.sort_by_key(|event| event.seq);
+        for event in events {
             self.publish_event(event);
         }
         operation.value
@@ -377,6 +388,414 @@ impl NomiBotEngine {
             now_ms(),
         )?;
         Ok(self.publish_execution_operation(operation))
+    }
+
+    pub fn retry_execution_attempt(
+        &self,
+        operation_id: &str,
+        attempt_id: &str,
+        worker_id: &str,
+        lease_generation: u64,
+    ) -> Result<ExecutionAttempt, CoreError> {
+        let operation = self.storage.retry_execution_attempt(
+            operation_id,
+            attempt_id,
+            worker_id,
+            lease_generation,
+            now_ms(),
+        )?;
+        Ok(self.publish_execution_operation(operation))
+    }
+
+    pub async fn execute_claimed_execution_with_runtime(
+        &self,
+        attempt_id: &str,
+        worker_id: &str,
+        lease_generation: u64,
+        runtime: &dyn AgentRuntime,
+    ) -> Result<ExecutionAttempt, CoreError> {
+        let started_at_ms = now_ms();
+        let attempt = self
+            .storage
+            .get_execution_attempt(attempt_id)?
+            .ok_or_else(|| {
+                CoreError::not_found(
+                    "execution attempt",
+                    attempt_id,
+                    "Execution attempt not found.",
+                )
+            })?;
+        if attempt.status != ExecutionAttemptStatus::Running
+            || attempt.lease_owner.as_deref() != Some(worker_id)
+            || attempt.lease_generation != lease_generation
+            || attempt
+                .lease_expires_at_ms
+                .is_none_or(|expires| expires <= started_at_ms)
+        {
+            return Err(CoreError::conflict(
+                "This worker no longer owns the execution lease.",
+                None,
+            ));
+        }
+        let task = self
+            .storage
+            .get_task(&attempt.task_id)?
+            .ok_or_else(|| CoreError::not_found("task", &attempt.task_id, "Task not found."))?;
+        if task.status != TaskStatus::InProgress {
+            return Err(CoreError::conflict(
+                "Only an in-progress task can be executed.",
+                None,
+            ));
+        }
+        let assignee = task.assignee.as_ref().ok_or_else(|| {
+            CoreError::validation(
+                Some("assignee"),
+                "An execution task must be assigned to an agent.",
+            )
+        })?;
+        if assignee.participant_kind != ParticipantKind::Agent {
+            return Err(CoreError::validation(
+                Some("assignee"),
+                "Execution tasks must be assigned to an agent.",
+            ));
+        }
+        let agent = self
+            .storage
+            .get_agent(&assignee.participant_id)?
+            .ok_or_else(|| {
+                CoreError::not_found(
+                    "agent",
+                    &assignee.participant_id,
+                    "The assigned agent no longer exists.",
+                )
+            })?;
+        let conversation_id = format!("task-{}", task.id);
+        let thread_id = format!("task-thread-{}", task.id);
+        let children = self.storage.list_task_children(&task.id)?;
+        let child_context = if children.is_empty() {
+            String::new()
+        } else {
+            let summaries = children
+                .iter()
+                .map(|child| format!("- {} ({:?})", child.title, child.status))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("\n\nDelegated task status:\n{summaries}")
+        };
+        let user_text = format!(
+            "Task: {}\n\n{}{}",
+            task.title, task.description, child_context
+        );
+        let cancel_flag = self.cancel_flag_for(&task.id);
+        self.set_phase(&agent.id, AgentPhase::Thinking);
+        let input = TurnInput {
+            agent: agent.clone(),
+            conversation_id: conversation_id.clone(),
+            thread_id: thread_id.clone(),
+            user_text,
+            skill_tags: Vec::new(),
+            context_refs: Vec::new(),
+            execution_context: Some(TaskExecutionContext {
+                task_id: task.id.clone(),
+                attempt_id: attempt.id.clone(),
+            }),
+            cancel_flag,
+        };
+        let result = runtime.run_turn(input).await;
+
+        match result {
+            Ok(TurnOutcome::Reply { text, blocks, .. }) => {
+                let message =
+                    make_assistant_message(&conversation_id, &thread_id, &agent, text, blocks);
+                self.storage.append_message(&message)?;
+                self.emit_event(DomainEvent::MessagePosted {
+                    conversation_id,
+                    thread_id,
+                    message_id: message.id,
+                });
+                self.set_phase(&agent.id, AgentPhase::Idle);
+                let operation = self.storage.finish_execution_attempt(
+                    &format!("task-finish-{attempt_id}-{lease_generation}"),
+                    attempt_id,
+                    worker_id,
+                    lease_generation,
+                    ExecutionAttemptStatus::Succeeded,
+                    now_ms(),
+                )?;
+                Ok(self.publish_execution_operation(operation))
+            }
+            Ok(TurnOutcome::HandOff {
+                target_agent_id,
+                task: child_description,
+            }) => {
+                let child = self.storage.apply_task_command(
+                    &format!("task-handoff-{attempt_id}-{lease_generation}"),
+                    &Command::CreateSubtask {
+                        parent_task_id: task.id.clone(),
+                        title: child_description.clone(),
+                        description: child_description.clone(),
+                        priority: task.priority,
+                        assignee: Some(TaskAssignee {
+                            participant_id: target_agent_id.clone(),
+                            participant_kind: ParticipantKind::Agent,
+                        }),
+                    },
+                    now_ms(),
+                )?;
+                for event in child.events {
+                    self.publish_event(event);
+                }
+                let CommandResult::Created { id: child_task_id } = child.result else {
+                    return Err(CoreError::runtime(
+                        "Task handoff did not create a delegated task.",
+                        false,
+                    ));
+                };
+                let dispatch = self.storage.apply_task_command(
+                    &format!("task-handoff-dispatch-{attempt_id}-{lease_generation}"),
+                    &Command::DispatchReadySubtasks {
+                        parent_task_id: task.id.clone(),
+                    },
+                    now_ms(),
+                )?;
+                for event in dispatch.events {
+                    self.publish_event(event);
+                }
+                let message = make_assistant_message(
+                    &conversation_id,
+                    &thread_id,
+                    &agent,
+                    format!("Handed off work to `{target_agent_id}`."),
+                    Vec::new(),
+                );
+                self.storage.append_message(&message)?;
+                self.emit_event(DomainEvent::MessagePosted {
+                    conversation_id,
+                    thread_id,
+                    message_id: message.id,
+                });
+                self.set_phase(&agent.id, AgentPhase::Idle);
+                let operation = self.storage.await_execution_children(
+                    &format!("task-await-children-{attempt_id}-{lease_generation}"),
+                    attempt_id,
+                    worker_id,
+                    lease_generation,
+                    &child_task_id,
+                    now_ms(),
+                )?;
+                Ok(self.publish_execution_operation(operation))
+            }
+            Ok(TurnOutcome::AwaitingApproval {
+                request_id,
+                tool_name,
+                summary,
+                blocks,
+                ..
+            }) => {
+                let message = make_assistant_message(
+                    &conversation_id,
+                    &thread_id,
+                    &agent,
+                    summary.clone(),
+                    blocks,
+                );
+                self.storage.append_message(&message)?;
+                self.emit_event(DomainEvent::ApprovalRequested {
+                    request_id: request_id.clone(),
+                    agent_id: agent.id.clone(),
+                    conversation_id: conversation_id.clone(),
+                    tool_name,
+                });
+                self.emit_event(DomainEvent::MessagePosted {
+                    conversation_id,
+                    thread_id,
+                    message_id: message.id,
+                });
+                self.set_phase(&agent.id, AgentPhase::WaitingApproval);
+                let operation = self.storage.await_execution_approval(
+                    &format!("task-await-approval-{attempt_id}-{lease_generation}"),
+                    attempt_id,
+                    worker_id,
+                    lease_generation,
+                    &request_id,
+                    now_ms(),
+                )?;
+                Ok(self.publish_execution_operation(operation))
+            }
+            Ok(TurnOutcome::Cancelled) => {
+                let command_id = format!("task-cancelled-{attempt_id}");
+                let cancelled = self.storage.apply_task_command(
+                    &command_id,
+                    &Command::SetTaskStatus {
+                        task_id: task.id.clone(),
+                        status: TaskStatus::Cancelled,
+                    },
+                    now_ms(),
+                )?;
+                for event in cancelled.events {
+                    self.publish_event(event);
+                }
+                self.set_phase(&agent.id, AgentPhase::Stopped);
+                self.storage
+                    .get_execution_attempt(attempt_id)?
+                    .ok_or_else(|| {
+                        CoreError::not_found(
+                            "execution attempt",
+                            attempt_id,
+                            "Execution attempt not found after cancellation.",
+                        )
+                    })
+            }
+            Ok(TurnOutcome::AwaitingAnswer { .. }) => {
+                self.set_phase(&agent.id, AgentPhase::Failed);
+                let operation = self.storage.finish_execution_attempt(
+                    &format!("task-finish-answer-required-{attempt_id}-{lease_generation}"),
+                    attempt_id,
+                    worker_id,
+                    lease_generation,
+                    ExecutionAttemptStatus::Failed,
+                    now_ms(),
+                )?;
+                Ok(self.publish_execution_operation(operation))
+            }
+            Err(error) => {
+                self.set_phase(&agent.id, AgentPhase::Failed);
+                let operation = if matches!(
+                    error,
+                    CoreError::Transport {
+                        retryable: true,
+                        ..
+                    } | CoreError::Runtime {
+                        retryable: true,
+                        ..
+                    } | CoreError::RateLimited { .. }
+                ) {
+                    self.storage.retry_execution_attempt(
+                        &format!("task-retry-{attempt_id}-{lease_generation}"),
+                        attempt_id,
+                        worker_id,
+                        lease_generation,
+                        now_ms(),
+                    )?
+                } else {
+                    self.storage.finish_execution_attempt(
+                        &format!("task-finish-failure-{attempt_id}-{lease_generation}"),
+                        attempt_id,
+                        worker_id,
+                        lease_generation,
+                        ExecutionAttemptStatus::Failed,
+                        now_ms(),
+                    )?
+                };
+                Ok(self.publish_execution_operation(operation))
+            }
+        }
+    }
+
+    pub async fn run_next_execution(
+        &self,
+        worker_id: &str,
+        lease_duration_ms: u64,
+    ) -> Result<Option<ExecutionAttempt>, CoreError> {
+        let claim = self.storage.claim_next_execution(
+            &format!("execution-claim-{}", uuid::Uuid::new_v4()),
+            worker_id,
+            now_ms(),
+            lease_duration_ms,
+        )?;
+        let Some(claimed) = self.publish_execution_operation(claim) else {
+            return Ok(None);
+        };
+        let task = match self.storage.get_task(&claimed.task_id)? {
+            Some(task) => task,
+            None => {
+                let failed = self.storage.finish_execution_attempt(
+                    &format!("execution-invalid-task-{}", claimed.id),
+                    &claimed.id,
+                    worker_id,
+                    claimed.lease_generation,
+                    ExecutionAttemptStatus::Failed,
+                    now_ms(),
+                )?;
+                return Ok(Some(self.publish_execution_operation(failed)));
+            }
+        };
+        let agent_id = task
+            .assignee
+            .as_ref()
+            .filter(|assignee| assignee.participant_kind == ParticipantKind::Agent)
+            .map(|assignee| assignee.participant_id.as_str());
+        let Some(agent_id) = agent_id else {
+            let failed = self.storage.finish_execution_attempt(
+                &format!("execution-unassigned-{}", claimed.id),
+                &claimed.id,
+                worker_id,
+                claimed.lease_generation,
+                ExecutionAttemptStatus::Failed,
+                now_ms(),
+            )?;
+            return Ok(Some(self.publish_execution_operation(failed)));
+        };
+        let agent = match self.storage.get_agent(agent_id)? {
+            Some(agent) => agent,
+            None => {
+                let failed = self.storage.finish_execution_attempt(
+                    &format!("execution-missing-agent-{}", claimed.id),
+                    &claimed.id,
+                    worker_id,
+                    claimed.lease_generation,
+                    ExecutionAttemptStatus::Failed,
+                    now_ms(),
+                )?;
+                return Ok(Some(self.publish_execution_operation(failed)));
+            }
+        };
+        let outcome = match agent.runtime_kind {
+            AgentRuntimeKind::AcpCli => {
+                let runtime = AcpCliRuntime::new(self.live_tx.clone());
+                self.execute_claimed_execution_with_runtime(
+                    &claimed.id,
+                    worker_id,
+                    claimed.lease_generation,
+                    &runtime,
+                )
+                .await
+            }
+            AgentRuntimeKind::Native => {
+                match self.resolve_provider(&agent.provider_id, &agent.model_id) {
+                    Ok(provider) => {
+                        let runtime = NativeEngineRuntime::new(
+                            self.storage.clone(),
+                            provider,
+                            Arc::new(LocalHashEmbedding::default()),
+                            self.tools.clone(),
+                            self.skills.clone(),
+                            self.context.clone(),
+                            self.live_tx.clone(),
+                        );
+                        self.execute_claimed_execution_with_runtime(
+                            &claimed.id,
+                            worker_id,
+                            claimed.lease_generation,
+                            &runtime,
+                        )
+                        .await
+                    }
+                    Err(_) => {
+                        let failed = self.storage.finish_execution_attempt(
+                            &format!("execution-provider-error-{}", claimed.id),
+                            &claimed.id,
+                            worker_id,
+                            claimed.lease_generation,
+                            ExecutionAttemptStatus::Failed,
+                            now_ms(),
+                        )?;
+                        Ok(self.publish_execution_operation(failed))
+                    }
+                }
+            }
+        }?;
+        Ok(Some(outcome))
     }
 
     pub fn has_provider_secret(&self, key_name: &str) -> bool {
@@ -500,6 +919,7 @@ impl NomiBotEngine {
             user_text: user_text.to_owned(),
             skill_tags,
             context_refs,
+            execution_context: None,
             cancel_flag,
         };
 
@@ -979,7 +1399,47 @@ impl NomiBotEngine {
                 let outcome = self
                     .storage
                     .apply_task_command(&env.command_id, &command, now)?;
-                if let Some(event) = outcome.event {
+                for event in outcome.events {
+                    self.publish_event(event);
+                }
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: outcome.committed_seq,
+                    result: outcome.result,
+                })
+            }
+            Command::CreateSubtask {
+                parent_task_id,
+                title,
+                description,
+                priority,
+                assignee,
+            } => {
+                let command = Command::CreateSubtask {
+                    parent_task_id,
+                    title,
+                    description,
+                    priority,
+                    assignee,
+                };
+                let outcome = self
+                    .storage
+                    .apply_task_command(&env.command_id, &command, now)?;
+                for event in outcome.events {
+                    self.publish_event(event);
+                }
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: outcome.committed_seq,
+                    result: outcome.result,
+                })
+            }
+            Command::DispatchReadySubtasks { parent_task_id } => {
+                let command = Command::DispatchReadySubtasks { parent_task_id };
+                let outcome = self
+                    .storage
+                    .apply_task_command(&env.command_id, &command, now)?;
+                for event in outcome.events {
                     self.publish_event(event);
                 }
                 Ok(CommandOutcome {
@@ -993,7 +1453,7 @@ impl NomiBotEngine {
                 let outcome = self
                     .storage
                     .apply_task_command(&env.command_id, &command, now)?;
-                if let Some(event) = outcome.event {
+                for event in outcome.events {
                     self.publish_event(event);
                 }
                 Ok(CommandOutcome {
@@ -1007,7 +1467,14 @@ impl NomiBotEngine {
                 let outcome = self
                     .storage
                     .apply_task_command(&env.command_id, &command, now)?;
-                if let Some(event) = outcome.event {
+                if let Command::SetTaskStatus {
+                    task_id,
+                    status: TaskStatus::Cancelled | TaskStatus::Failed,
+                } = &command
+                {
+                    self.cancel_flag_for(task_id).store(true, Ordering::Relaxed);
+                }
+                for event in outcome.events {
                     self.publish_event(event);
                 }
                 Ok(CommandOutcome {
@@ -1027,7 +1494,7 @@ impl NomiBotEngine {
                 let outcome = self
                     .storage
                     .apply_task_command(&env.command_id, &command, now)?;
-                if let Some(event) = outcome.event {
+                for event in outcome.events {
                     self.publish_event(event);
                 }
                 Ok(CommandOutcome {
@@ -1413,7 +1880,7 @@ impl NomiBotEngine {
                 request_id,
                 decision,
             } => {
-                let Some((agent_id, _tool)) =
+                let Some((agent_id, _tool, execution_attempt_id)) =
                     self.storage.resolve_approval(&request_id, decision)?
                 else {
                     return Err(CoreError::not_found(
@@ -1422,6 +1889,16 @@ impl NomiBotEngine {
                         "Approval already resolved or expired.",
                     ));
                 };
+                if let Some(attempt_id) = execution_attempt_id {
+                    let operation = self.storage.resume_execution_after_approval(
+                        &format!("{}-approval-resume", env.command_id),
+                        &attempt_id,
+                        &request_id,
+                        decision,
+                        now_ms(),
+                    )?;
+                    self.publish_execution_operation(operation);
+                }
                 let new_status = if decision == ApprovalDecision::Decline {
                     ApprovalStatus::Declined
                 } else {
@@ -2181,7 +2658,40 @@ impl NomiBotEngine {
                 SnapshotData::TaskDetail(TaskDetailSnapshot {
                     dependencies: self.storage.list_task_dependencies(&task_id)?,
                     dependents: self.storage.list_task_dependents(&task_id)?,
+                    children: self.storage.list_task_children(&task_id)?,
                     task,
+                })
+            }
+            SnapshotQuery::TaskExecutionHistory { task_id } => {
+                let attempts = self
+                    .storage
+                    .list_execution_attempts(&task_id)?
+                    .into_iter()
+                    .map(ExecutionAttemptView::from)
+                    .collect();
+                SnapshotData::TaskExecutionHistory(TaskExecutionHistorySnapshot {
+                    task_id,
+                    attempts,
+                })
+            }
+            SnapshotQuery::ExecutionAttemptDetail { attempt_id, limit } => {
+                let attempt = self
+                    .storage
+                    .get_execution_attempt(&attempt_id)?
+                    .ok_or_else(|| {
+                        CoreError::not_found(
+                            "execution_attempt",
+                            &attempt_id,
+                            "Execution attempt not found.",
+                        )
+                    })?;
+                let events = self.storage.execution_events_for_attempt(
+                    &attempt_id,
+                    limit.unwrap_or(100).clamp(1, 500),
+                )?;
+                SnapshotData::ExecutionAttemptDetail(ExecutionAttemptDetailSnapshot {
+                    attempt: ExecutionAttemptView::from(attempt),
+                    events,
                 })
             }
             SnapshotQuery::WorkspaceOverview => {

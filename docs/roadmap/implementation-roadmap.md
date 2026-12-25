@@ -39,7 +39,7 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 ## Phase 2 — Execution engine
 
-**Status: In progress.** ADR 0004 scopes project-owned task state and ADR 0005 defines durable execution-attempt persistence; runtime dispatch, orchestration, and recovery policy remain open.
+**Status: Implemented locally.** ADRs 0004–0006 define project-owned task state, durable execution-attempt persistence, and delegation hierarchy; ADR 0008 defines runtime outcome orchestration. Rust can claim work, invoke the assigned agent runtime, and durably map replies, handoffs, retries, approvals, cancellation, and recovery into task state. Hosts call the Rust `run_next_execution` worker entry point; no UI-owned scheduler is introduced.
 
 - [x] P2.1a Define task status transitions, assignment, priority, same-project dependencies, and idempotent task commands.
 - [x] P2.1b Define event IDs, task correlation IDs, command causation IDs, and schema-v3 migration behavior.
@@ -48,14 +48,14 @@ This is the active task tracker. Phase status changes only when its acceptance c
 - [x] P2.2a Define execution-attempt state and migrate SQLite schema v3 to v4.
 - [x] P2.2b Persist idempotent queue, lease claim/reclaim/renewal, and attempt completion operations with fencing generations.
 - [x] P2.2c Persist revisioned recovery checkpoints and correlated execution events atomically.
-- [ ] P2.3 Implement sequential and parallel delegation, supervisor and hierarchical sub-agent flows.
-- [ ] P2.4 Implement handoff, retry/backoff, cancellation, approval gates and restart recovery.
+- [x] P2.3 Implement sequential and parallel delegation, supervisor and hierarchical sub-agent flows through the durable task queue. Ready agent-assigned children are scheduled atomically, and completing a prerequisite dispatches newly-ready siblings; runtime handoff remains P2.4.
+- [x] P2.4 Implement handoff, retry/backoff, cancellation, approval gates and restart recovery.
 - [x] P2.5a Add deterministic tests for task-command duplicate delivery, dependency failure, and project scope.
-- [ ] P2.5b Add deterministic fake-runtime tests for crash/reclaim and cancellation races after execution attempts exist.
+- [x] P2.5b Add deterministic fake-runtime tests for crash/reclaim and cancellation races after execution attempts exist.
 - [x] P2.6a Expose task list/detail snapshots and event projections for clients.
-- [ ] P2.6b Expose execution snapshots and event projections for clients.
+- [x] P2.6b Expose execution snapshots and event projections for clients.
 
-**Exit criteria:** all execution states can be inspected and recovered after restart without duplicate side effects or UI orchestration.
+**Exit criteria:** tasks execute through Rust-owned agent runtimes; durable attempts, handoff, approval, cancellation, and retry state can be inspected and recovered after restart without UI-owned orchestration. External tool effects remain at-least-once unless a capability provides its own idempotency. A long-running host worker loop and organization-configurable retry policies remain follow-up work.
 
 ## Phase 3 — Provider ecosystem
 

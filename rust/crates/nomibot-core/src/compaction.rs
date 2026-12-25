@@ -24,11 +24,26 @@ pub enum CompactionRole {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CompactionBlock {
-    Text { text: String },
-    Thinking { text: String },
-    ToolUse { id: String, name: String, input: Value },
-    ToolResult { tool_use_id: String, content: String, is_error: bool },
-    Media { name: String, data_len: usize },
+    Text {
+        text: String,
+    },
+    Thinking {
+        text: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        is_error: bool,
+    },
+    Media {
+        name: String,
+        data_len: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60,7 +75,9 @@ pub fn compact_tool_results(
         .enumerate()
         .filter(|(_, m)| {
             m.role == CompactionRole::Assistant
-                && m.content.iter().any(|b| matches!(b, CompactionBlock::ToolUse { .. }))
+                && m.content
+                    .iter()
+                    .any(|b| matches!(b, CompactionBlock::ToolUse { .. }))
         })
         .map(|(i, _)| i)
         .collect();
@@ -68,7 +85,11 @@ pub fn compact_tool_results(
     let mut trimmed = 0;
 
     let media_keep = keep_rounds.min(2);
-    if let Some(&media_kept_from) = rounds.len().checked_sub(media_keep).and_then(|i| rounds.get(i)) {
+    if let Some(&media_kept_from) = rounds
+        .len()
+        .checked_sub(media_keep)
+        .and_then(|i| rounds.get(i))
+    {
         for message in &mut messages[..media_kept_from] {
             let is_tool_result_msg = message
                 .content
@@ -91,7 +112,11 @@ pub fn compact_tool_results(
     if conversation_chars(messages) <= budget_chars {
         return trimmed;
     }
-    let Some(&kept_from) = rounds.len().checked_sub(keep_rounds).and_then(|i| rounds.get(i)) else {
+    let Some(&kept_from) = rounds
+        .len()
+        .checked_sub(keep_rounds)
+        .and_then(|i| rounds.get(i))
+    else {
         return trimmed;
     };
 
@@ -99,7 +124,9 @@ pub fn compact_tool_results(
         .iter()
         .flat_map(|m| &m.content)
         .filter_map(|b| match b {
-            CompactionBlock::ToolUse { id, name, .. } if KEPT_WHOLE_TOOLS.contains(&name.as_str()) => {
+            CompactionBlock::ToolUse { id, name, .. }
+                if KEPT_WHOLE_TOOLS.contains(&name.as_str()) =>
+            {
                 Some(id.clone())
             }
             _ => None,
@@ -109,7 +136,11 @@ pub fn compact_tool_results(
     for message in &mut messages[..kept_from] {
         for block in &mut message.content {
             match block {
-                CompactionBlock::ToolResult { tool_use_id, content, .. } => {
+                CompactionBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } => {
                     if content.len() > TRIM_OVER_CHARS
                         && !content.contains(TRIMMED_MARK)
                         && !kept_whole.contains(tool_use_id)

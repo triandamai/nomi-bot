@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 7;
+pub const CURRENT_SCHEMA_VERSION: i32 = 9;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -645,6 +645,68 @@ CREATE INDEX IF NOT EXISTS idx_artifact_approvals_artifact_requested
     ON artifact_approvals(artifact_id, version_number, requested_at_ms, id);
 "#;
 
+const MIGRATION_V8: &str = r#"
+ALTER TABLE tasks ADD COLUMN parent_task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id, created_at_ms, id);
+"#;
+
+const MIGRATION_V9: &str = r#"
+CREATE TABLE task_execution_attempts_v6 (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    attempt_number INTEGER NOT NULL CHECK (attempt_number > 0),
+    status TEXT NOT NULL CHECK (status IN (
+        'queued', 'running', 'awaiting_approval', 'awaiting_children',
+        'succeeded', 'failed', 'cancelled'
+    )),
+    lease_owner TEXT,
+    lease_generation INTEGER NOT NULL DEFAULT 0 CHECK (lease_generation >= 0),
+    lease_expires_at_ms INTEGER,
+    available_at_ms INTEGER NOT NULL,
+    approval_request_id TEXT,
+    checkpoint_json TEXT,
+    checkpoint_revision INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_revision >= 0),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER,
+    UNIQUE (task_id, attempt_number),
+    CHECK (
+        (status = 'running' AND lease_owner IS NOT NULL
+            AND lease_expires_at_ms IS NOT NULL AND lease_generation > 0)
+        OR
+        (status <> 'running' AND lease_owner IS NULL AND lease_expires_at_ms IS NULL)
+    ),
+    CHECK (
+        (status IN ('succeeded', 'failed', 'cancelled') AND finished_at_ms IS NOT NULL)
+        OR
+        (status IN ('queued', 'running', 'awaiting_approval', 'awaiting_children')
+            AND finished_at_ms IS NULL)
+    ),
+    CHECK (
+        (status = 'awaiting_approval' AND approval_request_id IS NOT NULL)
+        OR status <> 'awaiting_approval'
+    )
+);
+INSERT INTO task_execution_attempts_v6 (
+    id, task_id, attempt_number, status, lease_owner, lease_generation,
+    lease_expires_at_ms, available_at_ms, checkpoint_json, checkpoint_revision,
+    created_at_ms, updated_at_ms, finished_at_ms
+)
+SELECT id, task_id, attempt_number, status, lease_owner, lease_generation,
+       lease_expires_at_ms, created_at_ms, checkpoint_json, checkpoint_revision,
+       created_at_ms, updated_at_ms, finished_at_ms
+FROM task_execution_attempts;
+DROP TABLE task_execution_attempts;
+ALTER TABLE task_execution_attempts_v6 RENAME TO task_execution_attempts;
+CREATE UNIQUE INDEX idx_execution_active_task
+    ON task_execution_attempts(task_id)
+    WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_children');
+CREATE INDEX idx_execution_claim
+    ON task_execution_attempts(status, available_at_ms, lease_expires_at_ms, created_at_ms, id);
+CREATE INDEX idx_execution_task_history
+    ON task_execution_attempts(task_id, attempt_number);
+"#;
+
 pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
     let mut version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -767,6 +829,81 @@ pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
         tx.execute_batch(MIGRATION_V7)
             .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
         tx.pragma_update(None, "user_version", 7).map_err(|e| {
+            CoreError::runtime(format!("Could not update schema version: {e}"), false)
+        })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+    }
+
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| CoreError::runtime(format!("Could not read database version: {e}"), false))?;
+    if version < 8 {
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        tx.execute_batch(MIGRATION_V8)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        tx.pragma_update(None, "user_version", 8).map_err(|e| {
+            CoreError::runtime(format!("Could not update schema version: {e}"), false)
+        })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+    }
+
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| CoreError::runtime(format!("Could not read database version: {e}"), false))?;
+    if version < 9 {
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        tx.execute_batch(MIGRATION_V9)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        let has_approvals: bool = tx
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM sqlite_master
+                    WHERE type = 'table' AND name = 'approvals'
+                )",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not inspect approvals table: {e}"), false)
+            })?;
+        if has_approvals {
+            for (column, definition) in [
+                (
+                    "execution_task_id",
+                    "ALTER TABLE approvals ADD COLUMN execution_task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE;",
+                ),
+                (
+                    "execution_attempt_id",
+                    "ALTER TABLE approvals ADD COLUMN execution_attempt_id TEXT REFERENCES task_execution_attempts(id) ON DELETE CASCADE;",
+                ),
+                ("arguments_hash", "ALTER TABLE approvals ADD COLUMN arguments_hash TEXT;"),
+                ("consumed_at_ms", "ALTER TABLE approvals ADD COLUMN consumed_at_ms INTEGER;"),
+            ] {
+                let has_column: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM pragma_table_info('approvals') WHERE name = ?1
+                        )",
+                        [column],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| {
+                        CoreError::runtime(format!("Could not inspect approval column: {e}"), false)
+                    })?;
+                if !has_column {
+                    tx.execute_batch(definition).map_err(|e| {
+                        CoreError::runtime(format!("Could not migrate approval column: {e}"), false)
+                    })?;
+                }
+            }
+        }
+        tx.pragma_update(None, "user_version", 9).map_err(|e| {
             CoreError::runtime(format!("Could not update schema version: {e}"), false)
         })?;
         tx.commit()
