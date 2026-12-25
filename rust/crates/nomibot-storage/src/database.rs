@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 9;
+pub const CURRENT_SCHEMA_VERSION: i32 = 10;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -707,6 +707,28 @@ CREATE INDEX idx_execution_task_history
     ON task_execution_attempts(task_id, attempt_number);
 "#;
 
+const MIGRATION_V10: &str = r#"
+CREATE TABLE IF NOT EXISTS artifact_exports (
+    id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL,
+    version_number INTEGER NOT NULL,
+    format TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    exported_by TEXT NOT NULL,
+    exported_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (artifact_id, version_number)
+        REFERENCES artifact_versions(artifact_id, version_number) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_exports_artifact
+    ON artifact_exports(artifact_id, exported_at_ms, id);
+"#;
+
+/// Migrations that need nothing beyond their SQL, in order.
+const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10)];
+
 pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
     let mut version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -910,6 +932,28 @@ pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
             .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
     }
 
+    for (target, sql) in SQL_MIGRATIONS {
+        let version: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not read database version: {e}"), false)
+            })?;
+        if version >= *target {
+            continue;
+        }
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        tx.execute_batch(sql)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        tx.pragma_update(None, "user_version", target)
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not update schema version: {e}"), false)
+            })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+    }
+
     Ok(())
 }
 
@@ -983,4 +1027,9 @@ fn configure_connection(conn: &Connection) -> Result<(), CoreError> {
          PRAGMA busy_timeout = 5000;",
     )
     .map_err(|e| CoreError::runtime(format!("Could not configure SQLite: {e}"), false))
+}
+
+/// Adds plain-language context to a SQLite failure.
+pub(crate) fn db<T>(result: rusqlite::Result<T>, action: &str) -> Result<T, CoreError> {
+    result.map_err(|error| CoreError::runtime(format!("Could not {action}: {error}"), false))
 }

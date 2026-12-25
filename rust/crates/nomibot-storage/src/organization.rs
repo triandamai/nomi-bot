@@ -158,6 +158,11 @@ impl Storage {
         })
     }
 
+    /// The person who owns this host, once an organization exists.
+    pub fn local_actor_id(&self) -> Result<Option<String>, CoreError> {
+        self.get_meta("local_actor_id")
+    }
+
     pub fn list_organizations(&self) -> Result<Vec<Organization>, CoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn

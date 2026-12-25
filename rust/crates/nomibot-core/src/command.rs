@@ -16,7 +16,8 @@ use std::collections::HashMap;
 
 pub const MAX_MESSAGE_LEN: usize = 32_000;
 pub const LEGACY_COMMAND_SCHEMA_VERSION: u16 = 1;
-pub const CURRENT_COMMAND_SCHEMA_VERSION: u16 = 4;
+pub const CURRENT_COMMAND_SCHEMA_VERSION: u16 = 5;
+pub const DELEGATION_COMMAND_SCHEMA_VERSION: u16 = 4;
 pub const TASK_COMMAND_SCHEMA_VERSION: u16 = 3;
 pub const MAX_TASK_TITLE_LEN: usize = 200;
 pub const MAX_TASK_DESCRIPTION_LEN: usize = 20_000;
@@ -118,6 +119,10 @@ pub enum CommandResult {
     ArtifactApproval {
         approval_id: String,
         status: crate::model::ArtifactApprovalStatus,
+    },
+    ArtifactExported {
+        export: crate::deliverable::ArtifactExport,
+        content: Vec<u8>,
     },
     ArtifactContent {
         artifact_id: String,
@@ -241,6 +246,13 @@ pub enum Command {
         version: u64,
         participant_id: String,
         participant_kind: crate::model::ParticipantKind,
+    },
+    ExportArtifact {
+        artifact_id: String,
+        version: u64,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+        format: crate::deliverable::ArtifactExportFormat,
     },
     RequestArtifactApproval {
         artifact_id: String,
@@ -430,8 +442,46 @@ pub enum Command {
 }
 
 impl Command {
+    /// The participant this command claims to act as, for commands that take one.
+    pub fn acting_participant(&self) -> Option<(&str, crate::model::ParticipantKind)> {
+        match self {
+            Self::CreateArtifact {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::CreateArtifactVersion {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::GetArtifactContent {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ExportArtifact {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::RequestArtifactApproval {
+                requester_id: participant_id,
+                requester_kind: participant_kind,
+                ..
+            }
+            | Self::ResolveArtifactApproval {
+                reviewer_id: participant_id,
+                reviewer_kind: participant_kind,
+                ..
+            } => Some((participant_id, *participant_kind)),
+            _ => None,
+        }
+    }
+
     fn minimum_schema_version(&self) -> u16 {
         match self {
+            Self::ExportArtifact { .. } => 5,
             Self::CreateArtifact { .. }
             | Self::CreateArtifactVersion { .. }
             | Self::RequestArtifactApproval { .. }
@@ -441,8 +491,8 @@ impl Command {
             | Self::AssignTask { .. }
             | Self::SetTaskStatus { .. }
             | Self::AddTaskDependency { .. } => TASK_COMMAND_SCHEMA_VERSION,
-            Self::CreateSubtask { .. } => CURRENT_COMMAND_SCHEMA_VERSION,
-            Self::DispatchReadySubtasks { .. } => CURRENT_COMMAND_SCHEMA_VERSION,
+            Self::CreateSubtask { .. } => DELEGATION_COMMAND_SCHEMA_VERSION,
+            Self::DispatchReadySubtasks { .. } => DELEGATION_COMMAND_SCHEMA_VERSION,
             Self::CreateOrganization { .. }
             | Self::CreateDepartment { .. }
             | Self::CreateProject { .. }
@@ -646,6 +696,12 @@ impl Command {
                 validate_artifact_command_content(media_type, content)
             }
             Self::GetArtifactContent {
+                artifact_id,
+                version,
+                participant_id,
+                ..
+            }
+            | Self::ExportArtifact {
                 artifact_id,
                 version,
                 participant_id,

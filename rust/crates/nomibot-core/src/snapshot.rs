@@ -43,6 +43,17 @@ pub enum SnapshotQuery {
         participant_id: String,
         participant_kind: crate::model::ParticipantKind,
     },
+    ArtifactPreview {
+        artifact_id: String,
+        version: u64,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+    },
+    ArtifactExports {
+        artifact_id: String,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+    },
     ArtifactApprovals {
         artifact_id: String,
         participant_id: String,
@@ -96,6 +107,8 @@ pub enum SnapshotData {
     ArtifactDetail(ArtifactDetailSnapshot),
     ArtifactVersion(ArtifactVersionSnapshot),
     ArtifactApprovals(ArtifactApprovalListSnapshot),
+    ArtifactPreview(crate::deliverable::ArtifactPreview),
+    ArtifactExports(ArtifactExportListSnapshot),
     TaskDetail(TaskDetailSnapshot),
     TaskExecutionHistory(TaskExecutionHistorySnapshot),
     ExecutionAttemptDetail(ExecutionAttemptDetailSnapshot),
@@ -157,6 +170,50 @@ pub struct ArtifactVersionSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactApprovalListSnapshot {
     pub approvals: Vec<ArtifactApproval>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactExportListSnapshot {
+    pub exports: Vec<crate::deliverable::ArtifactExport>,
+}
+
+impl SnapshotQuery {
+    /// The participant this query claims to act as, for queries that take one.
+    pub fn acting_participant(&self) -> Option<(&str, crate::model::ParticipantKind)> {
+        match self {
+            Self::ProjectArtifacts {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ArtifactDetail {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ArtifactVersion {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ArtifactPreview {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ArtifactExports {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ArtifactApprovals {
+                participant_id,
+                participant_kind,
+                ..
+            } => Some((participant_id, *participant_kind)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

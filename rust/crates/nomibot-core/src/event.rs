@@ -6,7 +6,7 @@ use crate::model::{
 use serde::{Deserialize, Serialize};
 
 pub const LEGACY_EVENT_SCHEMA_VERSION: u16 = 1;
-pub const CURRENT_EVENT_SCHEMA_VERSION: u16 = 6;
+pub const CURRENT_EVENT_SCHEMA_VERSION: u16 = 7;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DomainEventEnvelope {
@@ -104,6 +104,12 @@ pub enum DomainEvent {
         version: u64,
         reviewer_id: String,
         decision: ArtifactApprovalDecision,
+    },
+    ArtifactExported {
+        export_id: String,
+        artifact_id: String,
+        version: u64,
+        exported_by: String,
     },
     TaskCreated {
         task_id: String,

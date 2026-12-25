@@ -1,10 +1,10 @@
-use crate::database::Storage;
+use crate::database::{db, Storage};
 use crate::repo::append_event_to_connection;
 use nomibot_core::{
-    Artifact, ArtifactInput, ArtifactKind, ArtifactProvenance, ArtifactVersion, CoreError,
+    role_allows, Artifact, ArtifactAction, ArtifactInput, ArtifactKind, ArtifactProvenance, ArtifactVersion, CoreError,
     DomainEvent, DomainEventEnvelope, ParticipantKind,
 };
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -64,50 +64,53 @@ fn owner_kind_to_string(kind: ParticipantKind) -> &'static str {
     }
 }
 
+/// Checks that a participant belongs to the project and that their role allows the action.
+pub(crate) fn authorize_artifact_action(
+    conn: &Connection,
+    project_id: &str,
+    participant_id: &str,
+    participant_kind: ParticipantKind,
+    action: ArtifactAction,
+) -> Result<(), CoreError> {
+    let sql = match participant_kind {
+        ParticipantKind::OrganizationMember => {
+            "SELECT role FROM project_members WHERE project_id = ?1 AND member_id = ?2"
+        }
+        ParticipantKind::Agent => {
+            "SELECT role FROM project_agents WHERE project_id = ?1 AND agent_id = ?2"
+        }
+    };
+    let role: Option<String> = db(
+        conn.query_row(sql, params![project_id, participant_id], |row| row.get(0))
+            .optional(),
+        "verify project participant",
+    )?;
+    let Some(role) = role else {
+        return Err(CoreError::permission_denied(
+            "Artifact access requires project participation.",
+        ));
+    };
+    if !role_allows(&role, participant_kind, action) {
+        return Err(CoreError::permission_denied(
+            "Your role in this project does not allow that.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn ensure_project_participant(
     conn: &Connection,
     project_id: &str,
     participant_id: &str,
     participant_kind: ParticipantKind,
 ) -> Result<(), CoreError> {
-    let exists = match participant_kind {
-        ParticipantKind::OrganizationMember => conn
-            .query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM project_members
-                    WHERE project_id = ?1 AND member_id = ?2
-                )",
-                params![project_id, participant_id],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(|error| {
-                CoreError::runtime(
-                    format!("Could not verify project participant: {error}"),
-                    false,
-                )
-            })?,
-        ParticipantKind::Agent => conn
-            .query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM project_agents
-                    WHERE project_id = ?1 AND agent_id = ?2
-                )",
-                params![project_id, participant_id],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(|error| {
-                CoreError::runtime(
-                    format!("Could not verify project participant: {error}"),
-                    false,
-                )
-            })?,
-    };
-    if !exists {
-        return Err(CoreError::permission_denied(
-            "Artifact access requires project participation.",
-        ));
-    }
-    Ok(())
+    authorize_artifact_action(
+        conn,
+        project_id,
+        participant_id,
+        participant_kind,
+        ArtifactAction::Read,
+    )
 }
 
 fn artifact_from_row(row: &Row<'_>) -> rusqlite::Result<Artifact> {
@@ -225,6 +228,31 @@ fn validate_version_fields(media_type: &str) -> Result<(), CoreError> {
             Some("media_type"),
             "Artifact media type must use type/subtype form.",
         ));
+    }
+    Ok(())
+}
+
+/// An author may only build on artifacts from projects they belong to.
+fn ensure_input_access(
+    conn: &Connection,
+    inputs: &[ArtifactInput],
+    actor_id: &str,
+    actor_kind: ParticipantKind,
+) -> Result<(), CoreError> {
+    for input in inputs {
+        let project_id: Option<String> = db(
+            conn.query_row(
+                "SELECT project_id FROM artifacts WHERE id = ?1",
+                params![input.artifact_id],
+                |row| row.get(0),
+            )
+            .optional(),
+            "read artifact input",
+        )?;
+        // A missing input is reported by the lineage check in `insert_version`.
+        if let Some(project_id) = project_id {
+            ensure_project_participant(conn, &project_id, actor_id, actor_kind)?;
+        }
     }
     Ok(())
 }
@@ -433,9 +461,10 @@ impl Storage {
 
         self.with_conn_mut(|conn| {
             let tx = conn
-                .transaction()
+                .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|error| CoreError::runtime(format!("Could not begin artifact transaction: {error}"), false))?;
-            ensure_project_participant(&tx, &project_id, &owner_id, owner_kind)?;
+            authorize_artifact_action(&tx, &project_id, &owner_id, owner_kind, ArtifactAction::Write)?;
+            ensure_input_access(&tx, &version.input_artifacts, &owner_id, owner_kind)?;
             let artifact = Artifact {
                 id: artifact_id.clone(),
                 project_id: project_id.clone(),
@@ -509,7 +538,7 @@ impl Storage {
         let data_dir = self.data_dir().to_path_buf();
         self.with_conn_mut(|conn| {
             let tx = conn
-                .transaction()
+                .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|error| CoreError::runtime(format!("Could not begin artifact transaction: {error}"), false))?;
             let existing = tx
                 .query_row(
@@ -521,7 +550,14 @@ impl Storage {
                 .optional()
                 .map_err(|error| CoreError::runtime(format!("Could not read artifact: {error}"), false))?
                 .ok_or_else(|| CoreError::not_found("artifact", artifact_id, "Artifact does not exist."))?;
-            ensure_project_participant(&tx, &existing.project_id, actor_id, actor_kind)?;
+            authorize_artifact_action(
+                &tx,
+                &existing.project_id,
+                actor_id,
+                actor_kind,
+                ArtifactAction::Write,
+            )?;
+            ensure_input_access(&tx, &input.input_artifacts, actor_id, actor_kind)?;
             let next_version = existing.current_version + 1;
             let version = insert_version(&tx, &data_dir, artifact_id, next_version, &input)?;
             tx.execute(

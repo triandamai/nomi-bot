@@ -1,8 +1,8 @@
-use crate::artifacts::ensure_project_participant;
+use crate::artifacts::{authorize_artifact_action, ensure_project_participant};
 use crate::database::Storage;
 use crate::repo::append_event_to_connection;
 use nomibot_core::{
-    ArtifactApproval, ArtifactApprovalDecision, ArtifactApprovalStatus, CoreError, DomainEvent,
+    ArtifactAction, ArtifactApproval, ArtifactApprovalDecision, ArtifactApprovalStatus, CoreError, DomainEvent,
     DomainEventEnvelope, ParticipantKind,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -101,7 +101,13 @@ impl Storage {
             let project_id = project_id_for_artifact(&tx, artifact_id)?.ok_or_else(|| {
                 CoreError::not_found("artifact", artifact_id, "Artifact does not exist.")
             })?;
-            ensure_project_participant(&tx, &project_id, requester_id, requester_kind)?;
+            authorize_artifact_action(
+                &tx,
+                &project_id,
+                requester_id,
+                requester_kind,
+                ArtifactAction::RequestReview,
+            )?;
             let version_exists: bool = tx
                 .query_row(
                     "SELECT EXISTS(
@@ -277,7 +283,13 @@ impl Storage {
                     "Artifact approval does not exist.",
                 )
             })?;
-            ensure_project_participant(&tx, &project_id, reviewer_id, reviewer_kind)?;
+            authorize_artifact_action(
+                &tx,
+                &project_id,
+                reviewer_id,
+                reviewer_kind,
+                ArtifactAction::Approve,
+            )?;
             let mut approval = tx
                 .query_row(
                     "SELECT id, artifact_id, version_number, requester_id, requester_kind,

@@ -2,6 +2,7 @@
 
 pub mod agent_tables;
 mod artifact_approvals;
+mod artifact_exports;
 mod artifacts;
 pub mod database;
 mod executions;

@@ -126,7 +126,7 @@ fn organization_commands_validate_and_legacy_envelopes_default_to_schema_v1() {
     let encoded = serde_json::to_value(&parsed).unwrap();
     assert_eq!(encoded["schema_version"], 1);
 
-    assert_eq!(CURRENT_COMMAND_SCHEMA_VERSION, 4);
+    assert_eq!(CURRENT_COMMAND_SCHEMA_VERSION, 5);
     let create_organization = CommandEnvelope {
         schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
         command: Command::CreateOrganization {
@@ -204,7 +204,7 @@ fn schema_v4_task_created_event_defaults_to_root_parent() {
 
 #[test]
 fn current_event_schema_includes_execution_and_artifact_approval_events() {
-    assert_eq!(CURRENT_EVENT_SCHEMA_VERSION, 6);
+    assert_eq!(CURRENT_EVENT_SCHEMA_VERSION, 7);
 }
 
 #[test]

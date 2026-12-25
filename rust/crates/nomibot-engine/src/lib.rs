@@ -149,6 +149,13 @@ impl NomiBotEngine {
         {
             engine.publish_event(event);
         }
+        // An hour comfortably outlasts any in-flight artifact write.
+        if let Err(error) = engine
+            .storage
+            .collect_orphan_artifact_blobs(std::time::Duration::from_secs(3600))
+        {
+            tracing::warn!("artifact cleanup skipped: {error}");
+        }
         engine.seed_defaults_if_empty();
         Ok(engine)
     }
@@ -1330,6 +1337,29 @@ impl NomiBotEngine {
                         media_type: metadata.media_type,
                         content,
                     },
+                })
+            }
+            Command::ExportArtifact {
+                artifact_id,
+                version,
+                participant_id,
+                participant_kind,
+                format,
+            } => {
+                let (export, content, event) = self.storage.export_artifact_version(
+                    &artifact_id,
+                    version,
+                    &participant_id,
+                    participant_kind,
+                    format,
+                    now,
+                )?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::ArtifactExported { export, content },
                 })
             }
             Command::RequestArtifactApproval {
@@ -2634,6 +2664,28 @@ impl NomiBotEngine {
                     })?;
                 SnapshotData::ArtifactVersion(ArtifactVersionSnapshot { version })
             }
+            SnapshotQuery::ArtifactPreview {
+                artifact_id,
+                version,
+                participant_id,
+                participant_kind,
+            } => SnapshotData::ArtifactPreview(self.storage.preview_artifact_version(
+                &artifact_id,
+                version,
+                &participant_id,
+                participant_kind,
+            )?),
+            SnapshotQuery::ArtifactExports {
+                artifact_id,
+                participant_id,
+                participant_kind,
+            } => SnapshotData::ArtifactExports(ArtifactExportListSnapshot {
+                exports: self.storage.list_artifact_exports(
+                    &artifact_id,
+                    &participant_id,
+                    participant_kind,
+                )?,
+            }),
             SnapshotQuery::ArtifactApprovals {
                 artifact_id,
                 participant_id,
@@ -2904,7 +2956,25 @@ impl ScoutAgentPort for NomiBotEngine {
 }
 
 /// Adapter connecting `Arc<NomiBotEngine>` to `nomibot-host-gateway`.
+///
+/// A paired device acts for the person who owns this host, so it may only name that
+/// person as the participant. It cannot speak as an agent or another member.
 pub struct EngineGatewayAdapter(pub Arc<NomiBotEngine>);
+
+impl EngineGatewayAdapter {
+    fn authorize(&self, participant: Option<(&str, ParticipantKind)>) -> Result<(), CoreError> {
+        let Some((participant_id, kind)) = participant else {
+            return Ok(());
+        };
+        let owner = self.0.storage.local_actor_id()?;
+        if kind == ParticipantKind::OrganizationMember && owner.as_deref() == Some(participant_id) {
+            return Ok(());
+        }
+        Err(CoreError::permission_denied(
+            "A paired device can only act as this host's owner.",
+        ))
+    }
+}
 
 #[async_trait]
 impl GatewayEnginePort for EngineGatewayAdapter {
@@ -2915,9 +2985,11 @@ impl GatewayEnginePort for EngineGatewayAdapter {
         self.0.config.host_name.clone()
     }
     async fn dispatch(&self, env: CommandEnvelope) -> Result<CommandOutcome, CoreError> {
+        self.authorize(env.command.acting_participant())?;
         self.0.dispatch_command(env).await
     }
     async fn query(&self, query: SnapshotQuery) -> Result<SnapshotResponse, CoreError> {
+        self.authorize(query.acting_participant())?;
         self.0.query_snapshot(query)
     }
     fn subscribe_events(&self) -> broadcast::Receiver<DomainEventEnvelope> {
