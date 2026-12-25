@@ -19,7 +19,6 @@ pub mod selection_card;
 pub mod setting_row;
 pub mod starter_chips;
 pub mod state_banner;
-pub mod template_card;
 pub mod thinking_timeline;
 
 pub use approval_card::nv_approval_card;
@@ -57,5 +56,4 @@ pub use selection_card::{nv_selection_card, selection_running_total, SelectionIt
 pub use setting_row::nv_setting_row;
 pub use starter_chips::nv_starter_chip;
 pub use state_banner::{nv_state_banner, NvStateKind};
-pub use template_card::nv_template_card;
 pub use thinking_timeline::{nv_thinking_timeline, ThinkingStepKind, ThinkingStepView};

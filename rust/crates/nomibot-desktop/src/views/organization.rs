@@ -20,6 +20,7 @@ use crate::ds::primitives::{
 };
 use crate::ds::shells::{nv_scroll_y, nv_top_bar};
 use crate::ds::tokens::{CrewId, NomiTokens, TEXT_CONTROL, TEXT_META, TEXT_TITLE};
+use crate::home::HomeDecision;
 use crate::organization::{
     ago, artifact_kind_label, capability_label, run_status_label, task_status_label, trigger_label,
     OrganizationDialog, OrganizationTab, RepeatEvery,
@@ -36,7 +37,7 @@ const STUDIO_KINDS: [ArtifactKind; 7] = [
     ArtifactKind::Campaign,
 ];
 
-fn button(
+pub fn button(
     id: impl Into<SharedString>,
     label: &'static str,
     variant: NvButtonVariant,
@@ -46,7 +47,7 @@ fn button(
     nv_button(id, label, variant, NvButtonSize::Sm, icon, None, t)
 }
 
-fn section(label: &'static str, t: &NomiTokens) -> Div {
+pub fn section(label: &'static str, t: &NomiTokens) -> Div {
     div()
         .flex_shrink_0()
         .text_size(px(TEXT_META))
@@ -55,7 +56,7 @@ fn section(label: &'static str, t: &NomiTokens) -> Div {
         .child(label)
 }
 
-fn list_card(t: &NomiTokens) -> Div {
+pub fn list_card(t: &NomiTokens) -> Div {
     nv_card(NvCardElevation::Flat, NvCardPadding::None, t)
         .w_full()
         .overflow_hidden()
@@ -70,7 +71,7 @@ fn text_card(text: impl Into<SharedString>, t: &NomiTokens) -> Div {
         .child(text.into())
 }
 
-fn actions() -> Div {
+pub fn actions() -> Div {
     div().flex().items_center().gap(px(8.0))
 }
 
@@ -298,7 +299,13 @@ impl NomiBotApp {
             let mut card = list_card(t);
             let last = overview.decisions.len() - 1;
             for (index, decision) in overview.decisions.iter().enumerate() {
-                card = card.child(self.decision_row(decision, index, index == last, t, cx));
+                card = card.child(self.decision_row(
+                    &self.with_project(decision),
+                    index,
+                    index == last,
+                    t,
+                    cx,
+                ));
             }
             page = page.child(section("Waiting for you", t)).child(card);
         }
@@ -415,14 +422,29 @@ impl NomiBotApp {
             .into_any_element()
     }
 
-    fn decision_row(
+    /// A decision in the organization on screen.
+    fn with_project(&self, decision: &PendingDecision) -> HomeDecision {
+        HomeDecision {
+            organization_id: self
+                .state
+                .organization
+                .selected_id
+                .clone()
+                .unwrap_or_default(),
+            project: self.state.project_name(&decision.project_id),
+            decision: decision.clone(),
+        }
+    }
+
+    pub fn decision_row(
         &self,
-        decision: &PendingDecision,
+        item: &HomeDecision,
         index: usize,
         last: bool,
         t: &NomiTokens,
         cx: &mut Context<Self>,
     ) -> Div {
+        let (decision, project) = (&item.decision, &item.project);
         let what = match &decision.kind {
             DecisionKind::Artifact { version, .. } => format!("Review version {version}"),
             DecisionKind::AutomationRun { .. } => "Automation wants to run".into(),
@@ -430,7 +452,8 @@ impl NomiBotApp {
         };
         let mut row = actions();
         if let DecisionKind::Artifact { artifact_id, .. } = &decision.kind {
-            let artifact_id = artifact_id.clone();
+            let (organization_id, artifact_id) =
+                (item.organization_id.clone(), artifact_id.clone());
             row = row.child(
                 button(
                     SharedString::from(format!("org-look-{index}")),
@@ -440,7 +463,7 @@ impl NomiBotApp {
                     t,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.open_artifact(&artifact_id);
+                    this.state.show_file(&organization_id, &artifact_id);
                     cx.notify();
                 })),
             );
@@ -466,7 +489,7 @@ impl NomiBotApp {
         }
         nv_setting_row(
             decision.title.clone(),
-            Some(format!("{what} · {}", self.state.project_name(&decision.project_id)).into()),
+            Some(format!("{what} · {project}").into()),
             row.into_any_element(),
             last,
             t,
@@ -899,7 +922,13 @@ impl NomiBotApp {
                     if artifact_id == &open.artifact.id)
             });
         if let Some(decision) = decision {
-            page = page.child(list_card(t).child(self.decision_row(decision, 0, true, t, cx)));
+            page = page.child(list_card(t).child(self.decision_row(
+                &self.with_project(decision),
+                0,
+                true,
+                t,
+                cx,
+            )));
         }
 
         page = page.child(section(artifact_kind_label(open.artifact.kind), t));

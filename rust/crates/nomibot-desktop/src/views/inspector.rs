@@ -22,7 +22,6 @@ impl NomiBotApp {
         let (shape, tone) = self.state.selected_agent_look();
         let addr_url = format!("http://{}", self.state.gateway_addr);
         let addr_copy = addr_url.clone();
-        let auth_copy = self.state.auth.copy();
 
         let topbar = nv_top_bar(
             div()
@@ -56,7 +55,7 @@ impl NomiBotApp {
             .flex()
             .flex_col()
             .gap(px(16.0));
-        if let Some(session) = self.state.auth.session.clone() {
+        if let Some(profile) = &self.state.profile.profile {
             body = body.child(
                 nv_card(NvCardElevation::Flat, NvCardPadding::Sm, &t)
                     .flex()
@@ -84,7 +83,7 @@ impl NomiBotApp {
                                             .text_size(px(11.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.text)
-                                            .child(session.initials),
+                                            .child(profile.initials()),
                                     ),
                             )
                             .child(
@@ -99,14 +98,14 @@ impl NomiBotApp {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.text)
                                             .truncate()
-                                            .child(session.display_name),
+                                            .child(profile.display_name.clone()),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(t.text_3)
                                             .truncate()
-                                            .child(session.email),
+                                            .child("Saved on this computer"),
                                     ),
                             ),
                     )
@@ -114,18 +113,11 @@ impl NomiBotApp {
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(nv_badge(
-                                auth_copy.provider_label(session.provider),
-                                NvBadgeTone::Neutral,
-                                false,
-                                &t,
-                            ))
+                            .justify_end()
                             .child(
                                 nv_button(
-                                    "insp-sign-out",
-                                    "Sign out",
+                                    "insp-change-name",
+                                    "Change name",
                                     NvButtonVariant::Ghost,
                                     NvButtonSize::Sm,
                                     None,
@@ -133,7 +125,7 @@ impl NomiBotApp {
                                     &t,
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.sign_out(window, cx);
+                                    this.change_name(window, cx);
                                 })),
                             ),
                     ),

@@ -25,7 +25,7 @@ Before planning, editing, or reviewing code, **always** read and follow:
 | `better-interface` | Orchestrated multi-domain interface review and ranked findings |
 | `state-machine` | Enumerating and working through every state of a single component |
 | `nomi-design-taste` | Visual polish, Crew identity, calm non-duplicated chrome |
-| `nomi-interface-craft` | Multi-step flows (auth/OTP, approvals, plans, drawers, composer) |
+| `nomi-interface-craft` | Multi-step flows (welcome, approvals, plans, drawers, composer) |
 | `better-layout` | Grouping, alignment, spacing, resize and scroll structure |
 | `better-typography` | Type scale, line height, wrapping, truncation, tabular numerals |
 | `better-accessibility` | Keyboard navigation, focus states, hit targets, contrast floors |

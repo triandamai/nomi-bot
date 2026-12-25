@@ -26,5 +26,6 @@ tracing-subscriber.workspace = true
 objc = "0.2"
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 nomibot-llm.workspace = true
 tempfile.workspace = true

@@ -119,7 +119,8 @@ This is the active task tracker. Phase status changes only when its acceptance c
 - [x] P7.2 Define Rust-owned command/query/event contracts for every screen.
 - [x] P7.3 Implement project activity, agent status, task progress, approval queue, execution timeline and artifact browsing.
 - [x] P7.4 Add simple natural-language assignment and advanced orchestration inspection.
-- [ ] P7.5 Verify UX and accessibility in applicable desktop/mobile viewports. Every desktop view renders without crashing in a throwaway run, but nobody has looked at it: layout, contrast, and keyboard use are unverified.
+- [ ] P7.5 Verify UX and accessibility in applicable desktop/mobile viewports. Automated tests draw every desktop page in both themes, press the main shortcuts, and check text contrast. Nobody has looked at the pages, and tab order and screen readers are unverified.
+- [x] P7.7 Replace the simulated sign-in and demo content with a local name and a start page of real work (ADR 0022).
 - [ ] P7.6 Add mobile screens for the organization commands and snapshots.
 
 **Exit criteria:** users manage projects and workforces, not separate chatbot sessions; UI cannot bypass server-side authorization.
