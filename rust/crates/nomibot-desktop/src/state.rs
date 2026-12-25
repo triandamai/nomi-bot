@@ -22,6 +22,7 @@ use crate::ds::blocks::{
 };
 use crate::ds::shapes::{resolve_agent_look, AgentShapeName, AgentTone};
 use crate::ds::tokens::CrewId;
+use crate::organization::OrganizationState;
 use crate::permissions::{ComputerPermissionsState, PERMISSIONS_COMPLETED_META_KEY};
 
 pub const CHAT_PAGE_SIZE: usize = 20;
@@ -57,6 +58,7 @@ pub enum NavPage {
     Chats,
     Channels,
     WorkspaceHub,
+    Organization,
     Scout,
     Workflows,
     Plugins,
@@ -238,6 +240,7 @@ pub struct DesktopAppState {
     pub plugins: Option<PluginsStudioSnapshot>,
     pub memory: Option<MemoryExplorerSnapshot>,
     pub host_status: Option<HostStatusSnapshot>,
+    pub organization: OrganizationState,
 
     pub streaming_draft: String,
     pub streaming_thinking: String,
@@ -449,6 +452,7 @@ impl DesktopAppState {
             plugins: None,
             memory: None,
             host_status: None,
+            organization: OrganizationState::default(),
             streaming_draft: String::new(),
             streaming_thinking: String::new(),
             status_banner: None,
@@ -513,6 +517,11 @@ impl DesktopAppState {
 
     #[cfg(test)]
     pub fn boot_for_test() -> Self {
+        Self::boot_for_test_with_replies(&["Test reply from Nomi!"])
+    }
+
+    #[cfg(test)]
+    pub fn boot_for_test_with_replies(replies: &[&str]) -> Self {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -527,7 +536,9 @@ impl DesktopAppState {
             data_dir: tmp,
             listen_addr: "127.0.0.1:0".into(),
         };
-        let provider = Arc::new(nomibot_llm::FakeLlmProvider::from_texts(["Test reply from Nomi!"]));
+        let provider = Arc::new(nomibot_llm::FakeLlmProvider::from_texts(
+            replies.iter().copied(),
+        ));
         let engine = NomiBotEngine::open_in_memory_with_provider(cfg, provider)
             .expect("failed to open in-memory NomiBot engine");
         Self::init_with_engine(runtime, engine, "127.0.0.1:0".into())
@@ -964,8 +975,10 @@ impl DesktopAppState {
             }
         }
 
+        let mut changed = false;
         while let Ok(env) = self.event_rx.try_recv() {
             dirty = true;
+            changed = true;
             if matches!(env.event, DomainEvent::MessagePosted { .. }) {
                 self.streaming_draft.clear();
                 self.streaming_thinking.clear();
@@ -1000,6 +1013,10 @@ impl DesktopAppState {
         }
         if dirty {
             self.refresh_all();
+        }
+        // Streamed words do not change plans or files, so they do not reload them.
+        if changed {
+            self.refresh_organization();
         }
         dirty || auth_tick
     }
@@ -1083,7 +1100,7 @@ impl DesktopAppState {
 
     pub fn dispatch(&mut self, command: Command) -> Result<CommandOutcome, CoreError> {
         let env = CommandEnvelope {
-            schema_version: 1,
+            schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
             command_id: uuid::Uuid::new_v4().to_string(),
             issued_at_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1106,6 +1123,7 @@ impl DesktopAppState {
             }
         }
         self.refresh_all();
+        self.refresh_organization();
         res
     }
 

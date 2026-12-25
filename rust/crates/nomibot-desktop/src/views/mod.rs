@@ -7,6 +7,7 @@ pub mod ds_gallery;
 pub mod home;
 pub mod host;
 pub mod inspector;
+pub mod organization;
 pub mod overlays;
 pub mod permissions;
 pub mod plugins;

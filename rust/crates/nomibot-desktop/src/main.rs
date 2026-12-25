@@ -1,5 +1,6 @@
 mod auth;
 mod ds;
+mod organization;
 mod permissions;
 mod state;
 mod views;
@@ -14,6 +15,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Root, TitleBar};
+use organization::OrganizationDialog;
 use permissions::{open_system_settings, ComputerPermissionKind};
 use state::{DesktopAppState, NavPage};
 use std::time::Duration;
@@ -31,6 +33,11 @@ pub struct NomiBotApp {
     pub memory_input: Entity<InputState>,
     pub provider_model_input: Entity<InputState>,
     pub provider_key_input: Entity<InputState>,
+    pub org_work_input: Entity<InputState>,
+    pub org_brief_input: Entity<InputState>,
+    pub org_search_input: Entity<InputState>,
+    pub org_dialog_input: Entity<InputState>,
+    pub organization_scroll: ScrollHandle,
     pub showcase_list: ListState,
     pub chat_list: ListState,
     pub last_chat_key: String,
@@ -82,6 +89,42 @@ impl NomiBotApp {
                 .placeholder("Paste API key (saved in OS credential manager)")
                 .masked(true)
         });
+        let org_work_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Describe the work, e.g. Write a launch article")
+        });
+        let org_brief_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Describe it: subject, audience, and tone")
+        });
+        let org_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search saved crews"));
+        let org_dialog_input = cx.new(|cx| InputState::new(window, cx));
+        let org_subscriptions = [
+            cx.subscribe_in(&org_work_input, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_organization_work(window, cx);
+                }
+            }),
+            cx.subscribe_in(&org_brief_input, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_organization_brief(window, cx);
+                }
+            }),
+            cx.subscribe(&org_search_input, |this, input, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.state.organization.catalog_search = input.read(cx).value().to_string();
+                    this.state.refresh_organization();
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&org_dialog_input, |this, _, ev: &InputEvent, cx| {
+                // Removing always takes a deliberate click.
+                if matches!(ev, InputEvent::PressEnter { secondary: false })
+                    && this.state.organization.dialog != Some(OrganizationDialog::RemoveOrganization)
+                {
+                    this.submit_organization_dialog(cx);
+                }
+            }),
+        ];
         let sub_auth_email = cx.subscribe_in(
             &auth_email_input,
             window,
@@ -168,6 +211,11 @@ impl NomiBotApp {
             memory_input,
             provider_model_input,
             provider_key_input,
+            org_work_input,
+            org_brief_input,
+            org_search_input,
+            org_dialog_input,
+            organization_scroll: ScrollHandle::new(),
             showcase_list: ListState::new(0, ListAlignment::Top, px(220.0)),
             chat_list: ListState::new(0, ListAlignment::Bottom, px(220.0)),
             last_chat_key: String::new(),
@@ -184,7 +232,10 @@ impl NomiBotApp {
                 sub_cmd,
                 sub_memory,
                 sub_new_crew,
-            ],
+            ]
+            .into_iter()
+            .chain(org_subscriptions)
+            .collect(),
         }
     }
 
@@ -434,6 +485,7 @@ impl Render for NomiBotApp {
             NavPage::Plugins => self.render_plugins_stage(cx).into_any_element(),
             NavPage::Host => self.render_host_stage(cx).into_any_element(),
             NavPage::DesignSystem => self.render_ds_gallery(cx).into_any_element(),
+            NavPage::Organization => self.render_organization(cx).into_any_element(),
         };
 
         let rail = self.state.rail_open.then(|| self.render_rail(cx));

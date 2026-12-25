@@ -176,3 +176,60 @@ async fn work_needs_an_instruction_and_someone_to_do_it() {
         .await;
     assert!(matches!(result, Err(CoreError::Validation { .. })));
 }
+
+#[tokio::test]
+async fn a_finished_plan_can_be_repeated_with_the_same_shape() {
+    let h = Harness::new(&["direction", "# Draft", "review", "# Final"]).await;
+    h.run(Command::InstallStudioCrew {
+        project_id: h.project_id.clone(),
+    })
+    .await
+    .unwrap();
+    let detail = assigned_plan(&h, "Write a launch article").await;
+    h.drain().await;
+    let draft = plan_detail(&h, &detail.plan.id).repeat_draft();
+    draft.validate().unwrap();
+
+    let CommandResult::Created { id } = h
+        .run(Command::CreateTaskPlan {
+            project_id: h.project_id.clone(),
+            plan: draft,
+            start: false,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let copy = plan_detail(&h, &id);
+    let titles: Vec<_> = copy.steps.iter().map(|s| s.task.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Set the direction",
+            "Write the draft",
+            "Review the draft",
+            "Finish the work"
+        ]
+    );
+    let shape = |detail: &PlanDetail| -> Vec<_> {
+        detail
+            .steps
+            .iter()
+            .map(|s| {
+                (
+                    s.task.title.clone(),
+                    s.task.assignee.clone(),
+                    s.depends_on.len(),
+                    s.deliverable.as_ref().map(|d| d.revises_task_id.is_some()),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(shape(&copy), shape(&detail));
+    // A repeat makes its own file.
+    assert!(copy.steps.iter().all(|s| s
+        .deliverable
+        .as_ref()
+        .is_none_or(|d| d.artifact_id.is_none())));
+}

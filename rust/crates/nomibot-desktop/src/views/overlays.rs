@@ -67,6 +67,7 @@ impl NomiBotApp {
                 (NavPage::Home, IconName::LayoutDashboard, "Home", "Hero composer & quick starts"),
                 (NavPage::Chats, IconName::Inbox, "Crew Chats", "Direct conversations"),
                 (NavPage::Channels, IconName::Globe, "Project Rooms", "Multi-agent shared rooms"),
+                (NavPage::Organization, IconName::Building2, "Organization", "Projects, plans, Studio & automations"),
                 (NavPage::Scout, IconName::Bell, "Scout", "Follow-ups & quiet routines"),
                 (NavPage::Workflows, IconName::GalleryVerticalEnd, "Workflows", "DAG pipelines"),
                 (NavPage::Plugins, IconName::Settings2, "Plugins Studio", "Tools, MCP, skills & memory"),
@@ -104,6 +105,7 @@ impl NomiBotApp {
                                 this.state.active_page = page;
                                 this.state.command_palette_open = false;
                                 this.state.refresh_all();
+                                this.state.refresh_organization();
                                 cx.notify();
                             }))
                             .child(
@@ -493,6 +495,8 @@ impl NomiBotApp {
                 .into_any_element(),
             );
         }
+
+        layers.extend(self.render_organization_dialog(&t, cx));
 
         if self.state.new_crew_dialog_open {
             let active_tone = self.state.new_crew_tone;

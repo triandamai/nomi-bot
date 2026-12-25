@@ -48,6 +48,7 @@ impl NomiBotApp {
             NavPage::Plugins => "Plugins Studio".into(),
             NavPage::Host => "Remote Host".into(),
             NavPage::DesignSystem => "Design System".into(),
+            NavPage::Organization => "Organization".into(),
         };
 
         TitleBar::new().bg(t.rail).child(
@@ -213,6 +214,19 @@ impl NomiBotApp {
                         this.state.refresh_all();
                         cx.notify();
                     })),
+            )
+            .child(
+                spine_btn(
+                    "sp-organization",
+                    IconName::Building2,
+                    self.state.active_page == NavPage::Organization,
+                    None,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let tab = this.state.organization.tab;
+                    this.state.open_organization(tab);
+                    cx.notify();
+                })),
             )
             .child(
                 spine_btn("sp-ds", IconName::Palette, self.state.active_page == NavPage::DesignSystem, None)

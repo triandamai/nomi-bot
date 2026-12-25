@@ -1456,7 +1456,7 @@ impl Storage {
                             created_at_ms, updated_at_ms, parent_task_id
                      FROM tasks
                      WHERE project_id = ?1 AND parent_task_id = ?2
-                     ORDER BY created_at_ms, id",
+                     ORDER BY created_at_ms, rowid",
                 )
                 .map_err(|error| {
                     CoreError::runtime(format!("Could not list child tasks: {error}"), false)

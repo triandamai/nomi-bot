@@ -1137,7 +1137,13 @@ fn schema_v1_database_migrates_forward_without_losing_existing_rows() {
             conn.execute("INSERT INTO agents (id, name, title, avatar_seed, accent_color, system_soul, workspace_dir, runtime_kind, provider_id, model_id, permission_level, created_at_ms, updated_at_ms) VALUES ('legacy', 'Legacy', '', 'legacy', '#000000', '', '/tmp/legacy', 'native', 'ollama', 'model', 'confined', 1, 1)", [])
                 .unwrap();
             conn.execute_batch(
-                "ALTER TABLE approvals DROP COLUMN consumed_at_ms;
+                "DROP TABLE crew_installs;
+                 DROP TABLE crew_packages;
+                 DROP TABLE automation_runs;
+                 DROP TABLE automations;
+                 DROP TABLE task_deliverables;
+                 DROP TABLE task_plans;
+                 ALTER TABLE approvals DROP COLUMN consumed_at_ms;
                  ALTER TABLE approvals DROP COLUMN arguments_hash;
                  ALTER TABLE approvals DROP COLUMN execution_attempt_id;
                  ALTER TABLE approvals DROP COLUMN execution_task_id;
@@ -1187,6 +1193,21 @@ fn schema_v1_database_migrates_forward_without_losing_existing_rows() {
         storage.create_organization("Migrated", 2).unwrap().0.name,
         "Migrated"
     );
+    storage
+        .with_conn(|conn| {
+            for table in [
+                "task_plans",
+                "task_deliverables",
+                "automations",
+                "automation_runs",
+                "crew_packages",
+                "crew_installs",
+            ] {
+                conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

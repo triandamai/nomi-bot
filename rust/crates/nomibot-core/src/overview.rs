@@ -1,7 +1,7 @@
 //! What people see about an organization's work, and how plain requests become work.
 
 use crate::model::{Artifact, ArtifactKind, Project, Task};
-use crate::plan::TaskDeliverable;
+use crate::plan::{DeliverableSpec, TaskDeliverable, TaskPlanDraft, TaskPlanStep};
 use crate::snapshot::ExecutionAttemptView;
 use serde::{Deserialize, Serialize};
 
@@ -85,6 +85,39 @@ pub struct PlanStepView {
 pub struct PlanDetail {
     pub plan: Task,
     pub steps: Vec<PlanStepView>,
+}
+
+impl PlanDetail {
+    /// The same plan, ready to run again from the start.
+    pub fn repeat_draft(&self) -> TaskPlanDraft {
+        let key = |task_id: &str| {
+            self.steps
+                .iter()
+                .position(|s| s.task.id == task_id)
+                .map(|index| format!("step-{}", index + 1))
+        };
+        TaskPlanDraft {
+            title: self.plan.title.clone(),
+            description: self.plan.description.clone(),
+            steps: self
+                .steps
+                .iter()
+                .enumerate()
+                .map(|(index, step)| TaskPlanStep {
+                    key: format!("step-{}", index + 1),
+                    title: step.task.title.clone(),
+                    description: step.task.description.clone(),
+                    priority: step.task.priority,
+                    assignee: step.task.assignee.clone(),
+                    depends_on: step.depends_on.iter().filter_map(|id| key(id)).collect(),
+                    deliverable: step.deliverable.as_ref().map(|saved| DeliverableSpec {
+                        revises_step: saved.revises_task_id.as_deref().and_then(key),
+                        ..saved.spec.clone()
+                    }),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// The deliverable a plain request asks for, judged by its own words.
