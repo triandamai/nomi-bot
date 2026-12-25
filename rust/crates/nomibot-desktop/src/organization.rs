@@ -418,6 +418,21 @@ impl DesktopAppState {
             .is_some()
     }
 
+    /// What to tell a person about an automation run, when it needs them.
+    pub fn automation_notice(
+        &self,
+        automation_id: &str,
+        status: AutomationRunStatus,
+    ) -> Option<String> {
+        let what = match status {
+            AutomationRunStatus::AwaitingApproval => "is waiting for your approval.",
+            AutomationRunStatus::Failed => "could not finish.",
+            _ => return None,
+        };
+        let automation = self.engine.storage.get_automation(automation_id).ok()?;
+        Some(format!("{} {what}", automation.name))
+    }
+
     fn owner_id(&self) -> String {
         self.engine
             .storage

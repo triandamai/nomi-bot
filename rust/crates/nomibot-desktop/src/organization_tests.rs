@@ -298,3 +298,23 @@ fn changing_tabs_closes_the_open_file() {
     app.open_organization(OrganizationTab::Crew);
     assert!(app.organization.artifact.is_none());
 }
+
+#[test]
+fn automations_say_when_they_need_someone_on_any_page() {
+    let mut app = app_with_studio();
+    assert!(app.assign_work("Check the numbers"));
+    assert!(app.repeat_open_plan(RepeatEvery::Day));
+    let id = app.organization.automations.as_ref().unwrap().automations[0]
+        .id
+        .clone();
+    app.drain_streams();
+    app.active_page = NavPage::Home;
+    app.status_banner = None;
+
+    assert!(app.run_automation(&id));
+    app.drain_streams();
+    assert_eq!(
+        app.status_banner.as_deref(),
+        Some("Check the numbers is waiting for your approval.")
+    );
+}

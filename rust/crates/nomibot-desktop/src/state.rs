@@ -983,6 +983,16 @@ impl DesktopAppState {
                 self.streaming_draft.clear();
                 self.streaming_thinking.clear();
             }
+            if let DomainEvent::AutomationRunChanged {
+                automation_id,
+                status,
+                ..
+            } = &env.event
+            {
+                if let Some(notice) = self.automation_notice(automation_id, *status) {
+                    self.status_banner = Some(notice);
+                }
+            }
         }
         while let Ok(note) = self.live_rx.try_recv() {
             dirty = true;

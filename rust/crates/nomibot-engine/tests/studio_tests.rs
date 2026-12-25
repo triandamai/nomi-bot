@@ -207,6 +207,55 @@ async fn agents_receive_project_context_and_earlier_results_as_reference_materia
     assert!(last.contains("The audience is indie developers."));
 }
 
+#[tokio::test]
+async fn work_in_one_project_never_sees_another_projects_context_or_results() {
+    let provider = Arc::new(nomibot_llm::FakeLlmProvider::from_texts([
+        "Alpha result.",
+        "Beta result.",
+    ]));
+    let h = Harness::with_provider(provider.clone()).await;
+    let first = h.project_id.clone();
+    let second = h.create_project("Second").await;
+    h.run(Command::AddProjectAgent {
+        project_id: second.clone(),
+        agent_id: "atlas".into(),
+        role: "coordinator".into(),
+    })
+    .await
+    .unwrap();
+    for (project_id, content) in [(&first, "Alpha secret."), (&second, "Beta plan.")] {
+        h.run(Command::SetProjectContext {
+            project_id: project_id.clone(),
+            expected_revision: 0,
+            content: content.into(),
+        })
+        .await
+        .unwrap();
+    }
+    // The same agent does both, one after the other.
+    for project_id in [&first, &second] {
+        let id = h
+            .create(Command::CreateTaskPlan {
+                project_id: project_id.clone(),
+                plan: TaskPlanDraft {
+                    title: "Plan".into(),
+                    description: String::new(),
+                    steps: vec![step("a", &[])],
+                },
+                start: true,
+            })
+            .await;
+        h.drain().await;
+        assert_eq!(status(&h, &id), TaskStatus::Succeeded);
+    }
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(format!("{:?}", requests[0]).contains("Alpha secret."));
+    let second_request = format!("{:?}", requests[1]);
+    assert!(second_request.contains("Beta plan."));
+    assert!(!second_request.contains("Alpha"));
+}
+
 struct RecordingAdapter(CapabilityId, Arc<Mutex<Vec<ProductionRequest>>>);
 
 #[async_trait]
