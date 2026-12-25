@@ -15,6 +15,7 @@ use crate::ds::primitives::{
 use crate::ds::shells::command_palette::nv_command_group_label;
 use crate::ds::shells::nv_command_palette;
 use crate::ds::tokens::{CrewId, NomiTokens, R_MD, R_SM, TEXT_CONTROL, TEXT_META};
+use crate::navigation::{find_pages, PageEntry, DEVELOPER_BUILD};
 use crate::state::{
     ModelFetchState, ModelPickerProvider, NavPage, MODEL_PICKER_API_PROVIDERS,
     MODEL_PICKER_CLI_PROVIDERS,
@@ -26,68 +27,15 @@ impl NomiBotApp {
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let mut layers: Vec<AnyElement> = Vec::new();
 
-        if let Some(msg) = self.state.status_banner.clone() {
-            layers.push(
-                div()
-                    .absolute()
-                    .top(px(46.0))
-                    .right(px(20.0))
-                    .id("toast-status")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.status_banner = None;
-                        cx.notify();
-                    }))
-                    .child(nv_toast(msg, NvToastKind::Warning, &t))
-                    .into_any_element(),
-            );
-        } else if let Some(msg) = self.state.toast_message.clone() {
-            layers.push(
-                div()
-                    .absolute()
-                    .top(px(46.0))
-                    .right(px(20.0))
-                    .id("toast-ok")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.toast_message = None;
-                        cx.notify();
-                    }))
-                    .child(nv_toast(msg, NvToastKind::Success, &t))
-                    .into_any_element(),
-            );
-        }
-
+        let mut palette = None;
         if self.state.command_palette_open {
             let q = self.state.command_query.trim().to_lowercase();
             let mut results = div().flex().flex_col().pb(px(10.0));
 
-            let nav_entries = [
-                (NavPage::ShowcaseSession, IconName::Inbox, "All Components Session", "Every bubble & block in one crew thread"),
-                (NavPage::Home, IconName::LayoutDashboard, "Home", "Hero composer & quick starts"),
-                (NavPage::Chats, IconName::Inbox, "Crew Chats", "Direct conversations"),
-                (NavPage::Channels, IconName::Globe, "Project Rooms", "Multi-agent shared rooms"),
-                (NavPage::Organization, IconName::Building2, "Organization", "Projects, plans, Studio & automations"),
-                (NavPage::Scout, IconName::Bell, "Scout", "Follow-ups & quiet routines"),
-                (NavPage::Workflows, IconName::GalleryVerticalEnd, "Workflows", "DAG pipelines"),
-                (NavPage::Plugins, IconName::Settings2, "Plugins Studio", "Tools, MCP, skills & memory"),
-                (NavPage::Host, IconName::SquareTerminal, "Remote Host", "Mobile remote pairing"),
-                (NavPage::DesignSystem, IconName::Palette, "Design System", "Live Nomi v4 /ds showcase"),
-            ];
-
-            let mut nav_hits = Vec::new();
-            for (page, icon, label, hint) in nav_entries {
-                if q.is_empty()
-                    || label.to_lowercase().contains(&q)
-                    || hint.to_lowercase().contains(&q)
-                {
-                    nav_hits.push((page, icon, label, hint));
-                }
-            }
-
+            let nav_hits = find_pages(&self.state.command_query, DEVELOPER_BUILD);
             if !nav_hits.is_empty() {
                 results = results.child(nv_command_group_label("Pages", &t));
-                for (page, icon, label, hint) in nav_hits {
+                for PageEntry { page, icon, label, hint } in nav_hits {
                     results = results.child(
                         div()
                             .id(SharedString::from(format!("cmd-nav-{label}")))
@@ -102,10 +50,7 @@ impl NomiBotApp {
                             .justify_between()
                             .gap(px(10.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.active_page = page;
-                                this.state.command_palette_open = false;
-                                this.state.refresh_all();
-                                this.state.refresh_organization();
+                                this.state.go_to(page);
                                 cx.notify();
                             }))
                             .child(
@@ -409,23 +354,18 @@ impl NomiBotApp {
                 }
             }
 
-            let show_sign_out = self.state.auth.is_authenticated()
-                && (q.is_empty()
-                    || "sign out".contains(&q)
-                    || "log out".contains(&q)
-                    || "account".contains(&q));
-            if show_sign_out {
-                let email_hint = self
+            if q.is_empty() || "change name".contains(&q) || "profile".contains(&q) {
+                let name = self
                     .state
-                    .auth
-                    .session
+                    .profile
+                    .profile
                     .as_ref()
-                    .map(|s| s.email.clone())
-                    .unwrap_or_else(|| "Return to login".into());
-                results = results.child(nv_command_group_label("Account", &t));
+                    .map(|p| p.display_name.clone())
+                    .unwrap_or_default();
+                results = results.child(nv_command_group_label("You", &t));
                 results = results.child(
                     div()
-                        .id("cmd-sign-out")
+                        .id("cmd-change-name")
                         .mx(px(8.0))
                         .px(px(10.0))
                         .py(px(8.0))
@@ -437,7 +377,7 @@ impl NomiBotApp {
                         .justify_between()
                         .gap(px(10.0))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.sign_out(window, cx);
+                            this.change_name(window, cx);
                         }))
                         .child(
                             div()
@@ -454,19 +394,19 @@ impl NomiBotApp {
                                         .text_size(px(TEXT_CONTROL))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.text)
-                                        .child("Sign out"),
+                                        .child("Change name"),
                                 ),
                         )
                         .child(
                             div()
                                 .text_size(px(TEXT_META))
                                 .text_color(t.text_3)
-                                .child(email_hint),
+                                .child(name),
                         ),
                 );
             }
 
-            layers.push(
+            palette = Some(
                 nv_command_palette(
                     Input::new(&self.command_search_input)
                         .appearance(false)
@@ -1186,6 +1126,39 @@ impl NomiBotApp {
                     &t,
                 )
                 .into_any_element(),
+            );
+        }
+
+        layers.extend(palette);
+        if let Some(msg) = self.state.status_banner.clone() {
+            layers.push(
+                div()
+                    .absolute()
+                    .top(px(46.0))
+                    .right(px(20.0))
+                    .id("toast-status")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.status_banner = None;
+                        cx.notify();
+                    }))
+                    .child(nv_toast(msg, NvToastKind::Warning, &t))
+                    .into_any_element(),
+            );
+        } else if let Some(msg) = self.state.toast_message.clone() {
+            layers.push(
+                div()
+                    .absolute()
+                    .top(px(46.0))
+                    .right(px(20.0))
+                    .id("toast-ok")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.toast_message = None;
+                        cx.notify();
+                    }))
+                    .child(nv_toast(msg, NvToastKind::Success, &t))
+                    .into_any_element(),
             );
         }
 

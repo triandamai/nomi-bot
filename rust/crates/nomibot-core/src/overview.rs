@@ -42,6 +42,16 @@ pub struct PendingDecision {
     pub requested_at_ms: u64,
 }
 
+/// Something a crew member asked for in a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatApproval {
+    pub agent_id: String,
+    pub conversation_id: String,
+    pub thread_id: String,
+    pub summary: String,
+    pub requested_at_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrewActivity {
     pub agent_id: String,

@@ -151,3 +151,11 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - `cd rust && cargo test --workspace`: 225 passed, 0 failed, 0 ignored. Clippy with `-D warnings`: passed.
 - `cd mobile/rust && cargo test --workspace`: 12 passed. Clippy with `-D warnings`: passed.
 - Kotlin tests were not run: no Android SDK here, and no Kotlin file changed.
+
+## Trust and basics
+
+- **Design:** ADR 0022. The simulated email and Google sign-in, the demo start page, sample Studio projects, and made-up console lines are gone. The tests that protected them changed because the maintainer asked for this.
+- **Added:** a local name, a start page with real work, shortcuts (search, settings, four pages, Escape), notices that clear themselves, and readable text colors.
+- **TDD:** `profile_tests.rs`, `home_tests.rs`, `navigation_tests.rs`, the contrast test, and `window_tests.rs`, which types and presses shortcuts in a test window and draws every page in both themes.
+- **Not verified:** how the pages look, tab order, and screen readers.
+- **Checks after the final edit:** `rust/`: 239 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

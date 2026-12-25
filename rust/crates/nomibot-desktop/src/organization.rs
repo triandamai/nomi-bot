@@ -1,7 +1,7 @@
 //! What the Organization page shows and does. Every rule lives in the engine; this keeps
 //! the current selection and turns results into words.
 
-use crate::auth::current_time_ms;
+use crate::profile::current_time_ms;
 use crate::state::{DesktopAppState, NavPage};
 use gpui::{Image, ImageFormat};
 use nomibot_core::*;
@@ -167,7 +167,7 @@ impl DesktopAppState {
         Ok(())
     }
 
-    fn close_organization_details(&mut self) {
+    pub fn close_organization_details(&mut self) {
         self.organization.plan = None;
         self.organization.artifact = None;
         self.organization.crew_preview = None;

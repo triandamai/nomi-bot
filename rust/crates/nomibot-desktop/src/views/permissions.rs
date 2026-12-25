@@ -187,7 +187,7 @@ impl NomiBotApp {
                             this.state.permissions.completed = true;
                             cx.notify();
                         } else {
-                            this.sign_out(window, cx);
+                            this.change_name(window, cx);
                         }
                     }))
                     .child("Back"),

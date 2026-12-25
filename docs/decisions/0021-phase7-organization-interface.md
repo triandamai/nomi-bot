@@ -20,7 +20,7 @@ The product needs one place to manage work and crew. Nomi v2 has web journeys fo
   | Studio | Organization → Studio | `StudioStatus`, `InstallStudioCrew`, `StartStudioProduction` |
   | Automations | Organization → Automations; Scout and Workflows stay in Workspace | `ProjectAutomations` and the automation commands |
   | Discover | Organization → Discover | `CrewCatalog`, `CrewPackageFile`, and the crew commands |
-  | Settings | Workspace & Account | existing commands |
+  | Settings | Settings | existing commands |
 
 - The page keeps only the current selection. Every rule and state change stays in Rust commands and snapshots.
 - A plain request becomes a plan in the engine: a mentioned agent first, then a Studio production when the words name a deliverable, then the project's main agent. The rules are deterministic; no model decides who gets work.

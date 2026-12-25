@@ -122,7 +122,7 @@ impl NomiTokens {
             input_border: rgba(0xFFFFFF47).into(),
             text: oklch(0.955, 0.004, 260.0, 1.0),
             text_2: oklch(0.74, 0.008, 260.0, 1.0),
-            text_3: oklch(0.55, 0.008, 260.0, 1.0),
+            text_3: oklch(0.64, 0.008, 260.0, 1.0),
             accent: oklch(0.765, 0.148, 162.0, 1.0),
             accent_ink: oklch(0.15, 0.03, 162.0, 1.0),
             accent_soft: oklch(0.765, 0.148, 162.0, 0.14),
@@ -161,7 +161,7 @@ impl NomiTokens {
             input_border: rgba(0x00000042).into(),
             text: oklch(0.175, 0.008, 260.0, 1.0),
             text_2: oklch(0.41, 0.01, 260.0, 1.0),
-            text_3: oklch(0.56, 0.008, 260.0, 1.0),
+            text_3: oklch(0.50, 0.008, 260.0, 1.0),
             accent: oklch(0.56, 0.15, 162.0, 1.0),
             accent_ink: oklch(0.99, 0.004, 162.0, 1.0),
             accent_soft: oklch(0.56, 0.15, 162.0, 0.11),
@@ -530,5 +530,30 @@ mod tests {
         assert_eq!(approval_status_label(ApprovalStatus::Pending), "Waiting for your OK");
         assert_eq!(grant_preset_label(McpGrantPreset::RequestWork), "Can request work");
         assert_eq!(memory_backend_label(MemoryBackendKind::LocalSqlite), "Local SQLite");
+    }
+
+    fn luminance(color: Hsla) -> f32 {
+        let c = gpui::Rgba::from(color);
+        let linear = |v: f32| {
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    #[test]
+    fn every_text_color_is_readable_on_every_surface() {
+        for t in [NomiTokens::dark(), NomiTokens::light()] {
+            for text in [t.text, t.text_2, t.text_3] {
+                for surface in [t.bg, t.rail, t.surface, t.surface_2, t.surface_hover, t.elevated] {
+                    let (a, b) = (luminance(text), luminance(surface));
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(ratio >= 4.5, "{ratio:.2} in dark={}", t.dark);
+                }
+            }
+        }
     }
 }

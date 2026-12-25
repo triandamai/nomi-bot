@@ -1,5 +1,5 @@
 use crate::database::{db, Storage};
-use nomibot_core::{CoreError, DecisionKind, PendingDecision};
+use nomibot_core::{ChatApproval, CoreError, DecisionKind, PendingDecision};
 use rusqlite::params;
 
 impl Storage {
@@ -61,6 +61,34 @@ impl Storage {
                 "list pending decisions",
             )?;
             db(rows.collect(), "list pending decisions")
+        })
+    }
+
+    /// Approvals asked for in a conversation rather than by project work, oldest first.
+    pub fn pending_chat_approvals(&self) -> Result<Vec<ChatApproval>, CoreError> {
+        self.with_conn(|conn| {
+            let mut statement = db(
+                conn.prepare(
+                    "SELECT agent_id, conversation_id, thread_id, summary, created_at_ms
+                     FROM approvals
+                     WHERE status = 'pending' AND execution_task_id IS NULL
+                     ORDER BY created_at_ms, rowid",
+                ),
+                "list pending chat approvals",
+            )?;
+            let rows = db(
+                statement.query_map([], |row| {
+                    Ok(ChatApproval {
+                        agent_id: row.get(0)?,
+                        conversation_id: row.get(1)?,
+                        thread_id: row.get(2)?,
+                        summary: row.get(3)?,
+                        requested_at_ms: row.get::<_, i64>(4)? as u64,
+                    })
+                }),
+                "list pending chat approvals",
+            )?;
+            db(rows.collect(), "list pending chat approvals")
         })
     }
 }
