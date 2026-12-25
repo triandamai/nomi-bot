@@ -4,6 +4,7 @@
 //! Both the native GPUI desktop app and the Compose Multiplatform mobile remote app
 //! share these exact command, event, snapshot, and validation contracts.
 
+pub mod automation;
 pub mod command;
 pub mod compaction;
 pub mod content_blocks;
@@ -17,6 +18,7 @@ pub mod reducer;
 pub mod snapshot;
 pub mod workflow_graph;
 
+pub use automation::*;
 pub use command::{
     Command, CommandEnvelope, CommandOutcome, CommandResult, CURRENT_COMMAND_SCHEMA_VERSION,
     LEGACY_COMMAND_SCHEMA_VERSION, MAX_ARTIFACT_CONTENT_BYTES, MAX_MESSAGE_LEN,

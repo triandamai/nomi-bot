@@ -4,6 +4,7 @@ pub mod agent_tables;
 mod artifact_approvals;
 mod artifact_exports;
 mod artifacts;
+mod automations;
 pub mod database;
 mod executions;
 mod organization;
@@ -14,6 +15,7 @@ pub mod vector;
 
 pub use agent_tables::{AgentTableSandbox, MAX_TABLE_BYTES, MAX_TABLE_ROWS};
 pub use artifacts::{ArtifactVersionInput, NewArtifactInput};
+pub use automations::DueTriggers;
 pub use database::{migrate, Storage, CURRENT_SCHEMA_VERSION};
 pub use executions::{ExecutionOperation, MAX_EXECUTION_CHECKPOINT_BYTES, MAX_EXECUTION_LEASE_MS};
 pub use repo::{hash_token, now_ms};

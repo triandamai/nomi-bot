@@ -1,3 +1,4 @@
+use crate::automation::AutomationDraft;
 use crate::error::CoreError;
 use crate::model::{
     AgentDraft, AgentPatch, ApprovalDecision, AttachmentRef, ContextRef, ConversationTarget,
@@ -309,6 +310,25 @@ pub enum Command {
         settings: StudioSettings,
     },
 
+    // Automations
+    SaveAutomation {
+        automation: AutomationDraft,
+    },
+    DeleteAutomation {
+        automation_id: String,
+    },
+    RunAutomationNow {
+        automation_id: String,
+    },
+    ResolveAutomationRun {
+        run_id: String,
+        approve: bool,
+    },
+    ResolveWorkflowRun {
+        run_id: String,
+        approve: bool,
+    },
+
     // Chat, Threads, Queue & Approvals
     SendMessage {
         target: ConversationTarget,
@@ -535,7 +555,12 @@ impl Command {
             | Self::RequestArtifactRevision { .. }
             | Self::InstallStudioCrew { .. }
             | Self::StartStudioProduction { .. }
-            | Self::UpdateStudioSettings { .. } => 5,
+            | Self::UpdateStudioSettings { .. }
+            | Self::SaveAutomation { .. }
+            | Self::DeleteAutomation { .. }
+            | Self::RunAutomationNow { .. }
+            | Self::ResolveAutomationRun { .. }
+            | Self::ResolveWorkflowRun { .. } => 5,
             Self::CreateArtifact { .. }
             | Self::CreateArtifactVersion { .. }
             | Self::RequestArtifactApproval { .. }
@@ -688,6 +713,12 @@ impl Command {
                 require_non_empty("project_id", project_id)?;
                 plan.validate()
             }
+            Self::SaveAutomation { automation } => automation.validate(),
+            Self::DeleteAutomation { automation_id } | Self::RunAutomationNow { automation_id } => {
+                require_non_empty("automation_id", automation_id)
+            }
+            Self::ResolveAutomationRun { run_id, .. }
+            | Self::ResolveWorkflowRun { run_id, .. } => require_non_empty("run_id", run_id),
             Self::StartTaskPlan { task_id } => require_non_empty("task_id", task_id),
             Self::RequestArtifactRevision {
                 artifact_id,

@@ -70,6 +70,9 @@ pub enum SnapshotQuery {
         limit: Option<u32>,
     },
     StudioStatus,
+    ProjectAutomations {
+        project_id: String,
+    },
     WorkspaceOverview,
     AgentList,
     Conversation {
@@ -114,6 +117,7 @@ pub enum SnapshotData {
     TaskExecutionHistory(TaskExecutionHistorySnapshot),
     ExecutionAttemptDetail(ExecutionAttemptDetailSnapshot),
     StudioStatus(crate::plan::StudioStatusSnapshot),
+    ProjectAutomations(crate::automation::ProjectAutomationsSnapshot),
     WorkspaceOverview(WorkspaceOverviewSnapshot),
     AgentList(AgentListSnapshot),
     Conversation(ConversationSnapshot),

@@ -2,6 +2,7 @@
 //! Pluggability (Tools/MCP/Skills/Context/Memory), Core Agent + ACP runtimes,
 //! The Scout, and the Remote Control Host Gateway.
 
+mod automation;
 mod production;
 mod reference;
 mod studio;
@@ -1586,6 +1587,43 @@ impl NomiBotEngine {
                     },
                 )
             }
+            Command::SaveAutomation { automation } => {
+                let id = self.storage.save_automation(&automation, now)?;
+                let seq = self.emit_event(DomainEvent::AutomationsChanged {
+                    project_id: automation.project_id,
+                });
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: seq,
+                    result: CommandResult::Created { id },
+                })
+            }
+            Command::DeleteAutomation { automation_id } => {
+                let project_id = self.storage.get_automation(&automation_id)?.project_id;
+                self.storage.delete_automation(&automation_id)?;
+                self.emit_event(DomainEvent::AutomationsChanged { project_id });
+                self.acknowledge(env.command_id)
+            }
+            Command::RunAutomationNow { automation_id } => {
+                let automation = self.storage.get_automation(&automation_id)?;
+                let key = format!("manual:{}", env.command_id);
+                let run = self.start_automation(&automation, &key)?;
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: self.storage.latest_seq()?,
+                    result: run.map_or(CommandResult::Ack, |run| CommandResult::Created {
+                        id: run.id,
+                    }),
+                })
+            }
+            Command::ResolveAutomationRun { run_id, approve } => {
+                self.resolve_automation_run(&run_id, approve)?;
+                self.acknowledge(env.command_id)
+            }
+            Command::ResolveWorkflowRun { run_id, approve } => {
+                self.resolve_workflow_run(&run_id, approve).await?;
+                self.acknowledge(env.command_id)
+            }
             Command::InstallStudioCrew { project_id } => {
                 self.install_studio_crew(&project_id)?;
                 self.acknowledge(env.command_id)
@@ -2761,6 +2799,12 @@ impl NomiBotEngine {
                     participant_kind,
                 )?,
             }),
+            SnapshotQuery::ProjectAutomations { project_id } => {
+                SnapshotData::ProjectAutomations(ProjectAutomationsSnapshot {
+                    automations: self.storage.list_automations(Some(&project_id))?,
+                    runs: self.storage.list_automation_runs(&project_id, 50)?,
+                })
+            }
             SnapshotQuery::StudioStatus => SnapshotData::StudioStatus(self.studio_status()?),
             SnapshotQuery::ProjectTasks { project_id } => {
                 SnapshotData::ProjectTasks(TaskListSnapshot {

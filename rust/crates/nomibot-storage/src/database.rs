@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 11;
+pub const CURRENT_SCHEMA_VERSION: i32 = 12;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -739,8 +739,37 @@ CREATE TABLE IF NOT EXISTS task_deliverables (
 );
 "#;
 
+const MIGRATION_V12: &str = r#"
+CREATE TABLE IF NOT EXISTS automations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    trigger_json TEXT NOT NULL,
+    plan_json TEXT NOT NULL,
+    require_approval INTEGER NOT NULL,
+    max_active_runs INTEGER NOT NULL,
+    max_runs_per_day INTEGER NOT NULL,
+    next_due_at_ms INTEGER,
+    event_cursor INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_automations_project ON automations(project_id);
+CREATE TABLE IF NOT EXISTS automation_runs (
+    id TEXT PRIMARY KEY,
+    automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+    trigger_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    plan_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    note TEXT,
+    created_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER,
+    UNIQUE (automation_id, trigger_key)
+);
+CREATE INDEX IF NOT EXISTS idx_automation_runs_plan ON automation_runs(plan_task_id);
+"#;
+
 /// Migrations that need nothing beyond their SQL, in order.
-const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10), (11, MIGRATION_V11)];
+const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10), (11, MIGRATION_V11), (12, MIGRATION_V12)];
 
 pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
     let mut version: i32 = conn

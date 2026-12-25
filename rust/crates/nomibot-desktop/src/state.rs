@@ -293,6 +293,11 @@ impl DesktopAppState {
         let secrets = KeyringSecretStore::for_data_dir(&cfg.data_dir);
         let engine = NomiBotEngine::open(cfg.clone(), secrets).expect("failed to open NomiBot engine");
 
+        {
+            let _guard = runtime.enter();
+            engine.start_background_work(2);
+        }
+
         let gw_engine = engine.clone();
         let listen_addr = cfg.listen_addr.clone();
         let gateway_addr = runtime.block_on(async move {

@@ -1,3 +1,4 @@
+use crate::automation::AutomationRunStatus;
 use crate::content_blocks::SubagentStep;
 use crate::model::{
     AgentPhase, ArtifactApprovalDecision, ArtifactInput, ArtifactKind, ArtifactProvenance,
@@ -212,6 +213,14 @@ pub enum DomainEvent {
         run_id: String,
         routine_id: String,
         status: String,
+    },
+    AutomationsChanged {
+        project_id: String,
+    },
+    AutomationRunChanged {
+        run_id: String,
+        automation_id: String,
+        status: AutomationRunStatus,
     },
     WorkflowUpdated {
         workflow_id: String,
