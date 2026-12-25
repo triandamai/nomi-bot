@@ -44,6 +44,12 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
             "Projects, plans, Studio & automations",
         ),
         (
+            NavPage::NewCrew,
+            IconName::Plus,
+            "New Crew Member",
+            "Describe who you need",
+        ),
+        (
             NavPage::Scout,
             IconName::Bell,
             "Scout",
@@ -174,11 +180,7 @@ impl DesktopAppState {
             self.profile.cancel_editing();
             return true;
         }
-        for open in [
-            &mut self.command_palette_open,
-            &mut self.model_picker_open,
-            &mut self.new_crew_dialog_open,
-        ] {
+        for open in [&mut self.command_palette_open, &mut self.model_picker_open] {
             if std::mem::take(open) {
                 return true;
             }

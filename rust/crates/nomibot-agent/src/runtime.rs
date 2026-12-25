@@ -1041,7 +1041,9 @@ impl AgentRuntime for AcpCliRuntime {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            // Whoever stops waiting for this turn also ends the process.
+            .kill_on_drop(true);
 
         let mut child = cmd.spawn().map_err(|e| {
             let install = SUBSCRIPTION_SPECS

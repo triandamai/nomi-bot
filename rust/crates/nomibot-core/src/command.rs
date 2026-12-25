@@ -1,7 +1,7 @@
 use crate::automation::AutomationDraft;
 use crate::error::CoreError;
 use crate::model::{
-    AgentDraft, AgentPatch, ApprovalDecision, AttachmentRef, ContextRef, ConversationTarget,
+    AgentDraft, AgentPatch, CrewMemberDraft, ApprovalDecision, AttachmentRef, ContextRef, ConversationTarget,
     FollowUpAction, IncomingMcpGrant, McpServerConfig, MemoryBackendConfig, MemoryDraft,
     ProviderConfig, QueueAction, RoutineSpec, ScoutConfigPatch, StopScope, TaskAssignee,
     TaskPriority, TaskStatus,
@@ -23,6 +23,7 @@ pub const DELEGATION_COMMAND_SCHEMA_VERSION: u16 = 4;
 pub const TASK_COMMAND_SCHEMA_VERSION: u16 = 3;
 pub const MAX_TASK_TITLE_LEN: usize = 200;
 pub const MAX_TASK_DESCRIPTION_LEN: usize = 20_000;
+pub const MAX_PURPOSE_LEN: usize = 2_000;
 pub const MAX_BRIEF_LEN: usize = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,6 +142,9 @@ pub enum Command {
     // Agents & Crew
     CreateAgent {
         draft: AgentDraft,
+    },
+    CreateCrewMember {
+        draft: CrewMemberDraft,
     },
     UpdateAgent {
         agent_id: String,
@@ -572,7 +576,8 @@ impl Command {
 
     fn minimum_schema_version(&self) -> u16 {
         match self {
-            Self::ExportArtifact { .. }
+            Self::CreateCrewMember { .. }
+            | Self::ExportArtifact { .. }
             | Self::InstallReferenceOrganization { .. }
             | Self::DeleteOrganization { .. }
             | Self::CreateTaskPlan { .. }
@@ -615,17 +620,13 @@ impl Command {
 
     pub fn validate(&self) -> Result<(), CoreError> {
         match self {
-            Self::CreateAgent { draft } => {
-                if draft.name.trim().is_empty() {
+            Self::CreateAgent { draft } => validate_agent_name(&draft.name),
+            Self::CreateCrewMember { draft } => {
+                validate_agent_name(&draft.name)?;
+                if draft.purpose.chars().count() > MAX_PURPOSE_LEN {
                     return Err(CoreError::validation(
-                        Some("name"),
-                        "Agent name is required.",
-                    ));
-                }
-                if draft.name.chars().count() > 64 {
-                    return Err(CoreError::validation(
-                        Some("name"),
-                        "Agent name must be 64 characters or fewer.",
+                        Some("purpose"),
+                        "Describe the crew member in 2,000 characters or fewer.",
                     ));
                 }
                 Ok(())
@@ -1201,4 +1202,15 @@ fn require_non_empty(field: &str, value: &str) -> Result<(), CoreError> {
     } else {
         Ok(())
     }
+}
+
+fn validate_agent_name(name: &str) -> Result<(), CoreError> {
+    let problem = if name.trim().is_empty() {
+        "Agent name is required."
+    } else if name.chars().count() > 64 {
+        "Agent name must be 64 characters or fewer."
+    } else {
+        return Ok(());
+    };
+    Err(CoreError::validation(Some("name"), problem))
 }

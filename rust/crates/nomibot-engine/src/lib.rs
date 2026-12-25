@@ -3,11 +3,14 @@
 //! The Scout, and the Remote Control Host Gateway.
 
 mod automation;
+mod crew;
 mod overview;
 mod packages;
 mod production;
 mod reference;
 mod studio;
+
+pub use crew::base_name;
 
 use async_trait::async_trait;
 use nomibot_agent::{
@@ -1737,6 +1740,14 @@ impl NomiBotEngine {
                 Ok(CommandOutcome {
                     command_id: env.command_id,
                     committed_seq: seq,
+                    result: CommandResult::Created { id },
+                })
+            }
+            Command::CreateCrewMember { draft } => {
+                let id = self.create_crew_member(draft).await?;
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: self.storage.latest_seq()?,
                     result: CommandResult::Created { id },
                 })
             }

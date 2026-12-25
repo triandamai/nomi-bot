@@ -8,7 +8,7 @@ use nomibot_storage::now_ms;
 /// Change the version when a template's text changes, so older installs stay identifiable.
 const CATALOG: &str = "reference@1";
 
-const PRODUCT_CREW: [CrewTemplate; 5] = [
+pub(crate) const PRODUCT_CREW: [CrewTemplate; 5] = [
     CrewTemplate { slug: "product-manager", name: "Product Manager", color: "#2563EB", soul: "You are a product manager. Turn goals into a small, ordered backlog. Give every item a user, a reason, and a testable outcome." },
     CrewTemplate { slug: "researcher", name: "Researcher", color: "#0D9488", soul: "You are a researcher. Separate what is known from what is assumed, name your sources, and end with the questions that still matter." },
     CrewTemplate { slug: "engineer", name: "Engineer", color: "#D97706", soul: "You are a software engineer. Choose the simplest design that works, state trade-offs, and say how each part will be tested." },

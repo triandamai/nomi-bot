@@ -24,7 +24,7 @@ pub use automation::*;
 pub use command::{
     Command, CommandEnvelope, CommandOutcome, CommandResult, CURRENT_COMMAND_SCHEMA_VERSION,
     LEGACY_COMMAND_SCHEMA_VERSION, MAX_ARTIFACT_CONTENT_BYTES, MAX_MESSAGE_LEN,
-    MAX_PROJECT_CONTEXT_LEN,
+    MAX_PROJECT_CONTEXT_LEN, MAX_PURPOSE_LEN,
 };
 pub use compaction::{
     compact_tool_results, conversation_chars, CompactionBlock, CompactionMessage, CompactionRole,

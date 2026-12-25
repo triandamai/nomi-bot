@@ -111,6 +111,41 @@ fn default_true() -> bool {
     true
 }
 
+/// What a new crew member is built on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrewBase {
+    /// Scout picks the specialist that fits the description.
+    #[default]
+    Scout,
+    /// A general helper, exactly as asked.
+    General,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentModel {
+    pub runtime_kind: AgentRuntimeKind,
+    pub acp_flavor: Option<AcpFlavor>,
+    pub provider_id: Option<String>,
+    pub model_id: String,
+}
+
+/// A crew member described in a person's own words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrewMemberDraft {
+    pub name: String,
+    #[serde(default)]
+    pub purpose: String,
+    #[serde(default)]
+    pub base: CrewBase,
+    #[serde(default)]
+    pub avatar_seed: String,
+    #[serde(default)]
+    pub accent_color: String,
+    /// The main crew member's model when absent.
+    pub model: Option<AgentModel>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentPatch {
     pub name: Option<String>,
