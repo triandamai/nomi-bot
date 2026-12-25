@@ -145,7 +145,7 @@ impl NomiBotEngine {
     }
 
     /// What the assigned agent last wrote for a task.
-    fn task_result(&self, task_id: &str) -> Result<Option<String>, CoreError> {
+    pub(crate) fn task_result(&self, task_id: &str) -> Result<Option<String>, CoreError> {
         Ok(self
             .storage
             .list_messages(

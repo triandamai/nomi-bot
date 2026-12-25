@@ -296,6 +296,12 @@ pub enum Command {
         feedback: String,
     },
 
+    /// Starts work from a plain request. Nomi picks the people and the steps.
+    AssignWork {
+        project_id: String,
+        instruction: String,
+    },
+
     // Studio
     InstallStudioCrew {
         project_id: String,
@@ -575,6 +581,7 @@ impl Command {
             | Self::InstallStudioCrew { .. }
             | Self::StartStudioProduction { .. }
             | Self::UpdateStudioSettings { .. }
+            | Self::AssignWork { .. }
             | Self::PublishCrew { .. }
             | Self::ImportCrewPackage { .. }
             | Self::InstallCrewPackage { .. }
@@ -734,6 +741,13 @@ impl Command {
             } => {
                 require_non_empty("project_id", project_id)?;
                 plan.validate()
+            }
+            Self::AssignWork {
+                project_id,
+                instruction,
+            } => {
+                require_non_empty("project_id", project_id)?;
+                validate_named_value("instruction", instruction, MAX_BRIEF_LEN)
             }
             Self::PublishCrew { project_id, .. } => require_non_empty("project_id", project_id),
             Self::ImportCrewPackage { package } => require_non_empty("package", package),

@@ -3,6 +3,7 @@
 //! The Scout, and the Remote Control Host Gateway.
 
 mod automation;
+mod overview;
 mod packages;
 mod production;
 mod reference;
@@ -1555,6 +1556,20 @@ impl NomiBotEngine {
                 self.delete_organization(&organization_id, remove_unused_crew)?;
                 self.acknowledge(env.command_id)
             }
+            Command::AssignWork {
+                project_id,
+                instruction,
+            } => {
+                let plan = self.assignment_plan(&project_id, &instruction)?;
+                self.apply_task(
+                    env.command_id,
+                    &Command::CreateTaskPlan {
+                        project_id,
+                        plan,
+                        start: true,
+                    },
+                )
+            }
             Command::StartStudioProduction {
                 project_id,
                 kind,
@@ -2843,6 +2858,12 @@ impl NomiBotEngine {
                     automations: self.storage.list_automations(Some(&project_id))?,
                     runs: self.storage.list_automation_runs(&project_id, 50)?,
                 })
+            }
+            SnapshotQuery::OrganizationOverview { organization_id } => {
+                SnapshotData::OrganizationOverview(self.organization_overview(&organization_id)?)
+            }
+            SnapshotQuery::PlanDetail { task_id } => {
+                SnapshotData::PlanDetail(self.plan_detail(&task_id)?)
             }
             SnapshotQuery::CrewCatalog { search } => {
                 SnapshotData::CrewCatalog(self.crew_catalog(search.as_deref())?)

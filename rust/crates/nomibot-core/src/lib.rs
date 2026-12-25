@@ -13,6 +13,7 @@ pub mod deliverable;
 pub mod error;
 pub mod event;
 pub mod model;
+pub mod overview;
 pub mod plan;
 pub mod plugin_manifest;
 pub mod reducer;
@@ -46,6 +47,7 @@ pub use event::{
     CURRENT_EVENT_SCHEMA_VERSION, LEGACY_EVENT_SCHEMA_VERSION,
 };
 pub use model::*;
+pub use overview::*;
 pub use plan::*;
 pub use plugin_manifest::{
     contains_probable_secret, is_valid_slug, mask_secrets_in_text, parse_deep_link,

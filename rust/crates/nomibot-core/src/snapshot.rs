@@ -69,6 +69,12 @@ pub enum SnapshotQuery {
         attempt_id: String,
         limit: Option<u32>,
     },
+    OrganizationOverview {
+        organization_id: String,
+    },
+    PlanDetail {
+        task_id: String,
+    },
     StudioStatus,
     CrewCatalog {
         search: Option<String>,
@@ -126,6 +132,8 @@ pub enum SnapshotData {
     TaskDetail(TaskDetailSnapshot),
     TaskExecutionHistory(TaskExecutionHistorySnapshot),
     ExecutionAttemptDetail(ExecutionAttemptDetailSnapshot),
+    OrganizationOverview(crate::overview::OrganizationOverview),
+    PlanDetail(crate::overview::PlanDetail),
     StudioStatus(crate::plan::StudioStatusSnapshot),
     CrewCatalog(crate::crew_package::CrewCatalogSnapshot),
     CrewPackagePreview(crate::crew_package::CrewPackagePreview),
