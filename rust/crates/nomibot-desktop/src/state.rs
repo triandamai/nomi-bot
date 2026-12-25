@@ -4,6 +4,8 @@ use nomibot_agent::{
 use nomibot_core::*;
 use nomibot_engine::{EngineConfig, EngineGatewayAdapter, NomiBotEngine};
 use nomibot_host_gateway::{build_gateway_router, GatewayState};
+use nomibot_plugins::KeyringSecretStore;
+#[cfg(test)]
 use nomibot_plugins::InMemorySecretStore;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -27,7 +29,7 @@ pub const SHOWCASE_PAGE_SIZE: usize = 2;
 pub const AGENT_SETUP_COMPLETED_META_KEY: &str = "onboarding.agent_setup_v1";
 pub const DEFAULT_CLI_FLAVOR_META_KEY: &str = "workspace.default_cli_flavor";
 pub const SESSION_MODEL_SELECTION_META_KEY: &str = "workspace.session_model_selection";
-pub const ANTIGRAVITY_AUTH_CODE_META_KEY: &str = "provider.antigravity.auth_code";
+const LEGACY_ANTIGRAVITY_AUTH_CODE_META_KEY: &str = "provider.antigravity.auth_code";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsGalleryTab {
@@ -197,7 +199,6 @@ pub struct DesktopAppState {
     pub agent_setup_completed: bool,
     pub agent_setup_reopened_from_app: bool,
     pub default_cli_flavor: Option<AcpFlavor>,
-    pub antigravity_auth_code_saved: bool,
 
     pub active_page: NavPage,
     pub workspace_hub_tab: WorkspaceHubTab,
@@ -289,7 +290,7 @@ impl DesktopAppState {
         );
 
         let cfg = EngineConfig::default_desktop();
-        let secrets = InMemorySecretStore::new();
+        let secrets = KeyringSecretStore::for_data_dir(&cfg.data_dir);
         let engine = NomiBotEngine::open(cfg.clone(), secrets).expect("failed to open NomiBot engine");
 
         let gw_engine = engine.clone();
@@ -354,17 +355,10 @@ impl DesktopAppState {
             .ok()
             .flatten()
             .and_then(|raw| serde_json::from_str::<AcpFlavor>(&raw).ok());
-        let saved_agy_code = engine
+        let _ = engine
             .storage
-            .get_meta(ANTIGRAVITY_AUTH_CODE_META_KEY)
-            .ok()
-            .flatten()
-            .filter(|raw| !raw.trim().is_empty());
-        let antigravity_auth_code_saved = saved_agy_code.is_some();
-        if let Some(code) = saved_agy_code {
-            std::env::set_var("ANTIGRAVITY_AUTH_CODE", code);
-        }
-
+            .delete_meta(LEGACY_ANTIGRAVITY_AUTH_CODE_META_KEY);
+        std::env::remove_var("ANTIGRAVITY_AUTH_CODE");
         let event_rx = engine.subscribe_events_rx();
         let live_rx = engine.subscribe_live_rx();
         let gw_display = gateway_addr.clone();
@@ -381,7 +375,6 @@ impl DesktopAppState {
             agent_setup_completed,
             agent_setup_reopened_from_app: false,
             default_cli_flavor,
-            antigravity_auth_code_saved,
             active_page: NavPage::ShowcaseSession,
             workspace_hub_tab: WorkspaceHubTab::Account,
             rail_open: true,
@@ -800,35 +793,6 @@ impl DesktopAppState {
         }
     }
 
-    pub fn save_antigravity_auth_code(&mut self, raw_code: &str) -> bool {
-        let trimmed = raw_code.trim();
-        if trimmed.is_empty() {
-            self.status_banner = Some("Paste the Antigravity auth code first.".into());
-            return false;
-        }
-        let _ = self
-            .engine
-            .storage
-            .set_meta(ANTIGRAVITY_AUTH_CODE_META_KEY, trimmed);
-        std::env::set_var("ANTIGRAVITY_AUTH_CODE", trimmed);
-        self.antigravity_auth_code_saved = true;
-        self.cli_subscriptions = detect_cli_subscriptions();
-        self.status_banner = None;
-        self.toast_message = Some("Saved Antigravity auth code — ready for your crew.".into());
-        true
-    }
-
-    pub fn clear_antigravity_auth_code(&mut self) {
-        let _ = self
-            .engine
-            .storage
-            .delete_meta(ANTIGRAVITY_AUTH_CODE_META_KEY);
-        std::env::remove_var("ANTIGRAVITY_AUTH_CODE");
-        self.antigravity_auth_code_saved = false;
-        self.cli_subscriptions = detect_cli_subscriptions();
-        self.toast_message = Some("Cleared saved Antigravity auth code.".into());
-    }
-
     pub fn active_model_picker_provider(&self) -> ModelPickerProvider {
         if let Some(a) = self.selected_agent() {
             if a.agent.runtime_kind == AgentRuntimeKind::AcpCli {
@@ -852,6 +816,14 @@ impl DesktopAppState {
     pub fn open_model_picker(&mut self) {
         self.model_picker_provider = self.active_model_picker_provider();
         self.model_picker_open = true;
+    }
+
+    pub fn should_fetch_model_catalog(&self, provider: ModelPickerProvider, force: bool) -> bool {
+        force
+            || !matches!(
+                self.model_picker_cache.get(&provider),
+                Some(ModelFetchState::Loading | ModelFetchState::Loaded(_))
+            )
     }
 
     pub fn api_provider_fetch_params(&self, kind: ProviderKind) -> (String, Option<String>) {
@@ -2113,26 +2085,28 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_auth_code_saves_persists_and_clears_cleanly() {
+    fn legacy_antigravity_auth_code_is_removed_on_boot() {
         let dir = std::env::temp_dir()
-            .join(format!("nomibot-agy-code-{}", uuid::Uuid::new_v4()));
+            .join(format!("nomibot-agy-legacy-code-{}", uuid::Uuid::new_v4()));
         {
-            let mut state = DesktopAppState::boot_for_test_at(&dir);
-            assert!(!state.save_antigravity_auth_code("   "));
-            assert!(state.save_antigravity_auth_code("agy-code-demo-123456"));
-            assert!(state.antigravity_auth_code_saved);
-            assert!(state
-                .cli_subscriptions
-                .iter()
-                .find(|s| s.spec.flavor == AcpFlavor::Antigravity)
-                .is_some_and(|s| s.authenticated));
+            let state = DesktopAppState::boot_for_test_at(&dir);
+            state
+                .engine
+                .storage
+                .set_meta(
+                    LEGACY_ANTIGRAVITY_AUTH_CODE_META_KEY,
+                    "legacy-fixture-code",
+                )
+                .expect("store legacy fixture");
         }
-        {
-            let mut reopened = DesktopAppState::boot_for_test_at(&dir);
-            assert!(reopened.antigravity_auth_code_saved);
-            reopened.clear_antigravity_auth_code();
-            assert!(!reopened.antigravity_auth_code_saved);
-        }
+
+        let reopened = DesktopAppState::boot_for_test_at(&dir);
+        assert!(reopened
+            .engine
+            .storage
+            .get_meta(LEGACY_ANTIGRAVITY_AUTH_CODE_META_KEY)
+            .expect("read removed value")
+            .is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2171,6 +2145,28 @@ mod tests {
             assert_eq!(a.agent.acp_flavor, Some(AcpFlavor::ClaudeCode));
             assert_eq!(a.agent.model_id, "claude-opus-5-5-high");
         }
+    }
+
+    #[test]
+    fn model_picker_retries_errors_but_deduplicates_active_or_cached_fetches() {
+        let mut state = DesktopAppState::boot_for_test();
+        let provider = ModelPickerProvider::Api(ProviderKind::OpenAiCompatible);
+        state.model_picker_cache.insert(
+            provider,
+            ModelFetchState::Error("temporary failure".to_owned()),
+        );
+        assert!(state.should_fetch_model_catalog(provider, false));
+
+        state
+            .model_picker_cache
+            .insert(provider, ModelFetchState::Loading);
+        assert!(!state.should_fetch_model_catalog(provider, false));
+        assert!(state.should_fetch_model_catalog(provider, true));
+
+        state
+            .model_picker_cache
+            .insert(provider, ModelFetchState::Loaded(Vec::new()));
+        assert!(!state.should_fetch_model_catalog(provider, false));
     }
 
     #[test]

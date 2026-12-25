@@ -27,7 +27,12 @@ pub use mcp_client::{sync_mcp_server_tools, McpClient, McpToolAdapter, McpToolDe
 pub use mcp_server::IncomingMcpServer;
 pub use memory_registry::{build_memory_backend, LocalSqliteMemory, MarkdownVaultMemory, MemoryBackend};
 pub use script_tool::ScriptToolPlugin;
-pub use secret_store::{build_plugin_http_client, interpolate_json_template, interpolate_secrets, InMemorySecretStore, SecretStore};
+pub use secret_store::{
+    build_plugin_http_client, interpolate_json_template, interpolate_secrets, InMemorySecretStore,
+    KeyringSecretStore, SecretStore,
+};
 pub use skill_engine::{parse_skill_frontmatter, SkillEngine, SkillFrontmatter};
-pub use tool_plugin::{ToolContext, ToolOutcome, ToolPlugin, ToolRegistry, ToolSpec};
+pub use tool_plugin::{
+    CapabilityId, CapabilityStatus, ToolContext, ToolOutcome, ToolPlugin, ToolRegistry, ToolSpec,
+};
 pub use wasm_tool::WasmToolPlugin;

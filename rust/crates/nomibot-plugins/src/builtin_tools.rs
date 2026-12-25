@@ -1,7 +1,9 @@
 use crate::skill_engine::SkillEngine;
-use crate::tool_plugin::{ToolContext, ToolOutcome, ToolPlugin, ToolRegistry, ToolSpec};
+use crate::tool_plugin::{
+    CapabilityId, ToolContext, ToolOutcome, ToolPlugin, ToolRegistry, ToolSpec,
+};
 use async_trait::async_trait;
-use nomibot_core::{ContentBlock, MemoryKind, MemoryScopeKind, MemoryItem};
+use nomibot_core::{ContentBlock, MemoryItem, MemoryKind, MemoryScopeKind};
 use nomibot_storage::{now_ms, AgentTableSandbox, Storage};
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
@@ -41,6 +43,11 @@ pub fn register_builtin_tools(registry: &ToolRegistry, storage: Storage, skills:
     registry.register(Arc::new(ReadSkillTool { skills: skills.clone() }));
     registry.register(Arc::new(CreateSkillTool { skills }));
     registry.register(Arc::new(FindToolsTool { registry: registry.clone() }));
+
+    let _ = registry.bind_capability(CapabilityId::CodeExecute, "run_command");
+    for tool_name in ["edit_file", "list_files", "read_file", "write_file"] {
+        let _ = registry.bind_capability(CapabilityId::CodeRepository, tool_name);
+    }
 }
 
 struct ReadFileTool;

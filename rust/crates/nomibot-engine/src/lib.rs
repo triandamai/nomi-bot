@@ -93,6 +93,17 @@ impl NomiBotEngine {
         secrets: Arc<dyn SecretStore>,
         override_provider: Option<Arc<dyn LlmProvider>>,
     ) -> Result<Arc<Self>, CoreError> {
+        let legacy_credentials = storage.legacy_provider_credentials_for_migration()?;
+        for (reference, value) in &legacy_credentials {
+            secrets.write(reference, value);
+        }
+        let credentials_verified = legacy_credentials
+            .iter()
+            .all(|(reference, value)| secrets.read(reference).as_deref() == Some(value.as_str()));
+        if secrets.supports_secure_persistence() && credentials_verified {
+            storage.clear_legacy_provider_credentials()?;
+        }
+
         let tools = ToolRegistry::new();
         let skills = Arc::new(SkillEngine::default_with_home(storage.clone()));
         register_builtin_tools(&tools, storage.clone(), skills.clone());
@@ -409,15 +420,20 @@ impl NomiBotEngine {
         if let Some(p) = &self.override_provider {
             return Ok(p.clone());
         }
-        let providers = self.storage.list_providers()?;
-        if let Some(mut cfg) = providers.into_iter().find(|p| p.id == provider_id) {
+        if let Some(account) = self.storage.get_provider_account(provider_id)? {
+            if !account.enabled {
+                return Err(CoreError::runtime(
+                    "The configured provider account is disabled.",
+                    false,
+                ));
+            }
+            let mut cfg = ProviderConfig::from(account);
             if !model_id.trim().is_empty() {
                 cfg.default_model = model_id.to_owned();
             }
-            let key = cfg
-                .api_key_secret
-                .as_deref()
-                .and_then(|k| self.secrets.read(k));
+            let key = cfg.api_key_secret.as_deref().and_then(|reference| {
+                resolve_provider_credential(self.secrets.as_ref(), reference)
+            });
             return build_provider_from_config(&cfg, key).map_err(CoreError::from);
         }
         Ok(Arc::new(FakeLlmProvider::from_texts([
@@ -789,6 +805,161 @@ impl NomiBotEngine {
                     command_id: env.command_id,
                     committed_seq,
                     result: CommandResult::Ack,
+                })
+            }
+            Command::CreateArtifact {
+                project_id,
+                participant_id,
+                participant_kind,
+                title,
+                kind,
+                media_type,
+                content,
+                provenance,
+                input_artifacts,
+            } => {
+                let (artifact, version, events) = self.storage.create_artifact_with_events(
+                    nomibot_storage::NewArtifactInput {
+                        project_id,
+                        owner_id: participant_id,
+                        owner_kind: participant_kind,
+                        title,
+                        kind,
+                        version: nomibot_storage::ArtifactVersionInput {
+                            media_type,
+                            content,
+                            provenance,
+                            input_artifacts,
+                            timestamp_ms: now,
+                        },
+                    },
+                )?;
+                let committed_seq = events.last().map(|event| event.seq).unwrap_or(0);
+                for event in events {
+                    self.publish_event(event);
+                }
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::ArtifactCreated {
+                        artifact_id: artifact.id,
+                        version: version.version,
+                    },
+                })
+            }
+            Command::CreateArtifactVersion {
+                artifact_id,
+                participant_id,
+                participant_kind,
+                media_type,
+                content,
+                provenance,
+                input_artifacts,
+            } => {
+                let (_, version, event) = self.storage.create_artifact_version_with_event(
+                    &artifact_id,
+                    &participant_id,
+                    participant_kind,
+                    nomibot_storage::ArtifactVersionInput {
+                        media_type,
+                        content,
+                        provenance,
+                        input_artifacts,
+                        timestamp_ms: now,
+                    },
+                )?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::ArtifactVersionCreated {
+                        artifact_id,
+                        version: version.version,
+                    },
+                })
+            }
+            Command::GetArtifactContent {
+                artifact_id,
+                version,
+                participant_id,
+                participant_kind,
+            } => {
+                let metadata = self
+                    .storage
+                    .get_artifact_version(&artifact_id, version, &participant_id, participant_kind)?
+                    .ok_or_else(|| {
+                        CoreError::not_found(
+                            "artifact version",
+                            format!("{artifact_id}@{version}"),
+                            "Artifact version not found.",
+                        )
+                    })?;
+                let content = self.storage.read_artifact_version_content(
+                    &artifact_id,
+                    version,
+                    &participant_id,
+                    participant_kind,
+                )?;
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: self.storage.latest_seq()?,
+                    result: CommandResult::ArtifactContent {
+                        artifact_id,
+                        version,
+                        media_type: metadata.media_type,
+                        content,
+                    },
+                })
+            }
+            Command::RequestArtifactApproval {
+                artifact_id,
+                version,
+                requester_id,
+                requester_kind,
+            } => {
+                let (approval, event) = self.storage.request_artifact_approval_with_event(
+                    &artifact_id,
+                    version,
+                    &requester_id,
+                    requester_kind,
+                    now,
+                )?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::ArtifactApproval {
+                        approval_id: approval.id,
+                        status: approval.status,
+                    },
+                })
+            }
+            Command::ResolveArtifactApproval {
+                approval_id,
+                reviewer_id,
+                reviewer_kind,
+                decision,
+                note,
+            } => {
+                let (approval, event) = self.storage.resolve_artifact_approval_with_event(
+                    &approval_id,
+                    &reviewer_id,
+                    reviewer_kind,
+                    decision,
+                    note,
+                    now,
+                )?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::ArtifactApproval {
+                        approval_id: approval.id,
+                        status: approval.status,
+                    },
                 })
             }
             Command::CreateTask {
@@ -1538,18 +1709,27 @@ impl NomiBotEngine {
                 })
             }
             Command::UpsertProvider { provider } => {
-                if let (Some(key_name), Some(secret_val)) = (
-                    provider.api_key_secret.as_deref(),
-                    provider.api_key_inline.as_deref(),
-                ) {
-                    if !secret_val.trim().is_empty() {
-                        self.secrets.write(key_name, secret_val);
-                    }
-                }
                 let mut stored = provider;
-                if stored.api_key_secret.is_some() {
-                    stored.api_key_inline = None;
+                if let Some(secret_value) = stored
+                    .api_key_inline
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    let reference = stored
+                        .api_key_secret
+                        .clone()
+                        .unwrap_or_else(|| format!("provider:{}", stored.id));
+                    self.secrets.write(&reference, secret_value);
+                    if self.secrets.read(&reference).as_deref() != Some(secret_value) {
+                        return Err(CoreError::runtime(
+                            "The configured secret store did not retain the provider credential.",
+                            false,
+                        ));
+                    }
+                    stored.api_key_secret = Some(reference);
                 }
+                stored.api_key_inline = None;
                 self.storage.upsert_provider(&stored)?;
                 let seq = self.emit_event(DomainEvent::PluginsChanged {
                     area: "providers".into(),
@@ -1927,6 +2107,67 @@ impl NomiBotEngine {
                     project,
                 })
             }
+            SnapshotQuery::ProjectArtifacts {
+                project_id,
+                participant_id,
+                participant_kind,
+            } => SnapshotData::ProjectArtifacts(ArtifactListSnapshot {
+                artifacts: self.storage.list_project_artifacts(
+                    &project_id,
+                    &participant_id,
+                    participant_kind,
+                )?,
+            }),
+            SnapshotQuery::ArtifactDetail {
+                artifact_id,
+                participant_id,
+                participant_kind,
+            } => {
+                let artifact = self
+                    .storage
+                    .get_artifact(&artifact_id, &participant_id, participant_kind)?
+                    .ok_or_else(|| {
+                        CoreError::not_found("artifact", &artifact_id, "Artifact not found.")
+                    })?;
+                let approvals = self.storage.list_artifact_approvals(
+                    &artifact_id,
+                    &participant_id,
+                    participant_kind,
+                )?;
+                SnapshotData::ArtifactDetail(ArtifactDetailSnapshot {
+                    artifact,
+                    approvals,
+                })
+            }
+            SnapshotQuery::ArtifactVersion {
+                artifact_id,
+                version,
+                participant_id,
+                participant_kind,
+            } => {
+                let version = self
+                    .storage
+                    .get_artifact_version(&artifact_id, version, &participant_id, participant_kind)?
+                    .ok_or_else(|| {
+                        CoreError::not_found(
+                            "artifact version",
+                            format!("{artifact_id}@{version}"),
+                            "Artifact version not found.",
+                        )
+                    })?;
+                SnapshotData::ArtifactVersion(ArtifactVersionSnapshot { version })
+            }
+            SnapshotQuery::ArtifactApprovals {
+                artifact_id,
+                participant_id,
+                participant_kind,
+            } => SnapshotData::ArtifactApprovals(ArtifactApprovalListSnapshot {
+                approvals: self.storage.list_artifact_approvals(
+                    &artifact_id,
+                    &participant_id,
+                    participant_kind,
+                )?,
+            }),
             SnapshotQuery::ProjectTasks { project_id } => {
                 SnapshotData::ProjectTasks(TaskListSnapshot {
                     tasks: self.storage.list_tasks(&project_id)?,
@@ -2115,6 +2356,12 @@ impl NomiBotEngine {
     }
 }
 
+fn resolve_provider_credential(secrets: &dyn SecretStore, reference: &str) -> Option<String> {
+    secrets
+        .read(reference)
+        .or_else(|| std::env::var(reference).ok())
+}
+
 #[async_trait]
 impl ScoutAgentPort for NomiBotEngine {
     async fn run_prompt(
@@ -2174,5 +2421,38 @@ impl GatewayEnginePort for EngineGatewayAdapter {
             .storage
             .events_after(after_seq, limit)
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod provider_credential_tests {
+    use super::*;
+
+    #[test]
+    fn provider_credentials_prefer_secret_store_and_fall_back_to_environment() {
+        let key = format!(
+            "NOMIBOT_TEST_PROVIDER_KEY_{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        let previous = std::env::var_os(&key);
+        let secrets = InMemorySecretStore::new();
+        std::env::set_var(&key, "environment-value");
+
+        assert_eq!(
+            resolve_provider_credential(secrets.as_ref(), &key).as_deref(),
+            Some("environment-value")
+        );
+
+        secrets.write(&key, "secret-store-value");
+        assert_eq!(
+            resolve_provider_credential(secrets.as_ref(), &key).as_deref(),
+            Some("secret-store-value")
+        );
+
+        if let Some(previous) = previous {
+            std::env::set_var(&key, previous);
+        } else {
+            std::env::remove_var(&key);
+        }
     }
 }

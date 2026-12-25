@@ -1,6 +1,8 @@
 //! Local SQLite storage (WAL + FTS5 + vector BLOB hybrid recall + sandboxed agent tables).
 
 pub mod agent_tables;
+mod artifact_approvals;
+mod artifacts;
 pub mod database;
 mod executions;
 mod organization;
@@ -9,6 +11,7 @@ mod tasks;
 pub mod vector;
 
 pub use agent_tables::{AgentTableSandbox, MAX_TABLE_BYTES, MAX_TABLE_ROWS};
+pub use artifacts::{ArtifactVersionInput, NewArtifactInput};
 pub use database::{migrate, Storage, CURRENT_SCHEMA_VERSION};
 pub use executions::{ExecutionOperation, MAX_EXECUTION_CHECKPOINT_BYTES, MAX_EXECUTION_LEASE_MS};
 pub use repo::{hash_token, now_ms};

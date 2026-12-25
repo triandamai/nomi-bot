@@ -3,6 +3,7 @@ use nomibot_plugins::*;
 use nomibot_storage::{hash_token, Storage};
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::Arc;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -15,6 +16,53 @@ fn test_ctx(ws: std::path::PathBuf, confined: bool) -> ToolContext {
         workspace_dir: ws,
         confined,
     }
+}
+
+#[test]
+fn capability_registry_reports_registered_tools_and_unavailable_capabilities() {
+    let storage = Storage::open_in_memory().unwrap();
+    let skills = Arc::new(SkillEngine::new(storage.clone(), vec![]));
+    let tools = ToolRegistry::new();
+    register_builtin_tools(&tools, storage, skills);
+
+    let capabilities = tools.list_capabilities();
+    assert_eq!(capabilities.len(), CapabilityId::ALL.len());
+    assert!(!tools.bind_capability(CapabilityId::PresentationCreate, "missing_tool"));
+    let code_execute = capabilities
+        .iter()
+        .find(|capability| capability.id == CapabilityId::CodeExecute)
+        .unwrap();
+    assert!(code_execute.available);
+    assert_eq!(code_execute.tool_names, vec!["run_command"]);
+
+    let code_repository = capabilities
+        .iter()
+        .find(|capability| capability.id == CapabilityId::CodeRepository)
+        .unwrap();
+    assert!(code_repository.available);
+    assert_eq!(
+        code_repository.tool_names,
+        vec!["edit_file", "list_files", "read_file", "write_file"]
+    );
+
+    let presentations = capabilities
+        .iter()
+        .find(|capability| capability.id == CapabilityId::PresentationCreate)
+        .unwrap();
+    assert!(!presentations.available);
+    assert!(presentations.tool_names.is_empty());
+
+    assert_eq!(
+        serde_json::to_string(&CapabilityId::CodeExecute).unwrap(),
+        "\"code.execute\""
+    );
+    tools.unregister("run_command");
+    let code_execute = tools
+        .list_capabilities()
+        .into_iter()
+        .find(|capability| capability.id == CapabilityId::CodeExecute)
+        .unwrap();
+    assert!(!code_execute.available);
 }
 
 #[tokio::test]

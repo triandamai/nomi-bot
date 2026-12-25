@@ -1,7 +1,8 @@
 use gpui::{div, prelude::*, px, ClipboardItem, Context, FontWeight, IntoElement, SharedString};
 use gpui_component::input::Input;
 use gpui_component::IconName;
-use nomibot_core::{AcpFlavor, Command, MemoryDraft, MemoryKind, MemoryScopeKind, ProviderKind};
+use nomibot_agent::CliAuthStatus;
+use nomibot_core::{Command, MemoryDraft, MemoryKind, MemoryScopeKind, ProviderKind};
 
 use crate::ds::blocks::{nv_setting_row, nv_state_banner, NvStateKind};
 use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
@@ -308,12 +309,15 @@ impl NomiBotApp {
                 let sub_last = subs.len().saturating_sub(1);
                 for (i, sub) in subs.into_iter().enumerate() {
                     let installed = sub.binary_path.is_some();
-                    let ready = installed && sub.authenticated;
+                    let ready =
+                        installed && sub.auth_status == CliAuthStatus::AuthMaterialDetected;
                     let is_active_for_crew = self.state.default_cli_flavor == Some(sub.spec.flavor);
                     let (badge_text, badge_tone) = if is_active_for_crew {
                         ("Active for Crew", NvBadgeTone::Accent)
                     } else if ready {
-                        ("Ready", NvBadgeTone::Accent)
+                        ("Session detected", NvBadgeTone::Accent)
+                    } else if installed && sub.auth_status == CliAuthStatus::ManagedByCli {
+                        ("Check sign-in in CLI", NvBadgeTone::Neutral)
                     } else if installed {
                         ("Sign in", NvBadgeTone::Warn)
                     } else {
@@ -404,61 +408,9 @@ impl NomiBotApp {
                         sub.spec.label,
                         Some(detail.into()),
                         actions,
-                        i == sub_last && flavor != AcpFlavor::Antigravity,
+                        i == sub_last,
                         &t,
                     ));
-                    if flavor == AcpFlavor::Antigravity {
-                        let mut agy_bar = div()
-                            .w_full()
-                            .px(px(16.0))
-                            .pb(px(12.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.antigravity_code_input)),
-                            )
-                            .child(
-                                nv_button(
-                                    "pl-agy-save-code",
-                                    "Save code",
-                                    NvButtonVariant::Secondary,
-                                    NvButtonSize::Sm,
-                                    None,
-                                    None,
-                                    &t,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.submit_antigravity_auth_code(window, cx);
-                                })),
-                            );
-                        if self.state.antigravity_auth_code_saved {
-                            agy_bar = agy_bar
-                                .child(nv_badge("Code saved", NvBadgeTone::Accent, true, &t))
-                                .child(
-                                    nv_button(
-                                        "pl-agy-clear-code",
-                                        "Clear",
-                                        NvButtonVariant::Ghost,
-                                        NvButtonSize::Sm,
-                                        None,
-                                        None,
-                                        &t,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.clear_antigravity_auth_code();
-                                        cx.notify();
-                                    })),
-                                );
-                        }
-                        if i != sub_last {
-                            agy_bar = agy_bar.border_b_1().border_color(t.border);
-                        }
-                        sub_card = sub_card.child(agy_bar);
-                    }
                 }
                 body = body.child(sub_card);
 
@@ -510,7 +462,7 @@ impl NomiBotApp {
                                 div()
                                     .text_size(px(TEXT_META))
                                     .text_color(t.text_3)
-                                    .child("Separate pay-as-you-go API keys or local Ollama. Keys stay in the in-memory secret store and are never written to SQLite."),
+                                    .child("API credentials use your OS credential manager. API billing is separate from CLI subscriptions."),
                             ),
                     )
                     .child(
@@ -586,10 +538,17 @@ impl NomiBotApp {
                         .overflow_hidden();
                     let last = providers.len().saturating_sub(1);
                     for (i, pr) in providers.into_iter().enumerate() {
-                        let connected = match pr.api_key_secret.as_deref() {
-                            Some(k) => self.state.engine.has_provider_secret(k),
-                            None => true,
-                        };
+                        let (status_label, status_tone, credential_available) =
+                            match pr.api_key_secret.as_deref() {
+                                Some(k) if self.state.engine.has_provider_secret(k) => {
+                                    ("Credential available", NvBadgeTone::Accent, true)
+                                }
+                                Some(_) => ("Credential needed", NvBadgeTone::Warn, false),
+                                None if pr.kind == ProviderKind::Ollama => {
+                                    ("Local endpoint", NvBadgeTone::Neutral, false)
+                                }
+                                None => ("No credential saved", NvBadgeTone::Neutral, false),
+                            };
                         list = list.child(nv_setting_row(
                             pr.label,
                             Some(format!("{} · {}", pr.default_model, pr.base_url).into()),
@@ -598,13 +557,9 @@ impl NomiBotApp {
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(nv_badge(
-                                    if connected { "Connected" } else { "API key needed" },
-                                    if connected {
-                                        NvBadgeTone::Accent
-                                    } else {
-                                        NvBadgeTone::Warn
-                                    },
-                                    connected,
+                                    status_label,
+                                    status_tone,
+                                    credential_available,
                                     &t,
                                 ))
                                 .child(nv_badge(

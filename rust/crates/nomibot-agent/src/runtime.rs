@@ -96,12 +96,20 @@ pub struct CliSubscriptionSpec {
     pub default_model: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CliAuthStatus {
+    AuthMaterialDetected,
+    NotDetected,
+    ManagedByCli,
+}
+
 #[derive(Debug, Clone)]
 pub struct CliSubscriptionStatus {
     pub spec: &'static CliSubscriptionSpec,
     pub binary_path: Option<PathBuf>,
     pub version: Option<String>,
-    pub authenticated: bool,
+    /// Local auth-material signal, not a live provider-side validation.
+    pub auth_status: CliAuthStatus,
 }
 
 const SUBSCRIPTION_SPECS: &[CliSubscriptionSpec] = &[
@@ -128,7 +136,7 @@ const SUBSCRIPTION_SPECS: &[CliSubscriptionSpec] = &[
         label: "Antigravity",
         plan_hint: "Google Antigravity CLI & agentic coding runtime",
         binary: "agy",
-        install_hint: "brew install --cask antigravity",
+        install_hint: "Install from https://antigravity.google/download/",
         login_cmd: "agy",
         default_model: "default",
     },
@@ -257,21 +265,27 @@ fn json_file_has_key(path: &Path, key: &str) -> bool {
     val.get(key).is_some_and(|v| !v.is_null())
 }
 
-fn detect_authenticated(flavor: AcpFlavor) -> bool {
+fn claude_code_auth_material_detected(home: Option<&Path>, api_key_present: bool) -> bool {
+    api_key_present
+        || home.is_some_and(|home| {
+            home.join(".claude/.credentials.json").is_file()
+                || json_file_has_key(&home.join(".claude.json"), "oauthAccount")
+        })
+}
+
+fn codex_auth_material_detected(home: Option<&Path>, api_key_present: bool) -> bool {
+    api_key_present || home.is_some_and(|home| home.join(".codex/auth.json").is_file())
+}
+
+fn detect_auth_material(flavor: AcpFlavor) -> bool {
     let home = home_dir();
     match flavor {
-        AcpFlavor::ClaudeCode => {
-            has_non_empty_env("ANTHROPIC_API_KEY")
-                || home.as_ref().is_some_and(|h| {
-                    h.join(".claude/.credentials.json").is_file()
-                        || json_file_has_key(&h.join(".claude.json"), "oauthAccount")
-                })
-        }
+        AcpFlavor::ClaudeCode => claude_code_auth_material_detected(
+            home.as_deref(),
+            has_non_empty_env("ANTHROPIC_API_KEY"),
+        ),
         AcpFlavor::Codex => {
-            has_non_empty_env("OPENAI_API_KEY")
-                || home
-                    .as_ref()
-                    .is_some_and(|h| h.join(".codex/auth.json").is_file())
+            codex_auth_material_detected(home.as_deref(), has_non_empty_env("OPENAI_API_KEY"))
         }
         AcpFlavor::GeminiCli => {
             has_non_empty_env("GEMINI_API_KEY")
@@ -290,14 +304,7 @@ fn detect_authenticated(flavor: AcpFlavor) -> bool {
                         || h.join(".config/grok/auth.json").is_file()
                 })
         }
-        AcpFlavor::Antigravity => {
-            has_non_empty_env("ANTIGRAVITY_API_KEY")
-                || has_non_empty_env("ANTIGRAVITY_AUTH_CODE")
-                || home.as_ref().is_some_and(|h| {
-                    h.join(".gemini/antigravity").is_dir()
-                        || h.join(".config/antigravity/auth.json").is_file()
-                })
-        }
+        AcpFlavor::Antigravity => false,
         AcpFlavor::Muse => {
             has_non_empty_env("MUSE_API_KEY")
                 || home.as_ref().is_some_and(|h| {
@@ -313,6 +320,17 @@ fn detect_authenticated(flavor: AcpFlavor) -> bool {
                 })
         }
         _ => false,
+    }
+}
+
+fn detect_cli_auth_status(flavor: AcpFlavor) -> CliAuthStatus {
+    if flavor == AcpFlavor::Antigravity {
+        return CliAuthStatus::ManagedByCli;
+    }
+    if detect_auth_material(flavor) {
+        CliAuthStatus::AuthMaterialDetected
+    } else {
+        CliAuthStatus::NotDetected
     }
 }
 
@@ -341,12 +359,12 @@ pub fn detect_cli_subscriptions() -> Vec<CliSubscriptionStatus> {
         .map(|spec| {
             let binary_path = resolve_binary_path(spec.binary);
             let version = binary_path.as_deref().and_then(probe_cli_version);
-            let authenticated = detect_authenticated(spec.flavor);
+            let auth_status = detect_cli_auth_status(spec.flavor);
             CliSubscriptionStatus {
                 spec,
                 binary_path,
                 version,
-                authenticated,
+                auth_status,
             }
         })
         .collect()
@@ -444,15 +462,13 @@ pub fn build_cli_invocation(
             stdin_payload: None,
         },
         AcpFlavor::Antigravity => {
-            let mut args = vec![
-                "--output-format".to_owned(),
-                "stream-json".to_owned(),
-            ];
+            let mut args = vec!["--output-format".to_owned(), "stream-json".to_owned()];
             if !model.trim().is_empty() && model != "default" {
                 args.push("--model".to_owned());
                 args.push(model.to_owned());
             }
-            args.push(format!("-p={prompt}"));
+            args.push("-p".to_owned());
+            args.push(prompt.to_owned());
             CliInvocation {
                 protocol: CliProtocol::AntigravityStreamJson,
                 bin: "agy".to_owned(),
@@ -1166,5 +1182,48 @@ impl AgentRuntime for AcpCliRuntime {
             input_tokens: 0,
             output_tokens: 0,
         })
+    }
+}
+
+#[cfg(test)]
+mod subscription_auth_tests {
+    use super::*;
+
+    #[test]
+    fn claude_code_oauth_session_is_detected_without_an_api_key() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".claude")).unwrap();
+        std::fs::write(
+            home.path().join(".claude/.credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"fixture-token"}}"#,
+        )
+        .unwrap();
+
+        assert!(claude_code_auth_material_detected(Some(home.path()), false));
+        assert!(claude_code_auth_material_detected(None, true));
+        assert!(!claude_code_auth_material_detected(None, false));
+    }
+
+    #[test]
+    fn codex_cli_session_is_detected_without_an_api_key() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".codex")).unwrap();
+        std::fs::write(
+            home.path().join(".codex/auth.json"),
+            r#"{"tokens":{"access_token":"fixture-token"}}"#,
+        )
+        .unwrap();
+
+        assert!(codex_auth_material_detected(Some(home.path()), false));
+        assert!(codex_auth_material_detected(None, true));
+        assert!(!codex_auth_material_detected(None, false));
+    }
+
+    #[test]
+    fn antigravity_auth_state_is_deferred_to_its_official_keyring_managed_cli() {
+        assert_eq!(
+            detect_cli_auth_status(AcpFlavor::Antigravity),
+            CliAuthStatus::ManagedByCli
+        );
     }
 }

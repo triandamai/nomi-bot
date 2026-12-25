@@ -52,7 +52,10 @@ async fn local_hash_embedding_is_deterministic_normalized_and_semantic() {
     let v1 = embedder.embed("rust async streaming client").await.unwrap();
     let v2 = embedder.embed("rust async streaming client").await.unwrap();
     let v_similar = embedder.embed("rust async streaming server").await.unwrap();
-    let v_other = embedder.embed("chocolate banana pancake recipe").await.unwrap();
+    let v_other = embedder
+        .embed("chocolate banana pancake recipe")
+        .await
+        .unwrap();
     let v_empty = embedder.embed("   ").await.unwrap();
 
     assert_eq!(v1, v2);
@@ -323,7 +326,9 @@ async fn gemini_streams_text_function_call_and_usage() {
     );
 
     Mock::given(method("POST"))
-        .and(path("/v1beta/models/gemini-2.5-flash:streamGenerateContent"))
+        .and(path(
+            "/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+        ))
         .and(query_param("alt", "sse"))
         .and(header("x-goog-api-key", "test-gemini-key"))
         .respond_with(
@@ -344,13 +349,62 @@ async fn gemini_streams_text_function_call_and_usage() {
     assert_eq!(resp.stop_reason, StopReason::ToolUse);
     assert_eq!(resp.input_tokens, 55);
     assert_eq!(resp.output_tokens, 14);
-    assert!(resp.content.contains(&LlmContentBlock::Thinking("reasoning".to_string())));
-    assert!(resp.content.contains(&LlmContentBlock::Text("Checking ".to_string())));
-    assert!(resp.content.contains(&LlmContentBlock::Text("Osaka.".to_string())));
+    assert!(resp
+        .content
+        .contains(&LlmContentBlock::Thinking("reasoning".to_string())));
+    assert!(resp
+        .content
+        .contains(&LlmContentBlock::Text("Checking ".to_string())));
+    assert!(resp
+        .content
+        .contains(&LlmContentBlock::Text("Osaka.".to_string())));
     let tool_calls = resp.tool_uses();
     assert_eq!(tool_calls.len(), 1);
     assert_eq!(tool_calls[0].1, "get_weather");
     assert_eq!(tool_calls[0].2, &json!({"city": "Osaka"}));
+}
+
+#[tokio::test]
+async fn provider_factory_routes_ollama_and_lm_studio_to_local_compatible_endpoint() {
+    for (id, label, kind) in [
+        ("ollama", "Ollama", ProviderKind::Ollama),
+        ("lm-studio", "LM Studio", ProviderKind::OpenAiCompatible),
+    ] {
+        let server = MockServer::start().await;
+        let sse_body =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"local ok\"},\"finish_reason\":\"stop\"}]}\n\n\
+             data: [DONE]\n\n";
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let config = ProviderConfig {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            kind,
+            base_url: format!("{}/v1", server.uri()),
+            default_model: "local-model".to_owned(),
+            api_key_secret: None,
+            api_key_inline: None,
+            enabled: true,
+        };
+        let provider = build_provider_from_config(&config, None).unwrap();
+        let response = collect_stream(provider.complete_stream(sample_request()).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            response.content,
+            vec![LlmContentBlock::Text("local ok".to_owned())],
+            "{label} should use its configured local endpoint without an API key"
+        );
+    }
 }
 
 #[tokio::test]

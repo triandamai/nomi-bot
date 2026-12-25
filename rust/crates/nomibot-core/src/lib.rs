@@ -17,7 +17,8 @@ pub mod workflow_graph;
 
 pub use command::{
     Command, CommandEnvelope, CommandOutcome, CommandResult, CURRENT_COMMAND_SCHEMA_VERSION,
-    LEGACY_COMMAND_SCHEMA_VERSION, MAX_MESSAGE_LEN, MAX_PROJECT_CONTEXT_LEN,
+    LEGACY_COMMAND_SCHEMA_VERSION, MAX_ARTIFACT_CONTENT_BYTES, MAX_MESSAGE_LEN,
+    MAX_PROJECT_CONTEXT_LEN,
 };
 pub use compaction::{
     compact_tool_results, conversation_chars, CompactionBlock, CompactionMessage, CompactionRole,
@@ -30,8 +31,8 @@ pub use content_blocks::{
 };
 pub use error::CoreError;
 pub use event::{
-    ConnectionState, DomainEvent, DomainEventEnvelope, CURRENT_EVENT_SCHEMA_VERSION,
-    LEGACY_EVENT_SCHEMA_VERSION, LiveFilter, LiveNotification,
+    ConnectionState, DomainEvent, DomainEventEnvelope, LiveFilter, LiveNotification,
+    CURRENT_EVENT_SCHEMA_VERSION, LEGACY_EVENT_SCHEMA_VERSION,
 };
 pub use model::*;
 pub use plugin_manifest::{
@@ -44,7 +45,8 @@ pub use reducer::{
     promises_work, rank_scout_today, should_retrieve_memories, ToolPermissionOutcome,
 };
 pub use snapshot::{
-    AgentListSnapshot, AgentStatusSummary, ChannelListSnapshot, ConversationSnapshot,
+    AgentListSnapshot, AgentStatusSummary, ArtifactApprovalListSnapshot, ArtifactDetailSnapshot,
+    ArtifactListSnapshot, ArtifactVersionSnapshot, ChannelListSnapshot, ConversationSnapshot,
     DepartmentDetailSnapshot, DepartmentListSnapshot, HostStatusSnapshot, InstalledPluginView,
     MemoryExplorerSnapshot, OrganizationListSnapshot, PluginsStudioSnapshot, ProjectDetailSnapshot,
     ProjectListSnapshot, RoutineRunView, ScoutDashboardSnapshot, SnapshotData, SnapshotQuery,

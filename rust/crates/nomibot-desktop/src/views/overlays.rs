@@ -2,6 +2,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString};
 use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, IconName};
+use nomibot_agent::CliAuthStatus;
 use nomibot_core::{AcpFlavor, AgentRuntimeKind};
 
 use crate::ds::blocks::nv_agent_shape;
@@ -783,7 +784,10 @@ impl NomiBotApp {
                         .cli_subscriptions
                         .iter()
                         .find(|s| s.spec.flavor == fl)
-                        .is_some_and(|s| s.binary_path.is_some() && s.authenticated),
+                        .is_some_and(|s| {
+                            s.binary_path.is_some()
+                                && s.auth_status == CliAuthStatus::AuthMaterialDetected
+                        }),
                     ModelPickerProvider::Api(_) => false,
                 };
                 let label = prov.label();

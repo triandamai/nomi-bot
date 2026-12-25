@@ -59,28 +59,32 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 ## Phase 3 — Provider ecosystem
 
-**Status: Not started.** Reuse provider/runtime interfaces; add missing account/model distinctions.
+**Status: Complete locally; live provider verification remains for maintainers.** The provider/account/model/runtime boundary and secret contract are documented in ADRs 0007, 0009 and 0010; model-discovery scope is clarified by ADR 0012. Multi-account persistence and account IDs are supported by Rust storage/commands; the legacy desktop editor remains one configured account per provider family, with a full multi-account selector tracked in Phase 7.
 
-- [ ] P3.1 Inventory existing provider implementations and authentication storage.
-- [ ] P3.2 Model Provider, ProviderAccount, Model and Runtime separately; define secret redaction/encryption contracts.
-- [ ] P3.3 Verify Anthropic, OpenAI, Gemini, OpenAI-compatible, Ollama and LM Studio paths.
-- [ ] P3.4 Verify supported Claude Code and Codex authentication/runtime flows; test Antigravity only where officially supported.
-- [ ] P3.5 Add capability discovery, connection health, model selection and error/retry tests.
-- [ ] P3.6 Document subscription-vs-API access and provider terms; never bypass authentication or usage restrictions.
+- [x] P3.1 Inventory existing provider implementations and authentication storage.
+- [x] P3.2 Model Provider, ProviderAccount, Model and Runtime separately; define secret redaction/encryption contracts.
+- [x] P3.3 Verify Anthropic, OpenAI, Gemini, OpenAI-compatible, Ollama and LM Studio protocol paths with mocked HTTP tests.
+- [x] P3.4 Verify documented Claude Code and Codex authentication/runtime flows; test Antigravity against official CLI documentation and mock invocation only.
+- [x] P3.5 Add provider model discovery, endpoint/runtime health signals, model selection and error/retry tests. Feature-level capability negotiation moves to Phase 4 under ADR 0012 to avoid inferring support from model names.
+- [x] P3.6 Document subscription-vs-API access and provider terms; never bypass authentication or usage restrictions.
 
-**Exit criteria:** user-owned account/runtime connections are separate from provider/model identity; credentials stay private; capability and auth state are surfaced accurately.
+**Exit criteria:** provider accounts, runtime identity, and model identity are separate; credentials stay in protected host storage; model catalogs, retries, and local auth signals are explicit without claiming provider-side validation. Provider feature capabilities are negotiated by Phase 4 adapters, not guessed from model names.
 
 ## Phase 4 — Capability and artifact system
 
-**Status: Not started.**
+**Status: In progress.** P4.1–P4.6 now include durable artifacts, human review records, and bounded engine command/snapshot access. Participant IDs are still caller-supplied rather than bound to authenticated host sessions; preview/export metadata, role policy, and client presentation remain open.
 
-- [ ] P4.1 Define the Rust capability registry over existing tool/plugin/MCP/skill infrastructure.
-- [ ] P4.2 Map initial capability IDs: `code.execute`, `code.repository`, `research.web`, `document.create`, `presentation.create`, `image.generate`, `video.generate`, `audio.generate`, `media.edit`, `browser.automate`.
-- [ ] P4.3 Add artifact metadata, storage references, ownership, versions, provenance and input/output relationships.
-- [ ] P4.4 Keep binary assets outside the event log; add preview, approval and export metadata.
-- [ ] P4.5 Add permission/isolation tests and artifact version/provenance tests.
+- [x] P4.1 Define the Rust capability registry over existing tool/plugin/MCP/skill infrastructure. Explicit trusted bindings are in ADR 0013.
+- [x] P4.2 Add the initial capability ID vocabulary: `code.execute`, `code.repository`, `research.web`, `document.create`, `presentation.create`, `image.generate`, `video.generate`, `audio.generate`, `media.edit`, `browser.automate`. Unbacked IDs correctly report unavailable until adapters exist.
+- [x] P4.3 Add artifact metadata, storage references, project ownership, immutable versions, provenance and input relationships. Schema v6 stores metadata and emits metadata events; see ADR 0014.
+- [x] P4.4 Keep binary assets outside the event log using content-addressed files and verify hashes on reads. Preview/export metadata remain open.
+- [x] P4.5a Persist one human review request per artifact version; only a distinct human project member may resolve it. Record request and decision events without review-note contents; see ADR 0015. This is storage/domain support only, not yet a user-facing approval workflow.
+- [ ] P4.5b Add preview and export metadata.
+- [x] P4.6 Require project participation for artifact creation, revision, listing, metadata reads and content reads; test denial for nonparticipants.
+- [ ] P4.7 Define role-specific access/approval policy and complete artifact crash-recovery/orphan-blob tests.
+- [x] P4.8 Surface artifact create/revision/content-download and review request/resolution through versioned engine commands; expose project/artifact/version/review snapshots. Binary commands are bounded at 4 MiB. Participant IDs are validated against project membership but remain caller supplied; trusted identity binding is required before exposing this over remote clients.
 
-**Exit criteria:** agents can produce durable, reviewable artifacts with safe binary storage and traceable lineage.
+**Exit criteria:** agents can produce durable, reviewable artifacts with safe binary storage and traceable lineage; authenticated commands expose review, preview, and export workflows.
 
 ## Phase 5 — Creative Studio
 
@@ -93,17 +97,17 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 **Exit criteria:** a Studio project can create, revise, preview, approve and export one of each initial artifact category; no provider keys in prompts/logs/events.
 
-## Phase 6 — Internal Nomi organization
+## Phase 6 — Community-ready reference organization
 
-**Status: Not started.**
+**Status: Not started.** The milestone is for every user-created organization, not a privileged internal Nomi team. See ADR 0011. The current PolyForm Noncommercial license does not grant unrestricted commercial use; licensing and contributor provenance require a separate maintainer decision before making broader licensing claims.
 
-- [ ] P6.1 Create Engineering, Product, Creative and Marketing departments with versioned agent and crew definitions.
-- [ ] P6.2 Create “Build Nomi” project and backlog/review/test/document/release workflow.
-- [ ] P6.3 Create “Market Nomi” project with research, positioning, presentation, video and campaign tasks.
-- [ ] P6.4 Share project context and artifacts only via explicit participant and policy scopes.
-- [ ] P6.5 Run a restart-resilient end-to-end demonstration of engineering, creative and marketing teams collaborating.
+- [ ] P6.1 Provide an optional, removable reference organization with example Engineering, Product, Creative and Marketing departments and versioned agent/crew templates.
+- [ ] P6.2 Provide reusable “Build a product” and “Launch a product” example projects, including backlog, review, research, presentation, video and campaign work.
+- [ ] P6.3 Verify the same capabilities work for user-created organizations without maintainer-only flags, seeded credentials or private account access.
+- [ ] P6.4 Share project context and artifacts only through explicit participant and policy scopes; imported examples inherit no credentials, memory or permissions.
+- [ ] P6.5 Run a restart-resilient end-to-end demonstration using disposable local data and user-owned provider accounts.
 
-**Exit criteria:** the mission's cross-team demo is recorded with real task/execution/artifact state and approval history.
+**Exit criteria:** any user can create an organization, optionally load the reference templates, and run the cross-team demo with their own accounts; no internal-only path is required.
 
 ## Phase 7 — Unified product interface
 

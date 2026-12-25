@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 4;
+pub const CURRENT_SCHEMA_VERSION: i32 = 7;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -516,6 +516,135 @@ CREATE TABLE IF NOT EXISTS execution_operation_receipts (
 );
 "#;
 
+const MIGRATION_V5: &str = r#"
+CREATE TABLE IF NOT EXISTS providers (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    default_model TEXT NOT NULL,
+    api_key_secret TEXT,
+    api_key_inline TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE provider_accounts (
+    id TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    default_model_id TEXT NOT NULL,
+    auth_method TEXT NOT NULL CHECK (auth_method IN ('none', 'credential_reference')),
+    credential_ref TEXT,
+    legacy_inline_credential TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+
+INSERT INTO provider_accounts (
+    id, provider_id, label, base_url, default_model_id, auth_method,
+    credential_ref, legacy_inline_credential, enabled
+)
+SELECT
+    id,
+    kind,
+    label,
+    base_url,
+    default_model,
+    CASE
+        WHEN NULLIF(trim(api_key_secret), '') IS NOT NULL
+          OR NULLIF(trim(api_key_inline), '') IS NOT NULL
+        THEN 'credential_reference'
+        ELSE 'none'
+    END,
+    COALESCE(
+        NULLIF(trim(api_key_secret), ''),
+        CASE
+            WHEN NULLIF(trim(api_key_inline), '') IS NOT NULL THEN 'provider:' || id
+            ELSE NULL
+        END
+    ),
+    NULLIF(trim(api_key_inline), ''),
+    enabled
+FROM providers;
+
+DROP TABLE providers;
+CREATE INDEX idx_provider_accounts_provider ON provider_accounts(provider_id, enabled);
+"#;
+
+const MIGRATION_V6: &str = r#"
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL,
+    owner_kind TEXT NOT NULL CHECK (owner_kind IN ('organization_member', 'agent')),
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (
+        kind IN ('code', 'document', 'presentation', 'image', 'video', 'audio',
+                 'social_content', 'campaign', 'other')
+    ),
+    current_version INTEGER NOT NULL CHECK (current_version > 0),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_artifacts_project_updated
+    ON artifacts(project_id, updated_at_ms DESC, id);
+
+CREATE TABLE IF NOT EXISTS artifact_versions (
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    version_number INTEGER NOT NULL CHECK (version_number > 0),
+    storage_key TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+    size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+    provenance_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, version_number)
+);
+
+CREATE TABLE IF NOT EXISTS artifact_inputs (
+    artifact_id TEXT NOT NULL,
+    version_number INTEGER NOT NULL,
+    input_artifact_id TEXT NOT NULL,
+    input_version INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, version_number, input_artifact_id, input_version),
+    FOREIGN KEY (artifact_id, version_number)
+        REFERENCES artifact_versions(artifact_id, version_number) ON DELETE CASCADE,
+    FOREIGN KEY (input_artifact_id, input_version)
+        REFERENCES artifact_versions(artifact_id, version_number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_artifact_inputs_source
+    ON artifact_inputs(input_artifact_id, input_version);
+"#;
+
+const MIGRATION_V7: &str = r#"
+CREATE TABLE IF NOT EXISTS artifact_approvals (
+    id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL,
+    version_number INTEGER NOT NULL,
+    requester_id TEXT NOT NULL,
+    requester_kind TEXT NOT NULL CHECK (requester_kind IN ('organization_member', 'agent')),
+    requested_at_ms INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    reviewer_id TEXT,
+    decision_note TEXT,
+    resolved_at_ms INTEGER,
+    FOREIGN KEY (artifact_id, version_number)
+        REFERENCES artifact_versions(artifact_id, version_number) ON DELETE CASCADE,
+    CHECK (
+        (status = 'pending' AND reviewer_id IS NULL AND decision_note IS NULL AND resolved_at_ms IS NULL)
+        OR
+        (status IN ('approved', 'rejected') AND reviewer_id IS NOT NULL AND resolved_at_ms IS NOT NULL)
+    )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_artifact_approvals_one_request_per_version
+    ON artifact_approvals(artifact_id, version_number);
+CREATE INDEX IF NOT EXISTS idx_artifact_approvals_artifact_requested
+    ON artifact_approvals(artifact_id, version_number, requested_at_ms, id);
+"#;
+
 pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
     let mut version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -594,6 +723,50 @@ pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
         tx.execute_batch(MIGRATION_V4)
             .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
         tx.pragma_update(None, "user_version", 4).map_err(|e| {
+            CoreError::runtime(format!("Could not update schema version: {e}"), false)
+        })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+        version = 4;
+    }
+
+    if version < 5 {
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        tx.execute_batch(MIGRATION_V5)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        tx.pragma_update(None, "user_version", 5).map_err(|e| {
+            CoreError::runtime(format!("Could not update schema version: {e}"), false)
+        })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+        version = 5;
+    }
+
+    if version < 6 {
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        tx.execute_batch(MIGRATION_V6)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        tx.pragma_update(None, "user_version", 6).map_err(|e| {
+            CoreError::runtime(format!("Could not update schema version: {e}"), false)
+        })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+    }
+
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| CoreError::runtime(format!("Could not read database version: {e}"), false))?;
+    if version < 7 {
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        tx.execute_batch(MIGRATION_V7)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        tx.pragma_update(None, "user_version", 7).map_err(|e| {
             CoreError::runtime(format!("Could not update schema version: {e}"), false)
         })?;
         tx.commit()

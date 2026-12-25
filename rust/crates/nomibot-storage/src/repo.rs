@@ -1,7 +1,7 @@
 use crate::database::Storage;
 use crate::vector::{cosine_similarity, decode_embedding, encode_embedding, rrf_score};
 use nomibot_core::*;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -28,6 +28,25 @@ fn enum_to_str<T: serde::Serialize>(val: &T) -> String {
 
 fn str_to_enum<T: serde::de::DeserializeOwned + Default>(s: &str) -> T {
     serde_json::from_value(Value::String(s.to_owned())).unwrap_or_default()
+}
+
+fn provider_account_from_row(row: &Row<'_>) -> rusqlite::Result<ProviderAccount> {
+    let id: String = row.get(0)?;
+    let provider_id: String = row.get(1)?;
+    let auth_method: String = row.get(5)?;
+    let credential_ref: Option<String> = row.get(6)?;
+    let has_legacy_credential: Option<String> = row.get(7)?;
+    Ok(ProviderAccount {
+        id: id.clone(),
+        provider_id: str_to_enum(&provider_id),
+        label: row.get(2)?,
+        base_url: row.get(3)?,
+        default_model_id: row.get(4)?,
+        auth_method: str_to_enum(&auth_method),
+        credential_ref: credential_ref
+            .or_else(|| has_legacy_credential.map(|_| format!("provider:{id}"))),
+        enabled: row.get::<_, i32>(8)? != 0,
+    })
 }
 
 pub(crate) fn append_event_to_connection(
@@ -1041,50 +1060,216 @@ impl Storage {
 
     // ── Providers ────────────────────────────────────────────────────────────
     pub fn upsert_provider(&self, p: &ProviderConfig) -> Result<(), CoreError> {
+        let has_inline = p
+            .api_key_inline
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        let credential_ref = p
+            .api_key_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|reference| !reference.is_empty())
+            .map(str::to_owned)
+            .or_else(|| has_inline.then(|| format!("provider:{}", p.id)));
+        let account = ProviderAccount {
+            id: p.id.clone(),
+            provider_id: p.kind,
+            label: p.label.clone(),
+            base_url: p.base_url.clone(),
+            default_model_id: p.default_model.clone(),
+            auth_method: if credential_ref.is_some() {
+                ProviderAuthMethod::CredentialReference
+            } else {
+                ProviderAuthMethod::None
+            },
+            credential_ref,
+            enabled: p.enabled,
+        };
+        self.upsert_provider_account(&account)
+    }
+
+    pub fn upsert_provider_account(&self, account: &ProviderAccount) -> Result<(), CoreError> {
+        if account.id.trim().is_empty() {
+            return Err(CoreError::validation(
+                Some("id"),
+                "Provider account ID cannot be empty.",
+            ));
+        }
+        if account.label.trim().is_empty() {
+            return Err(CoreError::validation(
+                Some("label"),
+                "Provider account label cannot be empty.",
+            ));
+        }
+        if account.default_model_id.trim().is_empty() {
+            return Err(CoreError::validation(
+                Some("default_model_id"),
+                "Provider account default model cannot be empty.",
+            ));
+        }
+        let credential_ref = account
+            .credential_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|reference| !reference.is_empty())
+            .map(str::to_owned);
+        if account.auth_method == ProviderAuthMethod::CredentialReference
+            && credential_ref.is_none()
+        {
+            return Err(CoreError::validation(
+                Some("credential_ref"),
+                "Credential-reference authentication requires a credential reference.",
+            ));
+        }
+        let auth_method = if credential_ref.is_some() {
+            ProviderAuthMethod::CredentialReference
+        } else {
+            account.auth_method
+        };
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO providers (id, label, kind, base_url, default_model, api_key_secret, api_key_inline, enabled)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+                "INSERT INTO provider_accounts (
+                    id, provider_id, label, base_url, default_model_id, auth_method,
+                    credential_ref, legacy_inline_credential, enabled
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,?8)
                  ON CONFLICT(id) DO UPDATE SET
-                   label=excluded.label, kind=excluded.kind, base_url=excluded.base_url,
-                   default_model=excluded.default_model, api_key_secret=excluded.api_key_secret,
-                   api_key_inline=COALESCE(excluded.api_key_inline, providers.api_key_inline),
+                   provider_id=excluded.provider_id, label=excluded.label,
+                   base_url=excluded.base_url, default_model_id=excluded.default_model_id,
+                   auth_method=excluded.auth_method, credential_ref=excluded.credential_ref,
+                   legacy_inline_credential=NULL,
                    enabled=excluded.enabled",
-                params![p.id, p.label, enum_to_str(&p.kind), p.base_url, p.default_model, p.api_key_secret, p.api_key_inline, p.enabled as i32],
+                params![
+                    account.id,
+                    enum_to_str(&account.provider_id),
+                    account.label,
+                    account.base_url,
+                    account.default_model_id,
+                    enum_to_str(&auth_method),
+                    credential_ref,
+                    account.enabled as i32,
+                ],
             )
-            .map_err(|e| CoreError::runtime(format!("Could not save provider: {e}"), false))?;
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not save provider account: {e}"), false)
+            })?;
+            Ok(())
+        })
+    }
+
+    pub fn get_provider_account(&self, id: &str) -> Result<Option<ProviderAccount>, CoreError> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT id, provider_id, label, base_url, default_model_id, auth_method,
+                        credential_ref, legacy_inline_credential, enabled
+                 FROM provider_accounts WHERE id = ?1",
+                params![id],
+                provider_account_from_row,
+            )
+            .optional()
+            .map_err(|error| {
+                CoreError::runtime(format!("Could not read provider account: {error}"), false)
+            })
+        })
+    }
+
+    pub fn list_provider_accounts(&self) -> Result<Vec<ProviderAccount>, CoreError> {
+        self.with_conn(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT id, provider_id, label, base_url, default_model_id, auth_method,
+                            credential_ref, legacy_inline_credential, enabled
+                     FROM provider_accounts ORDER BY label ASC, id ASC",
+                )
+                .map_err(|error| {
+                    CoreError::runtime(format!("Could not list provider accounts: {error}"), false)
+                })?;
+            let rows = statement
+                .query_map([], provider_account_from_row)
+                .map_err(|error| {
+                    CoreError::runtime(format!("Could not read provider accounts: {error}"), false)
+                })?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|error| {
+                CoreError::runtime(
+                    format!("Could not decode provider accounts: {error}"),
+                    false,
+                )
+            })
+        })
+    }
+
+    /// Reads legacy inline credentials only for migration into the injected SecretStore.
+    pub fn legacy_provider_credentials_for_migration(
+        &self,
+    ) -> Result<Vec<(String, String)>, CoreError> {
+        self.with_conn(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT id, credential_ref, legacy_inline_credential
+                     FROM provider_accounts
+                     WHERE legacy_inline_credential IS NOT NULL
+                       AND trim(legacy_inline_credential) <> ''",
+                )
+                .map_err(|error| {
+                    CoreError::runtime(
+                        format!("Could not inspect legacy provider credentials: {error}"),
+                        false,
+                    )
+                })?;
+            let rows = statement
+                .query_map([], |row| {
+                    let id: String = row.get(0)?;
+                    let reference: Option<String> = row.get(1)?;
+                    let value: String = row.get(2)?;
+                    Ok((reference.unwrap_or_else(|| format!("provider:{id}")), value))
+                })
+                .map_err(|error| {
+                    CoreError::runtime(
+                        format!("Could not read legacy provider credentials: {error}"),
+                        false,
+                    )
+                })?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|error| {
+                CoreError::runtime(
+                    format!("Could not decode legacy provider credentials: {error}"),
+                    false,
+                )
+            })
+        })
+    }
+
+    /// Clears legacy inline values after the host has copied them into SecretStore.
+    pub fn clear_legacy_provider_credentials(&self) -> Result<(), CoreError> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE provider_accounts
+                 SET credential_ref = COALESCE(NULLIF(trim(credential_ref), ''), 'provider:' || id),
+                     auth_method = 'credential_reference',
+                     legacy_inline_credential = NULL
+                 WHERE legacy_inline_credential IS NOT NULL",
+                [],
+            )
+            .map_err(|error| {
+                CoreError::runtime(
+                    format!("Could not clear legacy provider credentials: {error}"),
+                    false,
+                )
+            })?;
             Ok(())
         })
     }
 
     pub fn list_providers(&self) -> Result<Vec<ProviderConfig>, CoreError> {
-        self.with_conn(|conn| {
-            let mut stmt = conn
-                .prepare("SELECT id, label, kind, base_url, default_model, api_key_secret, api_key_inline, enabled FROM providers ORDER BY label ASC")
-                .map_err(|e| CoreError::runtime(format!("Could not list providers: {e}"), false))?;
-            let rows = stmt
-                .query_map([], |r| {
-                    let k: String = r.get(2)?;
-                    Ok(ProviderConfig {
-                        id: r.get(0)?,
-                        label: r.get(1)?,
-                        kind: str_to_enum(&k),
-                        base_url: r.get(3)?,
-                        default_model: r.get(4)?,
-                        api_key_secret: r.get(5)?,
-                        api_key_inline: r.get(6)?,
-                        enabled: r.get::<_, i32>(7)? != 0,
-                    })
-                })
-                .map_err(|e| CoreError::runtime(format!("Could not read providers: {e}"), false))?;
-            Ok(rows.flatten().collect())
-        })
+        Ok(self
+            .list_provider_accounts()?
+            .into_iter()
+            .map(ProviderConfig::from)
+            .collect())
     }
 
     pub fn delete_provider(&self, id: &str) -> Result<bool, CoreError> {
         self.with_conn(|conn| {
             Ok(conn
-                .execute("DELETE FROM providers WHERE id = ?1", params![id])
+                .execute("DELETE FROM provider_accounts WHERE id = ?1", params![id])
                 .unwrap_or(0)
                 > 0)
         })

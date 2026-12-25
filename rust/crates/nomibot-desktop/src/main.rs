@@ -31,7 +31,6 @@ pub struct NomiBotApp {
     pub memory_input: Entity<InputState>,
     pub provider_model_input: Entity<InputState>,
     pub provider_key_input: Entity<InputState>,
-    pub antigravity_code_input: Entity<InputState>,
     pub showcase_list: ListState,
     pub chat_list: ListState,
     pub last_chat_key: String,
@@ -80,15 +79,9 @@ impl NomiBotApp {
         });
         let provider_key_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Paste API key (stored in memory secret store)")
+                .placeholder("Paste API key (saved in OS credential manager)")
                 .masked(true)
         });
-        let antigravity_code_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Paste auth code after Antigravity sign-in…")
-                .masked(true)
-        });
-
         let sub_auth_email = cx.subscribe_in(
             &auth_email_input,
             window,
@@ -145,16 +138,6 @@ impl NomiBotApp {
             },
         );
 
-        let sub_agy_code = cx.subscribe_in(
-            &antigravity_code_input,
-            window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { secondary: false } = ev {
-                    this.submit_antigravity_auth_code(window, cx);
-                }
-            },
-        );
-
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -185,7 +168,6 @@ impl NomiBotApp {
             memory_input,
             provider_model_input,
             provider_key_input,
-            antigravity_code_input,
             showcase_list: ListState::new(0, ListAlignment::Top, px(220.0)),
             chat_list: ListState::new(0, ListAlignment::Bottom, px(220.0)),
             last_chat_key: String::new(),
@@ -202,7 +184,6 @@ impl NomiBotApp {
                 sub_cmd,
                 sub_memory,
                 sub_new_crew,
-                sub_agy_code,
             ],
         }
     }
@@ -269,19 +250,6 @@ impl NomiBotApp {
         cx.notify();
     }
 
-    pub fn submit_antigravity_auth_code(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let code = self.antigravity_code_input.read(cx).value().to_string();
-        if self.state.save_antigravity_auth_code(&code) {
-            self.antigravity_code_input
-                .update(cx, |s, cx| s.set_value("", window, cx));
-        }
-        cx.notify();
-    }
-
     pub fn open_model_picker_dialog(&mut self, cx: &mut Context<Self>) {
         self.state.open_model_picker();
         let prov = self.state.model_picker_provider;
@@ -313,12 +281,7 @@ impl NomiBotApp {
         force: bool,
         cx: &mut Context<Self>,
     ) {
-        if !force
-            && matches!(
-                self.state.model_picker_cache.get(&provider),
-                Some(state::ModelFetchState::Loading | state::ModelFetchState::Loaded(_))
-            )
-        {
+        if !self.state.should_fetch_model_catalog(provider, force) {
             return;
         }
         self.state

@@ -1,9 +1,12 @@
 use crate::content_blocks::SubagentStep;
-use crate::model::{AgentPhase, ExecutionAttemptStatus, TaskAssignee, TaskStatus};
+use crate::model::{
+    AgentPhase, ArtifactApprovalDecision, ArtifactInput, ArtifactKind, ArtifactProvenance,
+    ExecutionAttemptStatus, ParticipantKind, TaskAssignee, TaskStatus,
+};
 use serde::{Deserialize, Serialize};
 
 pub const LEGACY_EVENT_SCHEMA_VERSION: u16 = 1;
-pub const CURRENT_EVENT_SCHEMA_VERSION: u16 = 4;
+pub const CURRENT_EVENT_SCHEMA_VERSION: u16 = 6;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DomainEventEnvelope {
@@ -70,6 +73,37 @@ pub enum DomainEvent {
     ProjectMemberAdded {
         project_id: String,
         member_id: String,
+    },
+    ArtifactCreated {
+        artifact_id: String,
+        project_id: String,
+        owner_id: String,
+        owner_kind: ParticipantKind,
+        title: String,
+        kind: ArtifactKind,
+    },
+    ArtifactVersionCreated {
+        artifact_id: String,
+        version: u64,
+        media_type: String,
+        sha256: String,
+        size_bytes: u64,
+        provenance: ArtifactProvenance,
+        input_artifacts: Vec<ArtifactInput>,
+    },
+    ArtifactApprovalRequested {
+        approval_id: String,
+        artifact_id: String,
+        version: u64,
+        requester_id: String,
+        requester_kind: ParticipantKind,
+    },
+    ArtifactApprovalResolved {
+        approval_id: String,
+        artifact_id: String,
+        version: u64,
+        reviewer_id: String,
+        decision: ArtifactApprovalDecision,
     },
     TaskCreated {
         task_id: String,

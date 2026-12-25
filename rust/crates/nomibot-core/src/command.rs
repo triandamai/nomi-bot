@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 pub const MAX_MESSAGE_LEN: usize = 32_000;
 pub const LEGACY_COMMAND_SCHEMA_VERSION: u16 = 1;
-pub const CURRENT_COMMAND_SCHEMA_VERSION: u16 = 3;
+pub const CURRENT_COMMAND_SCHEMA_VERSION: u16 = 4;
 pub const MAX_TASK_TITLE_LEN: usize = 200;
 pub const MAX_TASK_DESCRIPTION_LEN: usize = 20_000;
 
@@ -39,7 +39,10 @@ impl CommandEnvelope {
         if self.schema_version == 0 || self.schema_version > CURRENT_COMMAND_SCHEMA_VERSION {
             return Err(CoreError::validation(
                 Some("schema_version"),
-                format!("Unsupported command schema version {}.", self.schema_version),
+                format!(
+                    "Unsupported command schema version {}.",
+                    self.schema_version
+                ),
             ));
         }
         let minimum_schema_version = self.command.minimum_schema_version();
@@ -50,7 +53,10 @@ impl CommandEnvelope {
             ));
         }
         if self.command_id.trim().is_empty() {
-            return Err(CoreError::validation(Some("command_id"), "Command ID is required."));
+            return Err(CoreError::validation(
+                Some("command_id"),
+                "Command ID is required.",
+            ));
         }
         self.command.validate()
     }
@@ -67,30 +73,89 @@ pub struct CommandOutcome {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CommandResult {
     Ack,
-    Created { id: String },
-    Revision { revision: u64 },
-    MessageQueued { message_id: String, queue_item_id: String, thread_id: String },
-    PairingCode { code: String, expires_at_ms: u64 },
-    TableQuery { columns: Vec<String>, rows: Vec<Value>, truncated: bool },
-    WorkflowStarted { run_id: String },
-    RoutineTriggered { run_id: String },
-    ExportedJson { payload: Value },
-    Compacted { before_tokens: u32, after_tokens: u32 },
+    Created {
+        id: String,
+    },
+    Revision {
+        revision: u64,
+    },
+    MessageQueued {
+        message_id: String,
+        queue_item_id: String,
+        thread_id: String,
+    },
+    PairingCode {
+        code: String,
+        expires_at_ms: u64,
+    },
+    TableQuery {
+        columns: Vec<String>,
+        rows: Vec<Value>,
+        truncated: bool,
+    },
+    WorkflowStarted {
+        run_id: String,
+    },
+    RoutineTriggered {
+        run_id: String,
+    },
+    ExportedJson {
+        payload: Value,
+    },
+    Compacted {
+        before_tokens: u32,
+        after_tokens: u32,
+    },
+    ArtifactCreated {
+        artifact_id: String,
+        version: u64,
+    },
+    ArtifactVersionCreated {
+        artifact_id: String,
+        version: u64,
+    },
+    ArtifactApproval {
+        approval_id: String,
+        status: crate::model::ArtifactApprovalStatus,
+    },
+    ArtifactContent {
+        artifact_id: String,
+        version: u64,
+        media_type: String,
+        content: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
     // Agents & Crew
-    CreateAgent { draft: AgentDraft },
-    UpdateAgent { agent_id: String, patch: AgentPatch },
-    DeleteAgent { agent_id: String },
-    ImportAgentTemplate { template_json: String },
-    ExportAgentTemplate { agent_id: String },
+    CreateAgent {
+        draft: AgentDraft,
+    },
+    UpdateAgent {
+        agent_id: String,
+        patch: AgentPatch,
+    },
+    DeleteAgent {
+        agent_id: String,
+    },
+    ImportAgentTemplate {
+        template_json: String,
+    },
+    ExportAgentTemplate {
+        agent_id: String,
+    },
 
     // Organizations and projects
-    CreateOrganization { name: String },
-    CreateDepartment { organization_id: String, name: String, description: String },
+    CreateOrganization {
+        name: String,
+    },
+    CreateDepartment {
+        organization_id: String,
+        name: String,
+        description: String,
+    },
     CreateProject {
         organization_id: String,
         department_id: Option<String>,
@@ -104,14 +169,81 @@ pub enum Command {
         priority: TaskPriority,
         assignee: Option<TaskAssignee>,
     },
-    AssignTask { task_id: String, assignee: Option<TaskAssignee> },
-    SetTaskStatus { task_id: String, status: TaskStatus },
-    AddTaskDependency { task_id: String, depends_on_task_id: String },
-    SetProjectContext { project_id: String, expected_revision: u64, content: String },
-    AddDepartmentAgent { department_id: String, agent_id: String },
-    AddDepartmentMember { department_id: String, member_id: String, role: String },
-    AddProjectAgent { project_id: String, agent_id: String, role: String },
-    AddProjectMember { project_id: String, member_id: String, role: String },
+    AssignTask {
+        task_id: String,
+        assignee: Option<TaskAssignee>,
+    },
+    SetTaskStatus {
+        task_id: String,
+        status: TaskStatus,
+    },
+    AddTaskDependency {
+        task_id: String,
+        depends_on_task_id: String,
+    },
+    SetProjectContext {
+        project_id: String,
+        expected_revision: u64,
+        content: String,
+    },
+    AddDepartmentAgent {
+        department_id: String,
+        agent_id: String,
+    },
+    AddDepartmentMember {
+        department_id: String,
+        member_id: String,
+        role: String,
+    },
+    AddProjectAgent {
+        project_id: String,
+        agent_id: String,
+        role: String,
+    },
+    AddProjectMember {
+        project_id: String,
+        member_id: String,
+        role: String,
+    },
+    CreateArtifact {
+        project_id: String,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+        title: String,
+        kind: crate::model::ArtifactKind,
+        media_type: String,
+        content: Vec<u8>,
+        provenance: crate::model::ArtifactProvenance,
+        input_artifacts: Vec<crate::model::ArtifactInput>,
+    },
+    CreateArtifactVersion {
+        artifact_id: String,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+        media_type: String,
+        content: Vec<u8>,
+        provenance: crate::model::ArtifactProvenance,
+        input_artifacts: Vec<crate::model::ArtifactInput>,
+    },
+    GetArtifactContent {
+        artifact_id: String,
+        version: u64,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+    },
+    RequestArtifactApproval {
+        artifact_id: String,
+        version: u64,
+        requester_id: String,
+        requester_kind: crate::model::ParticipantKind,
+    },
+    ResolveArtifactApproval {
+        approval_id: String,
+        reviewer_id: String,
+        reviewer_kind: crate::model::ParticipantKind,
+        decision: crate::model::ArtifactApprovalDecision,
+        note: Option<String>,
+    },
 
     // Chat, Threads, Queue & Approvals
     SendMessage {
@@ -124,62 +256,180 @@ pub enum Command {
         #[serde(default)]
         context_refs: Vec<ContextRef>,
     },
-    CreateThread { agent_id: String, title: String },
-    BranchThread { agent_id: String, from_message_id: String, title: Option<String> },
-    QueueControl { agent_id: String, item_id: Option<String>, action: QueueAction },
-    StopAgent { scope: StopScope },
-    ResolveApproval { request_id: String, decision: ApprovalDecision },
-    AnswerPrompt { request_id: String, answers: HashMap<String, Vec<String>> },
-    CompactContext { agent_id: String, thread_id: Option<String> },
+    CreateThread {
+        agent_id: String,
+        title: String,
+    },
+    BranchThread {
+        agent_id: String,
+        from_message_id: String,
+        title: Option<String>,
+    },
+    QueueControl {
+        agent_id: String,
+        item_id: Option<String>,
+        action: QueueAction,
+    },
+    StopAgent {
+        scope: StopScope,
+    },
+    ResolveApproval {
+        request_id: String,
+        decision: ApprovalDecision,
+    },
+    AnswerPrompt {
+        request_id: String,
+        answers: HashMap<String, Vec<String>>,
+    },
+    CompactContext {
+        agent_id: String,
+        thread_id: Option<String>,
+    },
 
     // Shared Channels
-    CreateChannel { name: String, topic: String, member_agent_ids: Vec<String> },
-    UpdateChannel { channel_id: String, name: Option<String>, topic: Option<String>, member_agent_ids: Option<Vec<String>>, archived: Option<bool> },
-    ReassignChannelOwner { channel_id: String, agent_id: String },
+    CreateChannel {
+        name: String,
+        topic: String,
+        member_agent_ids: Vec<String>,
+    },
+    UpdateChannel {
+        channel_id: String,
+        name: Option<String>,
+        topic: Option<String>,
+        member_agent_ids: Option<Vec<String>>,
+        archived: Option<bool>,
+    },
+    ReassignChannelOwner {
+        channel_id: String,
+        agent_id: String,
+    },
 
     // The Scout
-    UpdateScoutConfig { patch: ScoutConfigPatch },
-    ActOnFollowUp { item_id: String, action: FollowUpAction },
-    UpsertRoutine { routine: RoutineSpec },
-    DeleteRoutine { routine_id: String },
-    RunRoutineNow { routine_id: String, payload: Option<String> },
-    SaveWorkflow { graph: WorkflowGraph, expected_revision: Option<u64> },
-    DeleteWorkflow { workflow_id: String },
-    RunWorkflow { workflow_id: String, input: Value },
+    UpdateScoutConfig {
+        patch: ScoutConfigPatch,
+    },
+    ActOnFollowUp {
+        item_id: String,
+        action: FollowUpAction,
+    },
+    UpsertRoutine {
+        routine: RoutineSpec,
+    },
+    DeleteRoutine {
+        routine_id: String,
+    },
+    RunRoutineNow {
+        routine_id: String,
+        payload: Option<String>,
+    },
+    SaveWorkflow {
+        graph: WorkflowGraph,
+        expected_revision: Option<u64>,
+    },
+    DeleteWorkflow {
+        workflow_id: String,
+    },
+    RunWorkflow {
+        workflow_id: String,
+        input: Value,
+    },
 
     // Pluggability (Providers, MCP, Tools, Skills, Context, Memory, Bundles)
-    UpsertProvider { provider: ProviderConfig },
-    DeleteProvider { provider_id: String },
-    UpsertMcpServer { config: McpServerConfig },
-    DeleteMcpServer { server_id: String },
-    UpsertCustomTool { manifest: CustomToolManifest },
-    DeleteCustomTool { tool_id: String },
-    InstallSkill { slug: String, skill_md: String, #[serde(default)] references: Vec<SkillRef>, #[serde(default)] agent_id: Option<String> },
-    ToggleSkill { slug: String, agent_id: Option<String>, enabled: bool },
-    DeleteSkill { slug: String, agent_id: Option<String> },
-    InstallPluginBundle { bundle: PluginBundleManifest, grant_preview_ack: bool },
-    UninstallPluginBundle { slug: String },
-    UpsertMcpServerGrant { grant: IncomingMcpGrant },
-    RevokeMcpServerGrant { grant_id: String },
-    UpsertMemory { draft: MemoryDraft },
-    DeleteMemory { memory_id: String },
-    ConfigureMemoryBackend { config: MemoryBackendConfig },
-    ConfigureContextProvider { provider_id: String, enabled: bool, priority: Option<u32>, token_budget: Option<u32>, config: Option<Value> },
+    UpsertProvider {
+        provider: ProviderConfig,
+    },
+    DeleteProvider {
+        provider_id: String,
+    },
+    UpsertMcpServer {
+        config: McpServerConfig,
+    },
+    DeleteMcpServer {
+        server_id: String,
+    },
+    UpsertCustomTool {
+        manifest: CustomToolManifest,
+    },
+    DeleteCustomTool {
+        tool_id: String,
+    },
+    InstallSkill {
+        slug: String,
+        skill_md: String,
+        #[serde(default)]
+        references: Vec<SkillRef>,
+        #[serde(default)]
+        agent_id: Option<String>,
+    },
+    ToggleSkill {
+        slug: String,
+        agent_id: Option<String>,
+        enabled: bool,
+    },
+    DeleteSkill {
+        slug: String,
+        agent_id: Option<String>,
+    },
+    InstallPluginBundle {
+        bundle: PluginBundleManifest,
+        grant_preview_ack: bool,
+    },
+    UninstallPluginBundle {
+        slug: String,
+    },
+    UpsertMcpServerGrant {
+        grant: IncomingMcpGrant,
+    },
+    RevokeMcpServerGrant {
+        grant_id: String,
+    },
+    UpsertMemory {
+        draft: MemoryDraft,
+    },
+    DeleteMemory {
+        memory_id: String,
+    },
+    ConfigureMemoryBackend {
+        config: MemoryBackendConfig,
+    },
+    ConfigureContextProvider {
+        provider_id: String,
+        enabled: bool,
+        priority: Option<u32>,
+        token_budget: Option<u32>,
+        config: Option<Value>,
+    },
 
     // Host Pairing & Agent Tables
-    GeneratePairingToken { label: Option<String> },
-    RevokePairedDevice { device_id: String },
-    QueryAgentTable { agent_id: String, sql: String },
-    AcceptSkillSuggestion { message_id: String, slug: String, skill_md: String },
+    GeneratePairingToken {
+        label: Option<String>,
+    },
+    RevokePairedDevice {
+        device_id: String,
+    },
+    QueryAgentTable {
+        agent_id: String,
+        sql: String,
+    },
+    AcceptSkillSuggestion {
+        message_id: String,
+        slug: String,
+        skill_md: String,
+    },
 }
 
 impl Command {
     fn minimum_schema_version(&self) -> u16 {
         match self {
+            Self::CreateArtifact { .. }
+            | Self::CreateArtifactVersion { .. }
+            | Self::RequestArtifactApproval { .. }
+            | Self::ResolveArtifactApproval { .. }
+            | Self::GetArtifactContent { .. } => 4,
             Self::CreateTask { .. }
             | Self::AssignTask { .. }
             | Self::SetTaskStatus { .. }
-            | Self::AddTaskDependency { .. } => CURRENT_COMMAND_SCHEMA_VERSION,
+            | Self::AddTaskDependency { .. } => 3,
             Self::CreateOrganization { .. }
             | Self::CreateDepartment { .. }
             | Self::CreateProject { .. }
@@ -196,10 +446,16 @@ impl Command {
         match self {
             Self::CreateAgent { draft } => {
                 if draft.name.trim().is_empty() {
-                    return Err(CoreError::validation(Some("name"), "Agent name is required."));
+                    return Err(CoreError::validation(
+                        Some("name"),
+                        "Agent name is required.",
+                    ));
                 }
                 if draft.name.chars().count() > 64 {
-                    return Err(CoreError::validation(Some("name"), "Agent name must be 64 characters or fewer."));
+                    return Err(CoreError::validation(
+                        Some("name"),
+                        "Agent name must be 64 characters or fewer.",
+                    ));
                 }
                 Ok(())
             }
@@ -207,7 +463,10 @@ impl Command {
                 require_non_empty("agent_id", agent_id)?;
                 if let Some(name) = &patch.name {
                     if name.trim().is_empty() {
-                        return Err(CoreError::validation(Some("name"), "Agent name cannot be empty."));
+                        return Err(CoreError::validation(
+                            Some("name"),
+                            "Agent name cannot be empty.",
+                        ));
                     }
                 }
                 Ok(())
@@ -215,18 +474,30 @@ impl Command {
             Self::DeleteAgent { agent_id } => require_non_empty("agent_id", agent_id),
             Self::ImportAgentTemplate { template_json } => {
                 if template_json.trim().is_empty() {
-                    return Err(CoreError::validation(Some("template_json"), "Template content is empty."));
+                    return Err(CoreError::validation(
+                        Some("template_json"),
+                        "Template content is empty.",
+                    ));
                 }
                 Ok(())
             }
             Self::ExportAgentTemplate { agent_id } => require_non_empty("agent_id", agent_id),
             Self::CreateOrganization { name } => validate_named_value("name", name, 100),
-            Self::CreateDepartment { organization_id, name, description } => {
+            Self::CreateDepartment {
+                organization_id,
+                name,
+                description,
+            } => {
                 require_non_empty("organization_id", organization_id)?;
                 validate_named_value("name", name, 100)?;
                 validate_text_limit("description", description, 2_000)
             }
-            Self::CreateProject { organization_id, department_id, name, description } => {
+            Self::CreateProject {
+                organization_id,
+                department_id,
+                name,
+                description,
+            } => {
                 require_non_empty("organization_id", organization_id)?;
                 if let Some(department_id) = department_id {
                     require_non_empty("department_id", department_id)?;
@@ -234,7 +505,13 @@ impl Command {
                 validate_named_value("name", name, 120)?;
                 validate_text_limit("description", description, 2_000)
             }
-            Self::CreateTask { project_id, title, description, assignee, .. } => {
+            Self::CreateTask {
+                project_id,
+                title,
+                description,
+                assignee,
+                ..
+            } => {
                 require_non_empty("project_id", project_id)?;
                 validate_named_value("title", title, MAX_TASK_TITLE_LEN)?;
                 validate_text_limit("description", description, MAX_TASK_DESCRIPTION_LEN)?;
@@ -251,7 +528,10 @@ impl Command {
                 Ok(())
             }
             Self::SetTaskStatus { task_id, .. } => require_non_empty("task_id", task_id),
-            Self::AddTaskDependency { task_id, depends_on_task_id } => {
+            Self::AddTaskDependency {
+                task_id,
+                depends_on_task_id,
+            } => {
                 require_non_empty("task_id", task_id)?;
                 require_non_empty("depends_on_task_id", depends_on_task_id)?;
                 if task_id == depends_on_task_id {
@@ -262,7 +542,11 @@ impl Command {
                 }
                 Ok(())
             }
-            Self::SetProjectContext { project_id, content, .. } => {
+            Self::SetProjectContext {
+                project_id,
+                content,
+                ..
+            } => {
                 require_non_empty("project_id", project_id)?;
                 if content.chars().count() > MAX_PROJECT_CONTEXT_LEN {
                     return Err(CoreError::validation(
@@ -272,28 +556,123 @@ impl Command {
                 }
                 Ok(())
             }
-            Self::AddDepartmentAgent { department_id, agent_id } => {
+            Self::AddDepartmentAgent {
+                department_id,
+                agent_id,
+            } => {
                 require_non_empty("department_id", department_id)?;
                 require_non_empty("agent_id", agent_id)
             }
-            Self::AddDepartmentMember { department_id, member_id, role } => {
+            Self::AddDepartmentMember {
+                department_id,
+                member_id,
+                role,
+            } => {
                 require_non_empty("department_id", department_id)?;
                 require_non_empty("member_id", member_id)?;
                 validate_named_value("role", role, 80)
             }
-            Self::AddProjectAgent { project_id, agent_id, role } => {
+            Self::AddProjectAgent {
+                project_id,
+                agent_id,
+                role,
+            } => {
                 require_non_empty("project_id", project_id)?;
                 require_non_empty("agent_id", agent_id)?;
                 validate_named_value("role", role, 80)
             }
-            Self::AddProjectMember { project_id, member_id, role } => {
+            Self::AddProjectMember {
+                project_id,
+                member_id,
+                role,
+            } => {
                 require_non_empty("project_id", project_id)?;
                 require_non_empty("member_id", member_id)?;
                 validate_named_value("role", role, 80)
             }
-            Self::SendMessage { text, attachments, .. } => {
+            Self::CreateArtifact {
+                project_id,
+                participant_id,
+                title,
+                media_type,
+                content,
+                ..
+            } => {
+                require_non_empty("project_id", project_id)?;
+                require_non_empty("participant_id", participant_id)?;
+                validate_named_value("title", title, 200)?;
+                validate_artifact_command_content(media_type, content)
+            }
+            Self::CreateArtifactVersion {
+                artifact_id,
+                participant_id,
+                media_type,
+                content,
+                ..
+            } => {
+                require_non_empty("artifact_id", artifact_id)?;
+                require_non_empty("participant_id", participant_id)?;
+                validate_artifact_command_content(media_type, content)
+            }
+            Self::GetArtifactContent {
+                artifact_id,
+                version,
+                participant_id,
+                ..
+            } => {
+                require_non_empty("artifact_id", artifact_id)?;
+                require_non_empty("participant_id", participant_id)?;
+                if *version == 0 {
+                    return Err(CoreError::validation(
+                        Some("version"),
+                        "Artifact version must be positive.",
+                    ));
+                }
+                Ok(())
+            }
+            Self::RequestArtifactApproval {
+                artifact_id,
+                version,
+                requester_id,
+                ..
+            } => {
+                require_non_empty("artifact_id", artifact_id)?;
+                require_non_empty("requester_id", requester_id)?;
+                if *version == 0 {
+                    return Err(CoreError::validation(
+                        Some("version"),
+                        "Artifact version must be positive.",
+                    ));
+                }
+                Ok(())
+            }
+            Self::ResolveArtifactApproval {
+                approval_id,
+                reviewer_id,
+                note,
+                ..
+            } => {
+                require_non_empty("approval_id", approval_id)?;
+                require_non_empty("reviewer_id", reviewer_id)?;
+                if note
+                    .as_ref()
+                    .is_some_and(|value| value.chars().count() > 2_000)
+                {
+                    return Err(CoreError::validation(
+                        Some("note"),
+                        "Approval note must be 2,000 characters or fewer.",
+                    ));
+                }
+                Ok(())
+            }
+            Self::SendMessage {
+                text, attachments, ..
+            } => {
                 if text.trim().is_empty() && attachments.is_empty() {
-                    return Err(CoreError::validation(Some("text"), "Write a message or attach a file."));
+                    return Err(CoreError::validation(
+                        Some("text"),
+                        "Write a message or attach a file.",
+                    ));
                 }
                 if text.chars().count() > MAX_MESSAGE_LEN {
                     return Err(CoreError::validation(
@@ -307,22 +686,36 @@ impl Command {
                 require_non_empty("agent_id", agent_id)?;
                 require_non_empty("title", title)
             }
-            Self::BranchThread { agent_id, from_message_id, .. } => {
+            Self::BranchThread {
+                agent_id,
+                from_message_id,
+                ..
+            } => {
                 require_non_empty("agent_id", agent_id)?;
                 require_non_empty("from_message_id", from_message_id)
             }
             Self::QueueControl { agent_id, .. } => require_non_empty("agent_id", agent_id),
             Self::StopAgent { .. } => Ok(()),
             Self::ResolveApproval { request_id, .. } => require_non_empty("request_id", request_id),
-            Self::AnswerPrompt { request_id, answers } => {
+            Self::AnswerPrompt {
+                request_id,
+                answers,
+            } => {
                 require_non_empty("request_id", request_id)?;
                 if answers.is_empty() {
-                    return Err(CoreError::validation(Some("answers"), "Provide at least one answer."));
+                    return Err(CoreError::validation(
+                        Some("answers"),
+                        "Provide at least one answer.",
+                    ));
                 }
                 Ok(())
             }
             Self::CompactContext { agent_id, .. } => require_non_empty("agent_id", agent_id),
-            Self::CreateChannel { name, member_agent_ids, .. } => {
+            Self::CreateChannel {
+                name,
+                member_agent_ids,
+                ..
+            } => {
                 require_non_empty("name", name)?;
                 if member_agent_ids.is_empty() {
                     return Err(CoreError::validation(
@@ -333,24 +726,36 @@ impl Command {
                 Ok(())
             }
             Self::UpdateChannel { channel_id, .. } => require_non_empty("channel_id", channel_id),
-            Self::ReassignChannelOwner { channel_id, agent_id } => {
+            Self::ReassignChannelOwner {
+                channel_id,
+                agent_id,
+            } => {
                 require_non_empty("channel_id", channel_id)?;
                 require_non_empty("agent_id", agent_id)
             }
             Self::UpdateScoutConfig { patch } => {
                 if let Some(h) = patch.alert_window_start_hour {
                     if h > 23 {
-                        return Err(CoreError::validation(Some("alert_window_start_hour"), "Hour must be 0-23."));
+                        return Err(CoreError::validation(
+                            Some("alert_window_start_hour"),
+                            "Hour must be 0-23.",
+                        ));
                     }
                 }
                 if let Some(h) = patch.alert_window_end_hour {
                     if h > 23 {
-                        return Err(CoreError::validation(Some("alert_window_end_hour"), "Hour must be 0-23."));
+                        return Err(CoreError::validation(
+                            Some("alert_window_end_hour"),
+                            "Hour must be 0-23.",
+                        ));
                     }
                 }
                 if let Some(cap) = patch.daily_review_cap {
                     if cap == 0 || cap > 200 {
-                        return Err(CoreError::validation(Some("daily_review_cap"), "Daily review cap must be 1-200."));
+                        return Err(CoreError::validation(
+                            Some("daily_review_cap"),
+                            "Daily review cap must be 1-200.",
+                        ));
                     }
                 }
                 Ok(())
@@ -403,7 +808,10 @@ impl Command {
                     return Err(CoreError::validation(Some("slug"), "Invalid skill slug."));
                 }
                 if skill_md.trim().is_empty() {
-                    return Err(CoreError::validation(Some("skill_md"), "SKILL.md content is required."));
+                    return Err(CoreError::validation(
+                        Some("skill_md"),
+                        "SKILL.md content is required.",
+                    ));
                 }
                 if contains_probable_secret(skill_md) {
                     return Err(CoreError::validation(
@@ -413,8 +821,13 @@ impl Command {
                 }
                 Ok(())
             }
-            Self::ToggleSkill { slug, .. } | Self::DeleteSkill { slug, .. } => require_non_empty("slug", slug),
-            Self::InstallPluginBundle { bundle, grant_preview_ack } => {
+            Self::ToggleSkill { slug, .. } | Self::DeleteSkill { slug, .. } => {
+                require_non_empty("slug", slug)
+            }
+            Self::InstallPluginBundle {
+                bundle,
+                grant_preview_ack,
+            } => {
                 if !grant_preview_ack {
                     return Err(CoreError::permission_denied(
                         "Review and confirm plugin permissions before installing.",
@@ -423,33 +836,50 @@ impl Command {
                 validate_plugin_bundle(bundle)
             }
             Self::UninstallPluginBundle { slug } => require_non_empty("slug", slug),
-            Self::UpsertMcpServerGrant { grant } => require_non_empty("client_name", &grant.client_name),
+            Self::UpsertMcpServerGrant { grant } => {
+                require_non_empty("client_name", &grant.client_name)
+            }
             Self::RevokeMcpServerGrant { grant_id } => require_non_empty("grant_id", grant_id),
             Self::UpsertMemory { draft } => {
                 require_non_empty("content", &draft.content)?;
                 if draft.content.chars().count() > 2_000 {
-                    return Err(CoreError::validation(Some("content"), "Memory must be 2,000 characters or fewer."));
+                    return Err(CoreError::validation(
+                        Some("content"),
+                        "Memory must be 2,000 characters or fewer.",
+                    ));
                 }
                 Ok(())
             }
             Self::DeleteMemory { memory_id } => require_non_empty("memory_id", memory_id),
             Self::ConfigureMemoryBackend { config } => {
                 if !(0.0..=1.0).contains(&config.min_similarity) {
-                    return Err(CoreError::validation(Some("min_similarity"), "Minimum similarity must be 0.0-1.0."));
+                    return Err(CoreError::validation(
+                        Some("min_similarity"),
+                        "Minimum similarity must be 0.0-1.0.",
+                    ));
                 }
                 if config.token_budget < 100 || config.token_budget > 16_000 {
-                    return Err(CoreError::validation(Some("token_budget"), "Token budget must be 100-16,000."));
+                    return Err(CoreError::validation(
+                        Some("token_budget"),
+                        "Token budget must be 100-16,000.",
+                    ));
                 }
                 Ok(())
             }
-            Self::ConfigureContextProvider { provider_id, .. } => require_non_empty("provider_id", provider_id),
+            Self::ConfigureContextProvider { provider_id, .. } => {
+                require_non_empty("provider_id", provider_id)
+            }
             Self::GeneratePairingToken { .. } => Ok(()),
             Self::RevokePairedDevice { device_id } => require_non_empty("device_id", device_id),
             Self::QueryAgentTable { agent_id, sql } => {
                 require_non_empty("agent_id", agent_id)?;
                 require_non_empty("sql", sql)
             }
-            Self::AcceptSkillSuggestion { message_id, slug, skill_md } => {
+            Self::AcceptSkillSuggestion {
+                message_id,
+                slug,
+                skill_md,
+            } => {
                 require_non_empty("message_id", message_id)?;
                 if !is_valid_slug(slug) {
                     return Err(CoreError::validation(Some("slug"), "Invalid skill slug."));
@@ -461,6 +891,31 @@ impl Command {
 }
 
 pub const MAX_PROJECT_CONTEXT_LEN: usize = 32_000;
+
+pub const MAX_ARTIFACT_CONTENT_BYTES: usize = 4 * 1024 * 1024;
+
+fn validate_artifact_command_content(media_type: &str, content: &[u8]) -> Result<(), CoreError> {
+    require_non_empty("media_type", media_type)?;
+    if media_type.chars().count() > 255 {
+        return Err(CoreError::validation(
+            Some("media_type"),
+            "Media type must be 255 characters or fewer.",
+        ));
+    }
+    if content.is_empty() {
+        return Err(CoreError::validation(
+            Some("content"),
+            "Artifact content cannot be empty.",
+        ));
+    }
+    if content.len() > MAX_ARTIFACT_CONTENT_BYTES {
+        return Err(CoreError::validation(
+            Some("content"),
+            "Artifact content exceeds the 4 MiB command limit.",
+        ));
+    }
+    Ok(())
+}
 
 fn validate_named_value(field: &str, value: &str, max_chars: usize) -> Result<(), CoreError> {
     require_non_empty(field, value)?;
@@ -485,7 +940,10 @@ fn validate_text_limit(field: &str, value: &str, max_chars: usize) -> Result<(),
 
 fn require_non_empty(field: &str, value: &str) -> Result<(), CoreError> {
     if value.trim().is_empty() {
-        Err(CoreError::validation(Some(field), format!("{field} is required.")))
+        Err(CoreError::validation(
+            Some(field),
+            format!("{field} is required."),
+        ))
     } else {
         Ok(())
     }
