@@ -18,6 +18,21 @@ The first task slice adds project-scoped tasks and acyclic same-project dependen
 
 SQLite schema v9 persists task hierarchy, execution attempts, due times, approval/child-wait states, worker leases, fencing generations, operation receipts, and revisioned JSON recovery checkpoints. Expired attempts can be reclaimed without changing their attempt IDs; stale workers cannot checkpoint or complete after a new generation takes ownership. The versioned `DispatchReadySubtasks` command atomically queues eligible agent-assigned children, respecting prerequisites and replay idempotency. Rust's `run_next_execution` claims an attempt, selects the assigned native or ACP runtime, and maps replies, handoffs, retryable failures, approval requests, and cancellation to durable task state. Parent attempts wait without leases while children or approvals are pending, then resume after approval or successful fan-in. Declines and child failures fail the supervisor; explicit cancellation stops active work and cancels unfinished descendants. Startup reconciles persisted approval decisions, while expired worker leases are reclaimed on the next claim. Snapshots expose attempt history and per-attempt events, not checkpoints or approval-grant contents. Hosts still own the worker loop and shutdown policy; UI clients do not orchestrate tasks. External tool side effects remain at-least-once.
 
+## Phases 4–9 local update
+
+This section is newer than the audit tables below and takes precedence over them. Versions: SQLite schema v13, command schema v5, event schema v7.
+
+| Area | What exists now | Not there yet |
+| --- | --- | --- |
+| Artifacts | Bounded previews, recorded exports, project roles, blob recovery, and paired devices bound to the local owner (ADR 0016) | Per-person remote sessions |
+| Plans and Studio | Plans with steps and deliverables, a Studio crew, adapters for text, slides, images, narration, and video, and revisions (ADR 0017) | A verified run with real media accounts |
+| Reference organization | Optional example with four departments and two projects; any organization can be deleted (ADR 0018) | A run with real accounts |
+| Automation | Interval, daily, event, and manual triggers with limits, approval, and catch-up; background workers in the desktop app and daemon (ADR 0019) | Local time zones for daily triggers |
+| Shared crews | Signed packages with preview, versions, and remix credit (ADR 0020) | A hosted registry |
+| Interface | Desktop Organization page (ADR 0021) | Visual review and mobile screens |
+
+The project sessions in the desktop Studio rail are still local chat shortcuts. They are separate from the durable projects on the Organization page.
+
 ## NomiBot
 
 Repository: [triandamai/nomi-bot](https://github.com/triandamai/nomi-bot). The root README has an architecture overview; no `docs/` architecture or roadmap directory exists at this baseline.

@@ -66,7 +66,7 @@ Do not add a new abstraction if an existing NomiBot type already covers the beha
 
 ## Persistence and recovery direction
 
-The selected direction is a Postgres-backed Rust service for canonical shared organization/project state. NomiBot local mode now uses SQLite schema version `2` for its local organizations/projects; retain it for standalone use rather than dual-writing one shared organization into SQLite and Postgres. Remote clients will use the future service as the shared source of truth; an offline cache/outbox is a client projection, not a second authority.
+The selected direction is a Postgres-backed Rust service for canonical shared organization/project state. NomiBot local mode now uses SQLite (schema v13) for its local organizations, projects, plans, artifacts, automations, and crew packages; retain it for standalone use rather than dual-writing one shared organization into SQLite and Postgres. Remote clients will use the future service as the shared source of truth; an offline cache/outbox is a client projection, not a second authority.
 
 As recorded in ADR 0003, do not invent a Postgres adapter or over-general ORM before the owner provides the future service. When it is available, define the narrow persistence seam needed to reuse NomiBot's deterministic command/event and execution core, then author and test Postgres migrations against actual service requirements.
 

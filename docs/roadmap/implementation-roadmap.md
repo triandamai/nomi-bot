@@ -23,7 +23,7 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 ## Phase 1 — Organization and projects
 
-**Status: In progress (local-mode vertical slice implemented).** NomiBot local mode now persists the first organization/project domain. The user has directed that the shared Postgres Rust service be provided later; this phase does not invent a second backend or claim hosted multi-user authorization. The service must later reuse these Rust command/domain rules, with Postgres as the shared source of truth.
+**Status: Complete in local mode.** NomiBot local mode now persists the first organization/project domain. The user has directed that the shared Postgres Rust service be provided later; this phase does not invent a second backend or claim hosted multi-user authorization. The service must later reuse these Rust command/domain rules, with Postgres as the shared source of truth.
 
 - [x] P1.1 Inspect existing command/event, snapshot, SQLite migration, runtime-agent, and template/export boundaries.
 - [x] P1.2 Record the Phase 1 local-mode and future-service boundary in ADR 0003.
@@ -33,9 +33,9 @@ This is the active task tracker. Phase status changes only when its acceptance c
 - [x] P1.6 Reuse `AgentTemplate` as portable definition and existing persisted `AgentProfile` as local runtime agent; link agents to departments/projects without duplicating definitions.
 - [x] P1.7 Test migration from schema v1, transaction/event atomicity, project isolation/context revision conflicts, and command/event backward-compatible serde.
 - [x] P1.8 Demonstrate the local vertical slice through command dispatch and snapshots; document that multi-user Postgres sharing awaits the future Rust service.
-- [ ] P1.9 Verify project-scoped task/execution isolation after Phase 2 introduces durable tasks and executions.
+- [x] P1.9 Verify project-scoped task/execution isolation after Phase 2 introduces durable tasks and executions. The same agent working in two projects never receives the other project's context or results.
 
-**Exit criteria:** local NomiBot can create an organization with its local owner, departments, multiple independent projects, project context and human/agent participants; restart preserves them; queries cannot mix project data; schema-v1 databases migrate safely. These local criteria are implemented. Full milestone closure remains open until Phase 2 demonstrates project-scoped execution. Hosted membership authorization and Postgres deployment remain future-service work.
+**Exit criteria:** local NomiBot can create an organization with its local owner, departments, multiple independent projects, project context and human/agent participants; restart preserves them; queries cannot mix project data; schema-v1 databases migrate safely. These local criteria are implemented. Hosted membership authorization and Postgres deployment remain future-service work.
 
 ## Phase 2 — Execution engine
 
@@ -55,7 +55,7 @@ This is the active task tracker. Phase status changes only when its acceptance c
 - [x] P2.6a Expose task list/detail snapshots and event projections for clients.
 - [x] P2.6b Expose execution snapshots and event projections for clients.
 
-**Exit criteria:** tasks execute through Rust-owned agent runtimes; durable attempts, handoff, approval, cancellation, and retry state can be inspected and recovered after restart without UI-owned orchestration. External tool effects remain at-least-once unless a capability provides its own idempotency. A long-running host worker loop and organization-configurable retry policies remain follow-up work.
+**Exit criteria:** tasks execute through Rust-owned agent runtimes; durable attempts, handoff, approval, cancellation, and retry state can be inspected and recovered after restart without UI-owned orchestration. External tool effects remain at-least-once unless a capability provides its own idempotency. The desktop app and daemon now run a worker loop (ADR 0019). Organization-configurable retry policies remain follow-up work.
 
 ## Phase 3 — Provider ecosystem
 
@@ -72,74 +72,77 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 ## Phase 4 — Capability and artifact system
 
-**Status: In progress.** P4.1–P4.6 now include durable artifacts, human review records, and bounded engine command/snapshot access. Participant IDs are still caller-supplied rather than bound to authenticated host sessions; preview/export metadata, role policy, and client presentation remain open.
+**Status: Complete in local mode.** Previews, exports, role policy, blob recovery, and the binding of paired devices to the local owner are in ADR 0016. Per-person sessions need the future shared service.
 
 - [x] P4.1 Define the Rust capability registry over existing tool/plugin/MCP/skill infrastructure. Explicit trusted bindings are in ADR 0013.
 - [x] P4.2 Add the initial capability ID vocabulary: `code.execute`, `code.repository`, `research.web`, `document.create`, `presentation.create`, `image.generate`, `video.generate`, `audio.generate`, `media.edit`, `browser.automate`. Unbacked IDs correctly report unavailable until adapters exist.
 - [x] P4.3 Add artifact metadata, storage references, project ownership, immutable versions, provenance and input relationships. Schema v6 stores metadata and emits metadata events; see ADR 0014.
-- [x] P4.4 Keep binary assets outside the event log using content-addressed files and verify hashes on reads. Preview/export metadata remain open.
-- [x] P4.5a Persist one human review request per artifact version; only a distinct human project member may resolve it. Record request and decision events without review-note contents; see ADR 0015. This is storage/domain support only, not yet a user-facing approval workflow.
-- [ ] P4.5b Add preview and export metadata.
+- [x] P4.4 Keep binary assets outside the event log using content-addressed files and verify hashes on reads.
+- [x] P4.5a Persist one human review request per artifact version; only a distinct human project member may resolve it. Record request and decision events without review-note contents; see ADR 0015.
+- [x] P4.5b Add preview and export metadata.
 - [x] P4.6 Require project participation for artifact creation, revision, listing, metadata reads and content reads; test denial for nonparticipants.
-- [ ] P4.7 Define role-specific access/approval policy and complete artifact crash-recovery/orphan-blob tests.
-- [x] P4.8 Surface artifact create/revision/content-download and review request/resolution through versioned engine commands; expose project/artifact/version/review snapshots. Binary commands are bounded at 4 MiB. Participant IDs are validated against project membership but remain caller supplied; trusted identity binding is required before exposing this over remote clients.
+- [x] P4.7 Define role-specific access/approval policy and complete artifact crash-recovery/orphan-blob tests.
+- [x] P4.8 Surface artifact create/revision/content-download and review request/resolution through versioned engine commands; expose project/artifact/version/review snapshots. Binary commands are bounded at 4 MiB. The gateway refuses paired devices that act as anyone but the local owner.
 
 **Exit criteria:** agents can produce durable, reviewable artifacts with safe binary storage and traceable lineage; authenticated commands expose review, preview, and export workflows.
 
 ## Phase 5 — Creative Studio
 
-**Status: Not started.** Reuse v2's design/review intelligence and NomiBot capabilities after import contracts are approved.
+**Status: Implemented; the live provider demo remains.** See ADR 0017.
 
-- [ ] P5.1 Import/map Creative Director, Presentation Designer, Visual Designer, Video Producer, Scriptwriter, Copywriter, Editor and Reviewer definitions.
-- [ ] P5.2 Implement document, presentation, image, video, audio, social content and campaign artifact workflows through adapters.
-- [ ] P5.3 Support intermediate artifacts, revisions, previews, review and approval.
-- [ ] P5.4 Add fake-adapter end-to-end tests and one provider-backed demo where credentials are available.
+- [x] P5.1 Map Creative Director, Presentation Designer, Visual Designer, Video Producer, Scriptwriter, Copywriter, Editor and Reviewer to template agents. The definitions were written for NomiBot; no Nomi v2 source was copied while P0.11 is open.
+- [x] P5.2 Implement document, presentation, image, video, audio, social content and campaign artifact workflows through adapters.
+- [x] P5.3 Support intermediate artifacts, revisions, previews, review and approval.
+- [x] P5.4a Add fake-adapter end-to-end tests for every category, and assemble a real video with local ffmpeg.
+- [ ] P5.4b Run one demo with a real image and narration account. No credentials are available here; the maintainer will run it.
 
 **Exit criteria:** a Studio project can create, revise, preview, approve and export one of each initial artifact category; no provider keys in prompts/logs/events.
 
 ## Phase 6 — Community-ready reference organization
 
-**Status: Not started.** The milestone is for every user-created organization, not a privileged internal Nomi team. See ADR 0011. The current PolyForm Noncommercial license does not grant unrestricted commercial use; licensing and contributor provenance require a separate maintainer decision before making broader licensing claims.
+**Status: Implemented; the run with real accounts remains.** The milestone is for every user-created organization, not a privileged internal Nomi team. See ADRs 0011 and 0018. The current PolyForm Noncommercial license does not grant unrestricted commercial use; licensing and contributor provenance require a separate maintainer decision before making broader licensing claims.
 
-- [ ] P6.1 Provide an optional, removable reference organization with example Engineering, Product, Creative and Marketing departments and versioned agent/crew templates.
-- [ ] P6.2 Provide reusable “Build a product” and “Launch a product” example projects, including backlog, review, research, presentation, video and campaign work.
-- [ ] P6.3 Verify the same capabilities work for user-created organizations without maintainer-only flags, seeded credentials or private account access.
-- [ ] P6.4 Share project context and artifacts only through explicit participant and policy scopes; imported examples inherit no credentials, memory or permissions.
-- [ ] P6.5 Run a restart-resilient end-to-end demonstration using disposable local data and user-owned provider accounts.
+- [x] P6.1 Provide an optional, removable reference organization with example Engineering, Product, Creative and Marketing departments and versioned agent/crew templates.
+- [x] P6.2 Provide reusable “Build a product” and “Launch a product” example projects, including backlog, review, research, presentation, video and campaign work.
+- [x] P6.3 Verify the same capabilities work for user-created organizations without maintainer-only flags, seeded credentials or private account access.
+- [x] P6.4 Share project context and artifacts only through explicit participant and policy scopes; imported examples inherit no credentials, memory or permissions.
+- [x] P6.5a Run a restart-resilient end-to-end demonstration using disposable local data and a scripted model.
+- [ ] P6.5b Repeat it with user-owned provider accounts (maintainer).
 
 **Exit criteria:** any user can create an organization, optionally load the reference templates, and run the cross-team demo with their own accounts; no internal-only path is required.
 
 ## Phase 7 — Unified product interface
 
-**Status: Not started.** Select and evolve the canonical product shell; clients remain command/query surfaces.
+**Status: Implemented on desktop; visual review and mobile screens remain.** See ADR 0021.
 
-- [ ] P7.1 Map existing Nomi v2 user journeys and NomiBot desktop/mobile surfaces to Overview, Projects, Teams, Agents, Studio, Automations, Discover and Settings.
-- [ ] P7.2 Define Rust-owned command/query/event contracts for every screen.
-- [ ] P7.3 Implement project activity, agent status, task progress, approval queue, execution timeline and artifact browsing.
-- [ ] P7.4 Add simple natural-language assignment and advanced orchestration inspection.
-- [ ] P7.5 Verify UX and accessibility in applicable desktop/mobile viewports; document unverified live states.
+- [x] P7.1 Map existing Nomi v2 user journeys and NomiBot desktop/mobile surfaces to Overview, Projects, Teams, Agents, Studio, Automations, Discover and Settings.
+- [x] P7.2 Define Rust-owned command/query/event contracts for every screen.
+- [x] P7.3 Implement project activity, agent status, task progress, approval queue, execution timeline and artifact browsing.
+- [x] P7.4 Add simple natural-language assignment and advanced orchestration inspection.
+- [ ] P7.5 Verify UX and accessibility in applicable desktop/mobile viewports. Every desktop view renders without crashing in a throwaway run, but nobody has looked at it: layout, contrast, and keyboard use are unverified.
+- [ ] P7.6 Add mobile screens for the organization commands and snapshots.
 
 **Exit criteria:** users manage projects and workforces, not separate chatbot sessions; UI cannot bypass server-side authorization.
 
 ## Phase 8 — Automation
 
-**Status: Not started.** Extend existing routines/workflows instead of adding a second scheduler.
+**Status: Complete in local mode.** See ADR 0019.
 
-- [ ] P8.1 Map existing Scout/routines/workflow runs to task/execution state.
-- [ ] P8.2 Add scheduled and event-triggered project workflows with limits, retries, recovery and notifications.
-- [ ] P8.3 Add approval policies and safe handling of missed/duplicate triggers.
-- [ ] P8.4 Test schedule restart, retry exhaustion, cancellation and approval resumption.
+- [x] P8.1 Map existing Scout/routines/workflow runs to task/execution state.
+- [x] P8.2 Add scheduled and event-triggered project workflows with limits, retries, recovery and notifications.
+- [x] P8.3 Add approval policies and safe handling of missed/duplicate triggers.
+- [x] P8.4 Test schedule restart, retry exhaustion, cancellation and approval resumption.
 
 **Exit criteria:** automations resume safely after service restart and obey execution limits and approval policy.
 
 ## Phase 9 — Ecosystem
 
-**Status: Not started.**
+**Status: Complete with a local catalog.** A hosted registry needs the future shared service. See ADR 0020.
 
-- [ ] P9.1 Define signed/versioned import/export schemas for agents and crews, including compatibility metadata.
-- [ ] P9.2 Add preview, remix, version history, discovery and publishing flows.
-- [ ] P9.3 Ensure imports/remixes never inherit credentials, personal memory or permissions.
-- [ ] P9.4 Add malicious/untrusted package, schema compatibility and migration tests.
+- [x] P9.1 Define signed/versioned import/export schemas for agents and crews, including compatibility metadata.
+- [x] P9.2 Add preview, remix, version history, discovery and publishing flows.
+- [x] P9.3 Ensure imports/remixes never inherit credentials, personal memory or permissions.
+- [x] P9.4 Add malicious/untrusted package, schema compatibility and migration tests.
 
 **Exit criteria:** definitions can be safely shared/remixed while each receiving organization explicitly grants its own accounts and capabilities.
 

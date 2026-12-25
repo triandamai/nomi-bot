@@ -112,3 +112,42 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Security boundary:** Participant IDs are fields in the command/query, not authenticated principals. Existing local command transport has no organization-member session binding; these endpoints are not safe to expose to remote clients until that identity boundary is implemented. Agent IDs and member IDs are validated for project participation by storage, with human-only review resolution and no self-approval.
 - **Remaining Phase 4:** role-specific policy, deletion/garbage collection, richer streaming, preview/export metadata, crash recovery and creative adapters/workflows remain open. Phase 5 stays unstarted until P4 exit criteria are met.
 - **Checks:** Latest Rust workspace run passed (136 tests) and Rust Clippy passed with `-D warnings`; `git diff --check` passed. Mobile Rust (12 tests) and Clippy passed earlier during Phase 3 but were not rerun after the latest Phase 4 changes. Full Rust format check still has previously observed repository drift; focused formatting is checked for files changed in this slice. Kotlin tests, live provider/keyring flows, authenticated remote identity binding, and UI preview/export flows were not exercised.
+
+### P4 completion — delivery, roles, and recovery
+
+- **Design:** ADR 0016. Bounded masked previews, recorded exports, project roles, blob recovery, and paired devices that can act only as the local owner.
+- **TDD:** `artifact_delivery_tests.rs` (7 tests), including lineage from a project the author has not joined.
+
+## Phase 5 — Creative Studio
+
+- **Design:** ADR 0017. Task plans with deliverables, production adapters, the Studio crew, and revisions. Schema v11.
+- **TDD:** `studio_tests.rs` and `production_tests.rs` cover every deliverable category with fake media, restart after saving, lease renewal, and a missing media account.
+- **Demonstrated:** local ffmpeg assembled a 6-second 1280×720 MP4 with sound from generated test images and audio.
+- **Not verified:** real image or narration accounts.
+
+## Phase 6 — Reference organization
+
+- **Design:** ADR 0018. `reference_organization_tests.rs` (5 tests) covers installation, the build demo across a restart with a scripted model, missing accounts, and removal.
+- **Not verified:** the demo with real accounts.
+
+## Phase 8 — Automation
+
+- **Design:** ADR 0019. Schema v12. `automation_tests.rs` (13 tests) covers catch-up after a restart, duplicate triggers, limits, approval across a restart, cancellation, exhausted retries, loops, routines, and workflow approval.
+- **Notifications:** the desktop app says on any page when a run waits for approval or could not finish.
+
+## Phase 9 — Ecosystem
+
+- **Design:** ADR 0020. Schema v13. `crew_package_tests.rs` (7 tests) covers private data, forged and hostile packages, version order, remix credit, updates, and packaged plans.
+
+## Phase 7 — Unified interface
+
+- **Design:** ADR 0021. The engine gained an organization overview, plan inspection, and plain-language assignment (`overview_tests.rs`, 5 tests). The desktop app gained the Organization page (16 state tests).
+- **Bugs found on the way:** the desktop sent every command as schema version 1, so all newer commands were refused; it now sends the current version. Plan steps were listed in random order; they now follow the plan. The schema-v1 migration test did not remove the newest tables before migrating; it now does and also checks that they are recreated.
+- **Isolation (P1.9):** a new test runs the same agent in two projects and checks that the second model request contains nothing from the first.
+- **Rendering check:** a temporary build with throwaway data opened thirteen views, one of them in light mode, without a crash. Screenshots were not possible because the terminal has no Screen Recording permission, so the look of the page is unverified.
+
+### Checks after the final edit
+
+- `cd rust && cargo test --workspace`: 225 passed, 0 failed, 0 ignored. Clippy with `-D warnings`: passed.
+- `cd mobile/rust && cargo test --workspace`: 12 passed. Clippy with `-D warnings`: passed.
+- Kotlin tests were not run: no Android SDK here, and no Kotlin file changed.
