@@ -20,6 +20,7 @@ use crate::ds::shapes::{resolve_agent_look, AgentShapeName, AgentTone};
 use crate::ds::tokens::CrewId;
 use crate::home::HomeState;
 use crate::navigation::NoticeTimes;
+use crate::new_crew::NewCrewState;
 use crate::organization::OrganizationState;
 use crate::permissions::{ComputerPermissionsState, PERMISSIONS_COMPLETED_META_KEY};
 use crate::profile::{
@@ -55,6 +56,7 @@ pub struct ComposerAttachment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
     Home,
+    NewCrew,
     ShowcaseSession,
     Chats,
     Channels,
@@ -219,12 +221,10 @@ pub struct DesktopAppState {
     pub model_picker_open: bool,
     pub model_picker_provider: ModelPickerProvider,
     pub model_picker_apply_all: bool,
+    /// The picker is choosing for the crew member being made, not the open conversation.
+    pub model_picker_for_new_crew: bool,
     pub model_picker_cache: HashMap<ModelPickerProvider, ModelFetchState>,
-    pub new_crew_dialog_open: bool,
-    pub new_crew_runtime: AgentRuntimeKind,
-    pub new_crew_acp_flavor: AcpFlavor,
-    pub new_crew_shape: AgentShapeName,
-    pub new_crew_tone: AgentTone,
+    pub new_crew: NewCrewState,
     pub cli_subscriptions: Vec<CliSubscriptionStatus>,
     pub selected_provider_preset: ProviderKind,
 
@@ -401,16 +401,9 @@ impl DesktopAppState {
                 .map(ModelPickerProvider::Cli)
                 .unwrap_or(ModelPickerProvider::Cli(AcpFlavor::Antigravity)),
             model_picker_apply_all: false,
+            model_picker_for_new_crew: false,
             model_picker_cache: HashMap::new(),
-            new_crew_dialog_open: false,
-            new_crew_runtime: if default_cli_flavor.is_some() {
-                AgentRuntimeKind::AcpCli
-            } else {
-                AgentRuntimeKind::Native
-            },
-            new_crew_acp_flavor: default_cli_flavor.unwrap_or(AcpFlavor::ClaudeCode),
-            new_crew_shape: AgentShapeName::Cookie6,
-            new_crew_tone: AgentTone::Tide,
+            new_crew: NewCrewState::default(),
             cli_subscriptions: detect_cli_subscriptions(),
             selected_provider_preset: ProviderKind::Anthropic,
             selected_agent_id: "atlas".into(),
@@ -589,8 +582,6 @@ impl DesktopAppState {
 
     pub fn apply_cli_provider_to_crew(&mut self, flavor: AcpFlavor) {
         self.default_cli_flavor = Some(flavor);
-        self.new_crew_runtime = AgentRuntimeKind::AcpCli;
-        self.new_crew_acp_flavor = flavor;
         if let Ok(raw) = serde_json::to_string(&flavor) {
             let _ = self
                 .engine
@@ -774,7 +765,14 @@ impl DesktopAppState {
     }
 
     pub fn active_model_picker_provider(&self) -> ModelPickerProvider {
-        if let Some(a) = self.selected_agent() {
+        if self.model_picker_for_new_crew {
+            return self.new_crew_model().0;
+        }
+        self.model_provider_of(self.selected_agent())
+    }
+
+    pub fn model_provider_of(&self, agent: Option<&AgentStatusSummary>) -> ModelPickerProvider {
+        if let Some(a) = agent {
             if a.agent.runtime_kind == AgentRuntimeKind::AcpCli {
                 if let Some(fl) = a.agent.acp_flavor {
                     return ModelPickerProvider::Cli(fl);
@@ -793,7 +791,16 @@ impl DesktopAppState {
             .unwrap_or(ModelPickerProvider::Cli(AcpFlavor::Antigravity))
     }
 
+    pub fn open_new_crew_model_picker(&mut self) {
+        self.show_model_picker(true);
+    }
+
     pub fn open_model_picker(&mut self) {
+        self.show_model_picker(false);
+    }
+
+    fn show_model_picker(&mut self, for_new_crew: bool) {
+        self.model_picker_for_new_crew = for_new_crew;
         self.model_picker_provider = self.active_model_picker_provider();
         self.model_picker_open = true;
     }
@@ -837,6 +844,11 @@ impl DesktopAppState {
         model_id: &str,
         apply_to_all: bool,
     ) {
+        if self.model_picker_for_new_crew {
+            self.new_crew.model = Some((provider, model_id.to_owned()));
+            self.model_picker_open = false;
+            return;
+        }
         let target_ids: Vec<String> = if apply_to_all {
             self.overview
                 .as_ref()
@@ -849,8 +861,6 @@ impl DesktopAppState {
         let patch = match provider {
             ModelPickerProvider::Cli(fl) => {
                 self.default_cli_flavor = Some(fl);
-                self.new_crew_runtime = AgentRuntimeKind::AcpCli;
-                self.new_crew_acp_flavor = fl;
                 if let Ok(raw) = serde_json::to_string(&fl) {
                     let _ = self
                         .engine
@@ -1066,20 +1076,27 @@ impl DesktopAppState {
         }
     }
 
-    pub fn dispatch(&mut self, command: Command) -> Result<CommandOutcome, CoreError> {
-        let env = CommandEnvelope {
+    pub fn envelope(&self, command: Command) -> CommandEnvelope {
+        CommandEnvelope {
             schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
             command_id: uuid::Uuid::new_v4().to_string(),
-            issued_at_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0),
+            issued_at_ms: current_time_ms(),
             host_id: Some(self.engine.config.host_id.clone()),
             command,
-        };
+        }
+    }
+
+    pub fn dispatch(&mut self, command: Command) -> Result<CommandOutcome, CoreError> {
+        let env = self.envelope(command);
         let eng = self.engine.clone();
         let res = self.runtime.block_on(async move { eng.dispatch_command(env).await });
-        match &res {
+        self.settle(&res);
+        res
+    }
+
+    /// Reports a finished command and reloads what is on screen.
+    pub fn settle(&mut self, res: &Result<CommandOutcome, CoreError>) {
+        match res {
             Ok(_) => {
                 self.status_banner = None;
                 self.push_console(ConsoleLevel::Ok, "Command completed.");
@@ -1093,7 +1110,6 @@ impl DesktopAppState {
         self.refresh_all();
         self.refresh_organization();
         self.refresh_home();
-        res
     }
 
     pub fn push_console(&mut self, level: ConsoleLevel, text: impl Into<String>) {
@@ -1244,77 +1260,6 @@ impl DesktopAppState {
             skill_tags: extract_skill_tags(trimmed),
             context_refs,
         });
-    }
-
-    pub fn create_crew_member(
-        &mut self,
-        name: &str,
-        title: &str,
-        runtime_kind: AgentRuntimeKind,
-        acp_flavor: AcpFlavor,
-        shape: AgentShapeName,
-        tone: AgentTone,
-    ) {
-        let clean_name = if name.trim().is_empty() {
-            if runtime_kind == AgentRuntimeKind::AcpCli {
-                subscription_crew_defaults(acp_flavor).0.to_owned()
-            } else {
-                shape.label().to_owned()
-            }
-        } else {
-            name.trim().to_owned()
-        };
-        let clean_title = if title.trim().is_empty() {
-            if runtime_kind == AgentRuntimeKind::AcpCli {
-                subscription_crew_defaults(acp_flavor).1.to_owned()
-            } else {
-                "Custom Specialist".to_owned()
-            }
-        } else {
-            title.trim().to_owned()
-        };
-        let default_model = if runtime_kind == AgentRuntimeKind::AcpCli {
-            subscription_specs()
-                .iter()
-                .find(|s| s.flavor == acp_flavor)
-                .map(|s| s.default_model.to_owned())
-                .unwrap_or_else(|| "default".into())
-        } else {
-            "llama3.2".into()
-        };
-        let avatar_seed = format!("{}:{}", shape.slug(), tone.slug());
-        if let Ok(out) = self.dispatch(Command::CreateAgent {
-            draft: AgentDraft {
-                name: clean_name.clone(),
-                title: clean_title,
-                avatar_seed,
-                accent_color: tone.body_hex().to_owned(),
-                system_soul: format!(
-                    "You are {clean_name}, a calm local-first NomiBot crew member. Break work into clear steps, use tools directly, and keep replies concise."
-                ),
-                base_soul_id: None,
-                workspace_dir: None,
-                runtime_kind,
-                acp_flavor: (runtime_kind == AgentRuntimeKind::AcpCli).then_some(acp_flavor),
-                acp_command: None,
-                provider_id: Some("ollama".into()),
-                model_id: Some(default_model),
-                permission_level: PermissionLevel::Confined,
-                uses_memory: true,
-                enabled_tools: vec![],
-                enabled_mcp_servers: vec![],
-            },
-        }) {
-            if let CommandResult::Created { id } = out.result {
-                self.selected_agent_id = id;
-                self.selected_thread_id = None;
-                self.active_page = NavPage::Chats;
-                self.reset_chat_pagination();
-                self.new_crew_dialog_open = false;
-                self.toast_message = Some(format!("Added {clean_name} to your crew"));
-                self.refresh_all();
-            }
-        }
     }
 
     pub fn refresh_cli_subscriptions(&mut self) {
@@ -1849,43 +1794,6 @@ mod tests {
         state.crew_filter = CrewFilter::Unread;
         assert!(state.filtered_agents().is_empty());
         assert_eq!(state.needs_you_count(), 0);
-    }
-
-    #[test]
-    fn create_crew_member_creates_native_and_acp_agents_and_selects_them() {
-        let mut state = DesktopAppState::boot_for_test();
-        state.create_crew_member(
-            "Koda",
-            "",
-            AgentRuntimeKind::Native,
-            AcpFlavor::ClaudeCode,
-            AgentShapeName::Cookie6,
-            AgentTone::Tide,
-        );
-        let koda = state.selected_agent().expect("koda selected");
-        assert_eq!(koda.agent.name, "Koda");
-        assert_eq!(koda.agent.title, "Custom Specialist");
-        assert_eq!(koda.agent.runtime_kind, AgentRuntimeKind::Native);
-        assert_eq!(state.active_page, NavPage::Chats);
-        assert_eq!(
-            state.selected_agent_look(),
-            (AgentShapeName::Cookie6, AgentTone::Tide)
-        );
-        assert!(state.toast_message.as_deref().unwrap().contains("Koda"));
-
-        state.create_crew_member(
-            "",
-            "",
-            AgentRuntimeKind::AcpCli,
-            AcpFlavor::ClaudeCode,
-            AgentShapeName::Clover4,
-            AgentTone::Bloom,
-        );
-        let acp = state.selected_agent().expect("acp agent selected");
-        assert_eq!(acp.agent.name, "Claude");
-        assert_eq!(acp.agent.title, "Claude subscription via official CLI");
-        assert_eq!(acp.agent.runtime_kind, AgentRuntimeKind::AcpCli);
-        assert_eq!(acp.agent.acp_flavor, Some(AcpFlavor::ClaudeCode));
     }
 
     #[test]

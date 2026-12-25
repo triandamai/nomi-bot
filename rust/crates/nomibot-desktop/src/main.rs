@@ -1,6 +1,7 @@
 mod ds;
 mod home;
 mod navigation;
+mod new_crew;
 mod organization;
 mod permissions;
 mod profile;
@@ -30,6 +31,7 @@ pub struct NomiBotApp {
     pub sidebar_search_input: Entity<InputState>,
     pub command_search_input: Entity<InputState>,
     pub new_crew_name_input: Entity<InputState>,
+    pub new_crew_purpose_input: Entity<InputState>,
     pub tool_name_input: Entity<InputState>,
     pub tool_url_input: Entity<InputState>,
     pub memory_input: Entity<InputState>,
@@ -40,6 +42,7 @@ pub struct NomiBotApp {
     pub org_search_input: Entity<InputState>,
     pub org_dialog_input: Entity<InputState>,
     pub home_scroll: ScrollHandle,
+    pub new_crew_scroll: ScrollHandle,
     pub organization_scroll: ScrollHandle,
     pub showcase_list: ListState,
     pub chat_list: ListState,
@@ -73,7 +76,12 @@ impl NomiBotApp {
             InputState::new(window, cx).placeholder("Jump to a page, crew member, or /ds…")
         });
         let new_crew_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Koda, Dana, Claude ACP"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Koda"));
+        let new_crew_purpose_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .auto_grow(2, 6)
+                .placeholder("Plan trips, compare options, or help with everyday work.")
+        });
         let tool_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("tool_slug (e.g. fetch_ip)"));
         let tool_url_input = cx.new(|cx| {
@@ -171,15 +179,18 @@ impl NomiBotApp {
                 }
             });
 
-        let sub_new_crew = cx.subscribe_in(
-            &new_crew_name_input,
-            window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { secondary: false } = ev {
-                    this.submit_new_crew(window, cx);
+        let sub_new_crew = cx.subscribe(&new_crew_name_input, |this, _, ev: &InputEvent, cx| {
+            if let InputEvent::PressEnter { secondary: false } = ev {
+                this.submit_new_crew(cx);
+            }
+        });
+        // Enter starts a new line here, so creating needs Command or Control as well.
+        let sub_new_crew_purpose =
+            cx.subscribe(&new_crew_purpose_input, |this, _, ev: &InputEvent, cx| {
+                if let InputEvent::PressEnter { secondary: true } = ev {
+                    this.submit_new_crew(cx);
                 }
-            },
-        );
+            });
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -205,6 +216,7 @@ impl NomiBotApp {
             sidebar_search_input,
             command_search_input,
             new_crew_name_input,
+            new_crew_purpose_input,
             tool_name_input,
             tool_url_input,
             memory_input,
@@ -215,6 +227,7 @@ impl NomiBotApp {
             org_search_input,
             org_dialog_input,
             home_scroll: ScrollHandle::new(),
+            new_crew_scroll: ScrollHandle::new(),
             organization_scroll: ScrollHandle::new(),
             showcase_list: ListState::new(0, ListAlignment::Top, px(220.0)),
             chat_list: ListState::new(0, ListAlignment::Bottom, px(220.0)),
@@ -232,6 +245,7 @@ impl NomiBotApp {
                 sub_cmd,
                 sub_memory,
                 sub_new_crew,
+                sub_new_crew_purpose,
             ]
             .into_iter()
             .chain(org_subscriptions)
@@ -276,28 +290,6 @@ impl NomiBotApp {
                 s.focus(window, cx);
             });
         }
-        cx.notify();
-    }
-
-    pub fn open_new_crew_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.new_crew_dialog_open = true;
-        self.new_crew_name_input.update(cx, |s, cx| {
-            s.set_value("", window, cx);
-            s.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    pub fn submit_new_crew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.new_crew_name_input.read(cx).value().to_string();
-        let runtime = self.state.new_crew_runtime;
-        let flavor = self.state.new_crew_acp_flavor;
-        let shape = self.state.new_crew_shape;
-        let tone = self.state.new_crew_tone;
-        self.state
-            .create_crew_member(&name, "", runtime, flavor, shape, tone);
-        self.new_crew_name_input
-            .update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
     }
 
@@ -475,6 +467,7 @@ impl Render for NomiBotApp {
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let stage = match self.state.active_page {
             NavPage::Home => self.render_home_stage(cx).into_any_element(),
+            NavPage::NewCrew => self.render_new_crew(cx).into_any_element(),
             NavPage::ShowcaseSession => self.render_showcase_session(cx).into_any_element(),
             NavPage::Chats | NavPage::Channels => {
                 self.render_chat_stage(window, cx).into_any_element()

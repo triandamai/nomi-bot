@@ -159,3 +159,11 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **TDD:** `profile_tests.rs`, `home_tests.rs`, `navigation_tests.rs`, the contrast test, and `window_tests.rs`, which types and presses shortcuts in a test window and draws every page in both themes.
 - **Not verified:** how the pages look, tab order, and screen readers.
 - **Checks after the final edit:** `rust/`: 239 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Crew members from a description
+
+- **Design:** ADR 0023. Scout picks the specialist a new crew member is built on, unless the person chooses General. The full "New crew member" page replaces the dialog.
+- **Tests:** `crew_purpose_tests.rs` (8 tests) covers Scout's choice, unclear and late answers, General, and permissions. `new_crew_tests.rs` (5 tests) and one window test cover the page.
+- **Changed test:** `create_crew_member_creates_native_and_acp_agents_and_selects_them` protected the removed dialog. Its checks on selection, look, runtime, and notice moved to `new_crew_tests.rs`. Two behaviors are gone: a name filled in for an empty field, and the "Custom Specialist" title.
+- **Not verified:** how the page looks, and Scout's choices with a real provider.
+- **Checks after the final edit:** `rust/`: 252 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

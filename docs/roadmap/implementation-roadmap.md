@@ -121,6 +121,7 @@ This is the active task tracker. Phase status changes only when its acceptance c
 - [x] P7.4 Add simple natural-language assignment and advanced orchestration inspection.
 - [ ] P7.5 Verify UX and accessibility in applicable desktop/mobile viewports. Automated tests draw every desktop page in both themes, press the main shortcuts, and check text contrast. Nobody has looked at the pages, and tab order and screen readers are unverified.
 - [x] P7.7 Replace the simulated sign-in and demo content with a local name and a start page of real work (ADR 0022).
+- [x] P7.8 Make crew members from a description, with Scout choosing the specialist they are built on (ADR 0023). Desktop only.
 - [ ] P7.6 Add mobile screens for the organization commands and snapshots.
 
 **Exit criteria:** users manage projects and workforces, not separate chatbot sessions; UI cannot bypass server-side authorization.

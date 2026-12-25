@@ -4040,6 +4040,7 @@ dependencies = [
  "async-trait",
  "axum",
  "fastrand 2.5.0",
+ "futures-util",
  "nomibot-agent",
  "nomibot-core",
  "nomibot-host-gateway",

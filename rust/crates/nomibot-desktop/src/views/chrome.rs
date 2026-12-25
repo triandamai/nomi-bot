@@ -17,7 +17,8 @@ use crate::ds::tokens::{
 use crate::state::{
     CrewFilter, NavPage, RailTab, StudioFilter, StudioProjectKind, WorkspaceHubTab,
 };
-use nomibot_core::{AgentPhase, Command, StopScope};
+use nomibot_core::{AgentPhase, AgentProfile, Command, StopScope};
+use nomibot_engine::base_name;
 use crate::NomiBotApp;
 
 impl NomiBotApp {
@@ -25,6 +26,7 @@ impl NomiBotApp {
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let page_title = match self.state.active_page {
             NavPage::Home => "Home".to_owned(),
+            NavPage::NewCrew => "New crew member".to_owned(),
             NavPage::ShowcaseSession => "All Components Session".to_owned(),
             NavPage::Chats => self
                 .state
@@ -417,7 +419,7 @@ impl NomiBotApp {
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_new_crew_dialog(window, cx);
+                        this.open_new_crew(window, cx);
                     }))
                     .child(Icon::new(IconName::Plus).size(px(14.0)).text_color(t.text_2)),
             );
@@ -549,7 +551,6 @@ impl NomiBotApp {
                 );
                 for a in needs_agents {
                     let aid = a.agent.id.clone();
-                    let crew = CrewId::from_agent(&a.agent.id, &a.agent.avatar_seed);
                     let (shape, tone) = resolve_agent_look(&a.agent.id, &a.agent.avatar_seed);
                     let active = self.state.active_page == NavPage::Chats
                         && self.state.selected_agent_id == aid;
@@ -557,7 +558,7 @@ impl NomiBotApp {
                         nv_crew_row_shaped(
                             SharedString::from(format!("need-{aid}")),
                             a.agent.name.clone(),
-                            Some(crew.role_hint()),
+                            Some(role_tag(&a.agent)),
                             a.agent.title.clone(),
                             "Now",
                             shape,
@@ -646,7 +647,6 @@ impl NomiBotApp {
 
             for a in agents {
                 let aid = a.agent.id.clone();
-                let crew = CrewId::from_agent(&a.agent.id, &a.agent.avatar_seed);
                 let (shape, tone) = resolve_agent_look(&a.agent.id, &a.agent.avatar_seed);
                 let active = self.state.active_page == NavPage::Chats
                     && self.state.selected_agent_id == aid;
@@ -675,7 +675,7 @@ impl NomiBotApp {
                     nv_crew_row_shaped(
                         SharedString::from(format!("crew-{aid}")),
                         a.agent.name.clone(),
-                        Some(crew.role_hint()),
+                        Some(role_tag(&a.agent)),
                         format!("{rt} · {}", a.agent.model_id),
                         phase_label(a.phase),
                         shape,
@@ -1109,4 +1109,13 @@ impl NomiBotApp {
         }
         Some(row.into_any_element())
     }
+}
+
+/// What someone does: the specialist they were built on, or their starter role.
+pub fn role_tag(agent: &AgentProfile) -> &'static str {
+    agent
+        .base_soul_id
+        .as_deref()
+        .and_then(base_name)
+        .unwrap_or_else(|| CrewId::from_agent(&agent.id, &agent.avatar_seed).role_hint())
 }

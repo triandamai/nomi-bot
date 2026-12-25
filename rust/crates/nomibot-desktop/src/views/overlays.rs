@@ -3,19 +3,18 @@ use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, IconName};
 use nomibot_agent::CliAuthStatus;
-use nomibot_core::{AcpFlavor, AgentRuntimeKind};
 
 use crate::ds::blocks::nv_agent_shape;
-use crate::ds::shapes::{resolve_agent_look, AgentShapeName, AgentTone};
-use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
+use crate::ds::shapes::resolve_agent_look;
 use crate::ds::primitives::{
     nv_badge, nv_button, nv_choice_chip, nv_dialog_overlay, nv_toast, NvBadgeTone, NvButtonSize,
     NvButtonVariant, NvToastKind,
 };
 use crate::ds::shells::command_palette::nv_command_group_label;
 use crate::ds::shells::nv_command_palette;
-use crate::ds::tokens::{CrewId, NomiTokens, R_MD, R_SM, TEXT_CONTROL, TEXT_META};
+use crate::ds::tokens::{NomiTokens, R_MD, R_SM, TEXT_CONTROL, TEXT_META};
 use crate::navigation::{find_pages, PageEntry, DEVELOPER_BUILD};
+use super::chrome::role_tag;
 use crate::state::{
     ModelFetchState, ModelPickerProvider, NavPage, MODEL_PICKER_API_PROVIDERS,
     MODEL_PICKER_CLI_PROVIDERS,
@@ -307,7 +306,7 @@ impl NomiBotApp {
                 results = results.child(nv_command_group_label("Crew", &t));
                 for a in agent_hits {
                     let aid = a.agent.id.clone();
-                    let crew = CrewId::from_agent(&a.agent.id, &a.agent.avatar_seed);
+                    let role = role_tag(&a.agent);
                     let (shape, tone) = resolve_agent_look(&a.agent.id, &a.agent.avatar_seed);
                     results = results.child(
                         div()
@@ -348,7 +347,7 @@ impl NomiBotApp {
                                 div()
                                     .text_size(px(TEXT_META))
                                     .text_color(t.text_3)
-                                    .child(crew.role_hint()),
+                                    .child(role),
                             ),
                     );
                 }
@@ -438,266 +437,21 @@ impl NomiBotApp {
 
         layers.extend(self.render_organization_dialog(&t, cx));
 
-        if self.state.new_crew_dialog_open {
-            let active_tone = self.state.new_crew_tone;
-            let active_shape = self.state.new_crew_shape;
-
-            let mut tone_row = div().flex().flex_wrap().gap(px(8.0));
-            for tone in AgentTone::ALL {
-                let selected = active_tone == *tone;
-                let tone_val = *tone;
-                tone_row = tone_row.child(
-                    div()
-                        .id(SharedString::from(format!("pick-t-{}", tone.slug())))
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded(px(R_MD))
-                        .bg(if selected { t.surface_2 } else { t.bg })
-                        .border_1()
-                        .border_color(if selected { t.accent } else { t.border })
-                        .hover(|s| s.bg(t.surface_hover))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.new_crew_tone = tone_val;
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w(px(14.0))
-                                .h(px(14.0))
-                                .rounded_full()
-                                .bg(tone.gradient_background()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(if selected { t.text } else { t.text_3 })
-                                .child(tone.label()),
-                        ),
-                );
-            }
-
-            let mut shape_grid = div().flex().flex_wrap().gap(px(6.0));
-            for shape in AgentShapeName::ALL {
-                let selected = active_shape == *shape;
-                let shape_val = *shape;
-                shape_grid = shape_grid.child(
-                    div()
-                        .id(SharedString::from(format!("pick-s-{}", shape.slug())))
-                        .w(px(68.0))
-                        .py(px(7.0))
-                        .rounded(px(R_MD))
-                        .bg(if selected { t.surface_2 } else { t.bg })
-                        .border_1()
-                        .border_color(if selected { t.accent } else { t.border })
-                        .hover(|s| s.bg(t.surface_hover))
-                        .cursor_pointer()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(4.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.new_crew_shape = shape_val;
-                            cx.notify();
-                        }))
-                        .child(nv_agent_shape(shape_val, active_tone, 26.0, true))
-                        .child(
-                            div()
-                                .text_size(px(10.0))
-                                .text_color(if selected { t.text } else { t.text_3 })
-                                .truncate()
-                                .child(shape.label()),
-                        ),
-                );
-            }
-
-            let runtime_seg = nv_segmented_track(&t)
-                .child(
-                    nv_segmented_option(
-                        "nc-rt-native",
-                        "Native Engine",
-                        Some(IconName::Bot),
-                        self.state.new_crew_runtime == AgentRuntimeKind::Native,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.new_crew_runtime = AgentRuntimeKind::Native;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    nv_segmented_option(
-                        "nc-rt-acp",
-                        "External ACP CLI",
-                        Some(IconName::SquareTerminal),
-                        self.state.new_crew_runtime == AgentRuntimeKind::AcpCli,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.new_crew_runtime = AgentRuntimeKind::AcpCli;
-                        cx.notify();
-                    })),
-                );
-
-            let body = div()
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(div().text_size(px(TEXT_META)).font_weight(FontWeight::MEDIUM).text_color(t.text_2).child("Name"))
-                        .child(Input::new(&self.new_crew_name_input)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(div().text_size(px(TEXT_META)).font_weight(FontWeight::MEDIUM).text_color(t.text_2).child("Runtime"))
-                        .child(runtime_seg),
-                )
-                .when(self.state.new_crew_runtime == AgentRuntimeKind::AcpCli, |d| {
-                    let flavors = [
-                        (AcpFlavor::Codex, "Codex"),
-                        (AcpFlavor::Grok, "Grok Build"),
-                        (AcpFlavor::Antigravity, "Antigravity"),
-                        (AcpFlavor::ClaudeCode, "Claude"),
-                        (AcpFlavor::Muse, "Muse"),
-                        (AcpFlavor::OpenCode, "OpenCode"),
-                        (AcpFlavor::Pi, "Pi"),
-                        (AcpFlavor::GeminiCli, "Gemini CLI"),
-                        (AcpFlavor::Cursor, "Cursor CLI"),
-                    ];
-                    let mut row = div().flex().flex_wrap().gap(px(6.0));
-                    for (fl, label) in flavors {
-                        row = row.child(
-                            nv_choice_chip(
-                                SharedString::from(format!("nc-fl-{label}")),
-                                label,
-                                None,
-                                self.state.new_crew_acp_flavor == fl,
-                                &t,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.new_crew_acp_flavor = fl;
-                                cx.notify();
-                            })),
-                        );
-                    }
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_META))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text_2)
-                                    .child("Subscription CLI"),
-                            )
-                            .child(row),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(div().text_size(px(TEXT_META)).font_weight(FontWeight::MEDIUM).text_color(t.text_2).child("Tone"))
-                        .child(tone_row),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(div().text_size(px(TEXT_META)).font_weight(FontWeight::MEDIUM).text_color(t.text_2).child("Shape (Nomi polar library)"))
-                        .child(shape_grid),
-                )
-                .into_any_element();
-
-            let footer = div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    nv_button(
-                        "nc-cancel",
-                        "Cancel",
-                        NvButtonVariant::Secondary,
-                        NvButtonSize::Sm,
-                        None,
-                        None,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.new_crew_dialog_open = false;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    nv_button(
-                        "nc-submit",
-                        "Create Crew",
-                        NvButtonVariant::Primary,
-                        NvButtonSize::Sm,
-                        Some(IconName::Plus),
-                        None,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.submit_new_crew(window, cx);
-                    })),
-                )
-                .into_any_element();
-
-            layers.push(
-                nv_dialog_overlay(
-                    "New crew member",
-                    Some("Pick a name, runtime engine, polar shape, and gradient tone.".into()),
-                    520.0,
-                    body,
-                    Some(footer),
-                    nv_button(
-                        "nc-close-x",
-                        "",
-                        NvButtonVariant::Ghost,
-                        NvButtonSize::Sm,
-                        Some(IconName::Close),
-                        None,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.new_crew_dialog_open = false;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                    &t,
-                )
-                .into_any_element(),
-            );
-        }
-
         if self.state.model_picker_open {
             let selected_provider = self.state.model_picker_provider;
             let active_provider = self.state.active_model_picker_provider();
-            let active_model = self
-                .state
-                .selected_agent()
-                .map(|a| a.agent.model_id.clone())
-                .unwrap_or_default();
-            let crew_name = self
-                .state
-                .selected_agent()
-                .map(|a| a.agent.name.clone())
-                .unwrap_or_else(|| "Crew".into());
+            let for_new_crew = self.state.model_picker_for_new_crew;
+            let (active_model, crew_name) = if for_new_crew {
+                (
+                    self.state.new_crew_model().1,
+                    "your new crew member".to_owned(),
+                )
+            } else {
+                self.state
+                    .selected_agent()
+                    .map(|a| (a.agent.model_id.clone(), a.agent.name.clone()))
+                    .unwrap_or_else(|| (String::new(), "Crew".into()))
+            };
 
             let mut provider_col = div()
                 .w(px(210.0))
@@ -1043,7 +797,9 @@ impl NomiBotApp {
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .child(
+                .child(if for_new_crew {
+                    div().into_any_element()
+                } else {
                     nv_choice_chip(
                         "mp-apply-all",
                         "Apply to all crew",
@@ -1054,8 +810,9 @@ impl NomiBotApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state.model_picker_apply_all = !this.state.model_picker_apply_all;
                         cx.notify();
-                    })),
-                )
+                    }))
+                    .into_any_element()
+                })
                 .child(
                     div()
                         .flex()

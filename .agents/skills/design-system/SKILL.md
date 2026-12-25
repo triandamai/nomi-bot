@@ -22,7 +22,7 @@ tokens.rs -> shapes.rs -> primitives/ -> blocks/ -> shells/ -> views/
   - `nv_app_shell`: 54px Spine + collapsible 256px Rail + rounded Stage + optional 310px right-side drawer (Console or Inspector, mutually exclusive).
   - `nv_top_bar`: gives `leading` `.flex_1().min_w_0()` so titles never collapse.
   - `nv_scroll_y` / `nv_scroll_y_stretch`: non-squishing `Display::Block` scroll wrappers paired with `ScrollHandle` and vertical scrollbar.
-- **`views/`**: Application screens (`welcome.rs`, `home.rs`, `showcase_session.rs`, `chat.rs`, `scout.rs`, `workflows.rs`, `plugins.rs`, `host.rs`, `inspector.rs`, `console_panel.rs`, `overlays.rs`, `chrome.rs`, `ds_gallery.rs`).
+- **`views/`**: Application screens (`welcome.rs`, `home.rs`, `new_crew.rs`, `showcase_session.rs`, `chat.rs`, `scout.rs`, `workflows.rs`, `plugins.rs`, `host.rs`, `inspector.rs`, `console_panel.rs`, `overlays.rs`, `chrome.rs`, `ds_gallery.rs`).
 
 ## Living References Inside the App
 

@@ -116,3 +116,24 @@ fn every_page_draws_in_both_themes(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     app.read_with(cx, |app, _| assert!(app.state.profile.is_ready()));
 }
+
+#[gpui::test]
+fn a_crew_member_is_made_from_what_is_typed(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| app.open_new_crew(window, cx));
+    cx.simulate_input("Koda");
+    // Simulated Enter types a newline into an input that is still visible, so submit directly.
+    app.update(cx, |app, cx| app.submit_new_crew(cx));
+    // The engine answers from its own threads.
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if !app.read_with(cx, |app, _| app.state.new_crew.creating) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.active_page, NavPage::Chats);
+        assert_eq!(app.state.selected_agent().unwrap().agent.name, "Koda");
+    });
+}
