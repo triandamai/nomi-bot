@@ -1,3 +1,4 @@
+use crate::automation::AutomationRunStatus;
 use crate::content_blocks::SubagentStep;
 use crate::model::{
     AgentPhase, ArtifactApprovalDecision, ArtifactInput, ArtifactKind, ArtifactProvenance,
@@ -6,7 +7,7 @@ use crate::model::{
 use serde::{Deserialize, Serialize};
 
 pub const LEGACY_EVENT_SCHEMA_VERSION: u16 = 1;
-pub const CURRENT_EVENT_SCHEMA_VERSION: u16 = 6;
+pub const CURRENT_EVENT_SCHEMA_VERSION: u16 = 7;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DomainEventEnvelope {
@@ -43,6 +44,9 @@ pub enum DomainEvent {
     OrganizationCreated {
         organization_id: String,
         name: String,
+    },
+    OrganizationDeleted {
+        organization_id: String,
     },
     DepartmentCreated {
         department_id: String,
@@ -105,9 +109,17 @@ pub enum DomainEvent {
         reviewer_id: String,
         decision: ArtifactApprovalDecision,
     },
+    ArtifactExported {
+        export_id: String,
+        artifact_id: String,
+        version: u64,
+        exported_by: String,
+    },
     TaskCreated {
         task_id: String,
         project_id: String,
+        #[serde(default)]
+        parent_task_id: Option<String>,
     },
     TaskAssigned {
         task_id: String,
@@ -149,6 +161,21 @@ pub enum DomainEvent {
         task_id: String,
         status: ExecutionAttemptStatus,
     },
+    ExecutionAttemptAwaitingApproval {
+        attempt_id: String,
+        task_id: String,
+        request_id: String,
+    },
+    ExecutionAttemptAwaitingChildren {
+        attempt_id: String,
+        task_id: String,
+        child_task_id: String,
+    },
+    ExecutionAttemptResumed {
+        attempt_id: String,
+        task_id: String,
+        reason: String,
+    },
     MessagePosted {
         conversation_id: String,
         thread_id: String,
@@ -186,6 +213,14 @@ pub enum DomainEvent {
         run_id: String,
         routine_id: String,
         status: String,
+    },
+    AutomationsChanged {
+        project_id: String,
+    },
+    AutomationRunChanged {
+        run_id: String,
+        automation_id: String,
+        status: AutomationRunStatus,
     },
     WorkflowUpdated {
         workflow_id: String,

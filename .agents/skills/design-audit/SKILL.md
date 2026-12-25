@@ -42,7 +42,7 @@ Read the matching skill when diving into a domain:
 
 ### 4. State Coverage
 - Every user-facing screen and block handles its relevant states: **Empty, Loading, Error, Populated, Streaming, Offline, Paginated**.
-- Interactive flows (login/register/6-digit OTP verification, approvals, plans, selections, command palette, console drawer) have clean keyboard and focus transitions.
+- Interactive flows (welcome, approvals, plans, selections, command palette, console drawer) have clean keyboard and focus transitions.
 
 ### 5. Plain Human Copy
 - Refer to AI teammates as **Crew** (never generic "Agent" in user-facing copy where Crew fits).

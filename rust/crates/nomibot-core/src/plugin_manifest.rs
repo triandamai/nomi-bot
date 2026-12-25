@@ -128,7 +128,13 @@ pub fn validate_custom_tool(manifest: &CustomToolManifest) -> Result<(), CoreErr
             }
         }
         CustomToolKind::Wasm => {
-            if manifest.wasm_path.as_deref().unwrap_or("").trim().is_empty() {
+            if manifest
+                .wasm_path
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+            {
                 return Err(CoreError::validation(
                     Some("wasm_path"),
                     "WASM tool requires a module path.",
@@ -193,8 +199,13 @@ pub fn contains_probable_secret(text: &str) -> bool {
         "AIza",
         "AKIA",
     ];
-    for token in text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ',' | ';' | ')')) {
-        if PREFIXES.iter().any(|p| token.starts_with(p) && token.len() >= p.len() + 16) {
+    for token in
+        text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ',' | ';' | ')'))
+    {
+        if PREFIXES
+            .iter()
+            .any(|p| token.starts_with(p) && token.len() >= p.len() + 16)
+        {
             return true;
         }
     }
@@ -203,12 +214,24 @@ pub fn contains_probable_secret(text: &str) -> bool {
 
 pub fn mask_secrets_in_text(text: &str) -> String {
     let mut out = text.to_owned();
-    for needle in ["sk-ant-", "sk-", "ghp_", "gho_", "github_pat_", "xoxb-", "xoxp-", "AIza", "AKIA"] {
+    for needle in [
+        "sk-ant-",
+        "sk-",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "AIza",
+        "AKIA",
+    ] {
         let mut search_from = 0;
         while let Some(rel) = out[search_from..].find(needle) {
             let start = search_from + rel;
             let end = out[start..]
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '&' | ',' | ';' | ')'))
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | '&' | ',' | ';' | ')')
+                })
                 .map(|off| start + off)
                 .unwrap_or(out.len());
             if end - start >= needle.len() + 12 {
@@ -230,9 +253,15 @@ pub fn parse_deep_link(uri: &str) -> Option<DeepLink> {
         return None;
     }
     match kind {
-        "plugins" if is_valid_slug(slug) => Some(DeepLink::Plugin { slug: slug.to_owned() }),
-        "agents" => Some(DeepLink::AgentTemplate { id: slug.to_owned() }),
-        "join" => Some(DeepLink::PairHost { token: slug.to_owned() }),
+        "plugins" if is_valid_slug(slug) => Some(DeepLink::Plugin {
+            slug: slug.to_owned(),
+        }),
+        "agents" => Some(DeepLink::AgentTemplate {
+            id: slug.to_owned(),
+        }),
+        "join" => Some(DeepLink::PairHost {
+            token: slug.to_owned(),
+        }),
         _ => None,
     }
 }

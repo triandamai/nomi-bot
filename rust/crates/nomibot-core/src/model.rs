@@ -863,6 +863,7 @@ pub struct TaskAssignee {
 pub struct Task {
     pub id: String,
     pub project_id: String,
+    pub parent_task_id: Option<String>,
     pub title: String,
     pub description: String,
     pub status: TaskStatus,
@@ -886,8 +887,11 @@ pub struct TaskDependency {
 pub enum ExecutionAttemptStatus {
     Queued,
     Running,
+    AwaitingApproval,
+    AwaitingChildren,
     Succeeded,
     Failed,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -899,6 +903,8 @@ pub struct ExecutionAttempt {
     pub lease_owner: Option<String>,
     pub lease_generation: u64,
     pub lease_expires_at_ms: Option<u64>,
+    pub available_at_ms: u64,
+    pub approval_request_id: Option<String>,
     pub checkpoint: Option<Value>,
     pub checkpoint_revision: u64,
     pub created_at_ms: u64,

@@ -249,12 +249,13 @@ fn schema_v5_migrates_to_v7_artifact_and_approval_tables() {
                  DROP TABLE artifacts;",
             )
             .unwrap();
+            drop_task_hierarchy_columns(conn);
             conn.pragma_update(None, "user_version", 5).unwrap();
             migrate(conn)?;
             let version: i32 = conn
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .unwrap();
-            assert_eq!(version, 7);
+            assert_eq!(version, CURRENT_SCHEMA_VERSION);
             let has_artifact_table: bool = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'artifacts')",
@@ -281,6 +282,7 @@ fn schema_v6_migrates_to_v7_artifact_approval_table() {
     let storage = Storage::open_in_memory().unwrap();
     storage
         .with_conn_mut(|conn| {
+            drop_task_hierarchy_columns(conn);
             conn.pragma_update(None, "user_version", 6).unwrap();
             migrate(conn)?;
             let version: i32 = conn
@@ -293,7 +295,7 @@ fn schema_v6_migrates_to_v7_artifact_approval_table() {
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(version, 7);
+            assert_eq!(version, CURRENT_SCHEMA_VERSION);
             assert!(has_approval_table);
             Ok(())
         })
@@ -729,6 +731,7 @@ fn provider_account_schema_migrates_legacy_rows_and_keeps_secrets_migration_only
                 [],
             )
             .unwrap();
+            drop_task_hierarchy_columns(conn);
             conn.pragma_update(None, "user_version", 4).unwrap();
             migrate(conn)?;
             Ok(())
@@ -1134,7 +1137,17 @@ fn schema_v1_database_migrates_forward_without_losing_existing_rows() {
             conn.execute("INSERT INTO agents (id, name, title, avatar_seed, accent_color, system_soul, workspace_dir, runtime_kind, provider_id, model_id, permission_level, created_at_ms, updated_at_ms) VALUES ('legacy', 'Legacy', '', 'legacy', '#000000', '', '/tmp/legacy', 'native', 'ollama', 'model', 'confined', 1, 1)", [])
                 .unwrap();
             conn.execute_batch(
-                "DROP TABLE execution_operation_receipts;
+                "DROP TABLE crew_installs;
+                 DROP TABLE crew_packages;
+                 DROP TABLE automation_runs;
+                 DROP TABLE automations;
+                 DROP TABLE task_deliverables;
+                 DROP TABLE task_plans;
+                 ALTER TABLE approvals DROP COLUMN consumed_at_ms;
+                 ALTER TABLE approvals DROP COLUMN arguments_hash;
+                 ALTER TABLE approvals DROP COLUMN execution_attempt_id;
+                 ALTER TABLE approvals DROP COLUMN execution_task_id;
+                 DROP TABLE execution_operation_receipts;
                  DROP TABLE task_execution_attempts;
                  DROP TABLE task_dependencies;
                  DROP TABLE task_command_receipts;
@@ -1180,6 +1193,21 @@ fn schema_v1_database_migrates_forward_without_losing_existing_rows() {
         storage.create_organization("Migrated", 2).unwrap().0.name,
         "Migrated"
     );
+    storage
+        .with_conn(|conn| {
+            for table in [
+                "task_plans",
+                "task_deliverables",
+                "automations",
+                "automation_runs",
+                "crew_packages",
+                "crew_installs",
+            ] {
+                conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
@@ -1262,8 +1290,28 @@ fn v2_event_rows_keep_their_schema_and_gain_stable_event_ids_in_v3() {
 }
 
 #[test]
-fn schema_v3_migrates_to_v7_execution_attempts_provider_accounts_and_artifacts() {
+fn schema_v3_migrates_to_current_attempts_accounts_artifacts_and_hierarchy() {
     let storage = Storage::open_in_memory().unwrap();
+    let (organization, _, _) = storage.create_organization("Migration", 1).unwrap();
+    let (project, _) = storage
+        .create_project(&organization.id, None, "Migration project", "", 2)
+        .unwrap();
+    let task = storage
+        .apply_task_command(
+            "migration-task",
+            &Command::CreateTask {
+                project_id: project.id,
+                title: "Preserve task".into(),
+                description: String::new(),
+                priority: TaskPriority::Normal,
+                assignee: None,
+            },
+            3,
+        )
+        .unwrap();
+    let CommandResult::Created { id: task_id } = task.result else {
+        panic!("expected task id");
+    };
     storage
         .with_conn_mut(|conn| {
             conn.execute_batch(
@@ -1280,6 +1328,12 @@ fn schema_v3_migrates_to_v7_execution_attempts_provider_accounts_and_artifacts()
                      api_key_inline TEXT,
                      enabled INTEGER NOT NULL DEFAULT 1
                  );
+                 DROP INDEX idx_tasks_parent;
+                 ALTER TABLE approvals DROP COLUMN consumed_at_ms;
+                 ALTER TABLE approvals DROP COLUMN arguments_hash;
+                 ALTER TABLE approvals DROP COLUMN execution_attempt_id;
+                 ALTER TABLE approvals DROP COLUMN execution_task_id;
+                 ALTER TABLE tasks DROP COLUMN parent_task_id;
                  PRAGMA user_version = 3;",
             )
             .unwrap();
@@ -1297,11 +1351,164 @@ fn schema_v3_migrates_to_v7_execution_attempts_provider_accounts_and_artifacts()
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(version, 7);
+            assert_eq!(version, CURRENT_SCHEMA_VERSION);
             assert!(has_attempts);
+            let has_parent_column: bool = conn
+                .query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM pragma_table_info('tasks')
+                        WHERE name = 'parent_task_id'
+                    )",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(has_parent_column);
+            let has_retry_due_time: bool = conn
+                .query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM pragma_table_info('task_execution_attempts')
+                        WHERE name = 'available_at_ms'
+                    )",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(has_retry_due_time);
             Ok(())
         })
         .unwrap();
+    let migrated_task = storage.get_task(&task_id).unwrap().unwrap();
+    assert_eq!(migrated_task.title, "Preserve task");
+    assert_eq!(migrated_task.parent_task_id, None);
+}
+
+#[test]
+fn schema_v8_migration_preserves_running_attempt_checkpoint_and_fencing() {
+    let storage = Storage::open_in_memory().unwrap();
+    let (organization, _, _) = storage.create_organization("Migration", 1).unwrap();
+    let (project, _) = storage
+        .create_project(&organization.id, None, "Migration project", "", 2)
+        .unwrap();
+    let created = storage
+        .apply_task_command(
+            "v5-task-create",
+            &Command::CreateTask {
+                project_id: project.id,
+                title: "Preserve running work".into(),
+                description: String::new(),
+                priority: TaskPriority::Normal,
+                assignee: None,
+            },
+            3,
+        )
+        .unwrap();
+    let CommandResult::Created { id: task_id } = created.result else {
+        panic!("expected task id");
+    };
+    storage
+        .apply_task_command(
+            "v5-task-start",
+            &Command::SetTaskStatus {
+                task_id: task_id.clone(),
+                status: TaskStatus::InProgress,
+            },
+            4,
+        )
+        .unwrap();
+    let attempt = storage
+        .enqueue_execution_attempt("v5-attempt-create", &task_id, 1_000)
+        .unwrap()
+        .value;
+    let claimed = storage
+        .claim_next_execution("v5-attempt-claim", "worker-old", 1_001, 50)
+        .unwrap()
+        .value
+        .unwrap();
+    let checkpoint = serde_json::json!({"stage": "compile", "cursor": 17});
+    storage
+        .save_execution_checkpoint(
+            "v5-checkpoint",
+            &attempt.id,
+            "worker-old",
+            claimed.lease_generation,
+            0,
+            &checkpoint,
+            1_002,
+        )
+        .unwrap();
+
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute_batch(
+                "ALTER TABLE approvals DROP COLUMN consumed_at_ms;
+                 ALTER TABLE approvals DROP COLUMN arguments_hash;
+                 ALTER TABLE approvals DROP COLUMN execution_attempt_id;
+                 ALTER TABLE approvals DROP COLUMN execution_task_id;
+                 DROP INDEX idx_execution_active_task;
+                 DROP INDEX idx_execution_claim;
+                 DROP INDEX idx_execution_task_history;
+                 CREATE TABLE task_execution_attempts_v5 (
+                     id TEXT PRIMARY KEY,
+                     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                     attempt_number INTEGER NOT NULL CHECK (attempt_number > 0),
+                     status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed')),
+                     lease_owner TEXT,
+                     lease_generation INTEGER NOT NULL DEFAULT 0 CHECK (lease_generation >= 0),
+                     lease_expires_at_ms INTEGER,
+                     checkpoint_json TEXT,
+                     checkpoint_revision INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_revision >= 0),
+                     created_at_ms INTEGER NOT NULL,
+                     updated_at_ms INTEGER NOT NULL,
+                     finished_at_ms INTEGER,
+                     UNIQUE (task_id, attempt_number),
+                     CHECK (
+                         (status = 'running' AND lease_owner IS NOT NULL
+                             AND lease_expires_at_ms IS NOT NULL AND lease_generation > 0)
+                         OR
+                         (status <> 'running' AND lease_owner IS NULL
+                             AND lease_expires_at_ms IS NULL)
+                     ),
+                     CHECK (
+                         (status IN ('succeeded', 'failed') AND finished_at_ms IS NOT NULL)
+                         OR
+                         (status IN ('queued', 'running') AND finished_at_ms IS NULL)
+                     )
+                 );
+                 INSERT INTO task_execution_attempts_v5
+                 SELECT id, task_id, attempt_number, status, lease_owner,
+                        lease_generation, lease_expires_at_ms, checkpoint_json,
+                        checkpoint_revision, created_at_ms, updated_at_ms, finished_at_ms
+                 FROM task_execution_attempts;
+                 DROP TABLE task_execution_attempts;
+                 ALTER TABLE task_execution_attempts_v5 RENAME TO task_execution_attempts;
+                 CREATE UNIQUE INDEX idx_execution_active_task
+                     ON task_execution_attempts(task_id) WHERE status IN ('queued', 'running');
+                 CREATE INDEX idx_execution_claim
+                     ON task_execution_attempts(status, lease_expires_at_ms, created_at_ms, id);
+                 CREATE INDEX idx_execution_task_history
+                     ON task_execution_attempts(task_id, attempt_number);
+                 PRAGMA user_version = 8;",
+            )
+            .unwrap();
+            migrate(conn)
+        })
+        .unwrap();
+
+    let migrated = storage.get_execution_attempt(&attempt.id).unwrap().unwrap();
+    assert_eq!(migrated.status, ExecutionAttemptStatus::Running);
+    assert_eq!(migrated.lease_owner.as_deref(), Some("worker-old"));
+    assert_eq!(migrated.lease_generation, claimed.lease_generation);
+    assert_eq!(migrated.lease_expires_at_ms, Some(1_051));
+    assert_eq!(migrated.checkpoint_revision, 1);
+    assert_eq!(migrated.checkpoint.as_ref().unwrap(), &checkpoint);
+    let reclaimed = storage
+        .claim_next_execution("v5-attempt-reclaim", "worker-new", 1_052, 50)
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(reclaimed.id, attempt.id);
+    assert_eq!(reclaimed.lease_generation, claimed.lease_generation + 1);
 }
 
 #[test]
@@ -1371,7 +1578,7 @@ fn task_and_idempotency_receipt_survive_storage_reopen() {
         };
         created_id = id;
         created_seq = created.committed_seq;
-        let event = created.event.unwrap();
+        let event = created.events.into_iter().next().unwrap();
         assert!(event.event_id.is_some());
         assert_eq!(event.causation_id.as_deref(), Some("durable-create"));
         assert_eq!(storage.latest_seq().unwrap(), created_seq);
@@ -1397,7 +1604,7 @@ fn task_and_idempotency_receipt_survive_storage_reopen() {
         .unwrap();
     assert_eq!(replayed.result, CommandResult::Created { id: created_id });
     assert_eq!(replayed.committed_seq, created_seq);
-    assert!(replayed.event.is_none());
+    assert!(replayed.events.is_empty());
     assert_eq!(reopened.latest_seq().unwrap(), created_seq);
 }
 
@@ -1668,4 +1875,214 @@ fn execution_attempts_checkpoint_and_fenced_leases_recover_after_reopen() {
             ..
         }
     )));
+    let zero_limit_events = reopened
+        .execution_events_for_attempt(&attempt_id, 0)
+        .unwrap();
+    assert_eq!(zero_limit_events.len(), 1);
+    assert!(matches!(
+        zero_limit_events[0].event,
+        DomainEvent::ExecutionAttemptQueued { .. }
+    ));
+}
+
+#[test]
+fn retryable_execution_failures_use_bounded_exponential_backoff() {
+    let storage = Storage::open_in_memory().unwrap();
+    let (organization, _, _) = storage.create_organization("Nomi", 10).unwrap();
+    let (project, _) = storage
+        .create_project(&organization.id, None, "Retry project", "", 20)
+        .unwrap();
+    let created = storage
+        .apply_task_command(
+            "retry-task-create",
+            &Command::CreateTask {
+                project_id: project.id,
+                title: "Retry the build".into(),
+                description: String::new(),
+                priority: TaskPriority::High,
+                assignee: None,
+            },
+            30,
+        )
+        .unwrap();
+    let CommandResult::Created { id: task_id } = created.result else {
+        panic!("expected task ID");
+    };
+    storage
+        .apply_task_command(
+            "retry-task-start",
+            &Command::SetTaskStatus {
+                task_id: task_id.clone(),
+                status: TaskStatus::InProgress,
+            },
+            40,
+        )
+        .unwrap();
+
+    let first = storage
+        .enqueue_execution_attempt("retry-attempt-1", &task_id, 100)
+        .unwrap()
+        .value;
+    let first_claim = storage
+        .claim_next_execution("retry-claim-1", "worker-a", 101, 10_000)
+        .unwrap()
+        .value
+        .unwrap();
+    storage
+        .retry_execution_attempt(
+            "retry-failure-1",
+            &first.id,
+            "worker-a",
+            first_claim.lease_generation,
+            200,
+        )
+        .unwrap();
+
+    let sequence_after_first_retry = storage.latest_seq().unwrap();
+    let retry_replay = storage
+        .retry_execution_attempt(
+            "retry-failure-1",
+            &first.id,
+            "worker-a",
+            first_claim.lease_generation,
+            201,
+        )
+        .unwrap();
+    assert_eq!(retry_replay.value.id, first.id);
+    assert!(retry_replay.event.is_none());
+    assert_eq!(storage.latest_seq().unwrap(), sequence_after_first_retry);
+
+    let attempts = storage.list_execution_attempts(&task_id).unwrap();
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0].status, ExecutionAttemptStatus::Failed);
+    assert_eq!(attempts[1].status, ExecutionAttemptStatus::Queued);
+    assert_eq!(attempts[1].available_at_ms, 1_200);
+    assert_eq!(
+        storage.get_task(&task_id).unwrap().unwrap().status,
+        TaskStatus::InProgress
+    );
+    assert!(storage
+        .claim_next_execution("retry-claim-before-due", "worker-b", 1_199, 10_000)
+        .unwrap()
+        .value
+        .is_none());
+
+    let second_claim = storage
+        .claim_next_execution("retry-claim-2", "worker-b", 1_200, 10_000)
+        .unwrap()
+        .value
+        .unwrap();
+    storage
+        .retry_execution_attempt(
+            "retry-failure-2",
+            &second_claim.id,
+            "worker-b",
+            second_claim.lease_generation,
+            1_300,
+        )
+        .unwrap();
+    let attempts = storage.list_execution_attempts(&task_id).unwrap();
+    assert_eq!(attempts.len(), 3);
+    assert_eq!(attempts[2].available_at_ms, 3_300);
+
+    let third_claim = storage
+        .claim_next_execution("retry-claim-3", "worker-c", 3_300, 10_000)
+        .unwrap()
+        .value
+        .unwrap();
+    storage
+        .retry_execution_attempt(
+            "retry-failure-3",
+            &third_claim.id,
+            "worker-c",
+            third_claim.lease_generation,
+            3_400,
+        )
+        .unwrap();
+    assert_eq!(storage.list_execution_attempts(&task_id).unwrap().len(), 3);
+    assert_eq!(
+        storage.get_task(&task_id).unwrap().unwrap().status,
+        TaskStatus::Failed
+    );
+}
+
+#[test]
+fn cancelling_a_task_cancels_and_fences_its_active_execution_attempt() {
+    let storage = Storage::open_in_memory().unwrap();
+    let (organization, _, _) = storage.create_organization("Nomi", 10).unwrap();
+    let (project, _) = storage
+        .create_project(&organization.id, None, "Cancel project", "", 20)
+        .unwrap();
+    let created = storage
+        .apply_task_command(
+            "cancel-task-create",
+            &Command::CreateTask {
+                project_id: project.id,
+                title: "Cancel the build".into(),
+                description: String::new(),
+                priority: TaskPriority::Normal,
+                assignee: None,
+            },
+            30,
+        )
+        .unwrap();
+    let CommandResult::Created { id: task_id } = created.result else {
+        panic!("expected task ID");
+    };
+    storage
+        .apply_task_command(
+            "cancel-task-start",
+            &Command::SetTaskStatus {
+                task_id: task_id.clone(),
+                status: TaskStatus::InProgress,
+            },
+            40,
+        )
+        .unwrap();
+    let attempt = storage
+        .enqueue_execution_attempt("cancel-attempt-create", &task_id, 50)
+        .unwrap()
+        .value;
+    let claimed = storage
+        .claim_next_execution("cancel-attempt-claim", "worker-a", 51, 10_000)
+        .unwrap()
+        .value
+        .unwrap();
+
+    storage
+        .apply_task_command(
+            "cancel-task",
+            &Command::SetTaskStatus {
+                task_id: task_id.clone(),
+                status: TaskStatus::Cancelled,
+            },
+            60,
+        )
+        .unwrap();
+
+    let attempts = storage.list_execution_attempts(&task_id).unwrap();
+    assert_eq!(attempts[0].status, ExecutionAttemptStatus::Cancelled);
+    assert!(storage
+        .finish_execution_attempt(
+            "cancel-stale-finish",
+            &attempt.id,
+            "worker-a",
+            claimed.lease_generation,
+            ExecutionAttemptStatus::Succeeded,
+            61,
+        )
+        .is_err());
+    assert_eq!(
+        storage.get_task(&task_id).unwrap().unwrap().status,
+        TaskStatus::Cancelled
+    );
+}
+
+/// Returns a freshly created database to its pre-hierarchy task layout.
+fn drop_task_hierarchy_columns(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "DROP INDEX idx_tasks_parent;
+         ALTER TABLE tasks DROP COLUMN parent_task_id;",
+    )
+    .unwrap();
 }

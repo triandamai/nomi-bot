@@ -60,6 +60,8 @@ async fn main() {
         }
     }
 
+    engine.start_background_work(2);
+
     let state = GatewayState {
         storage: engine.storage.clone(),
         engine: Arc::new(EngineGatewayAdapter(engine.clone())),

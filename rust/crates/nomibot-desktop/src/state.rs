@@ -13,16 +13,18 @@ use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tokio::sync::broadcast;
 
-use crate::auth::{
-    current_time_ms, AuthFlowState, AuthLocale, AuthSession, AuthStep, AUTH_LOCALE_META_KEY,
-    AUTH_SESSION_META_KEY,
-};
 use crate::ds::blocks::{
     ArtifactViewTab, ConsoleLevel, ConsoleLineView, FileChipStatus, PlanRunState,
 };
 use crate::ds::shapes::{resolve_agent_look, AgentShapeName, AgentTone};
 use crate::ds::tokens::CrewId;
+use crate::home::HomeState;
+use crate::navigation::NoticeTimes;
+use crate::organization::OrganizationState;
 use crate::permissions::{ComputerPermissionsState, PERMISSIONS_COMPLETED_META_KEY};
+use crate::profile::{
+    current_time_ms, LocalProfile, Locale, ProfileState, LOCALE_META_KEY, PROFILE_META_KEY,
+};
 
 pub const CHAT_PAGE_SIZE: usize = 20;
 pub const SHOWCASE_PAGE_SIZE: usize = 2;
@@ -57,6 +59,7 @@ pub enum NavPage {
     Chats,
     Channels,
     WorkspaceHub,
+    Organization,
     Scout,
     Workflows,
     Plugins,
@@ -191,8 +194,7 @@ pub struct DesktopAppState {
     pub engine: Arc<NomiBotEngine>,
     pub gateway_addr: String,
 
-    pub auth: AuthFlowState,
-    pub last_auth_countdown_sec: Option<u64>,
+    pub profile: ProfileState,
     pub permissions: ComputerPermissionsState,
     pub permissions_reopened_from_app: bool,
     pub last_permissions_poll_ms: u64,
@@ -209,7 +211,6 @@ pub struct DesktopAppState {
     pub studio_projects: Vec<StudioProjectSession>,
     pub selected_studio_project_id: Option<String>,
     pub active_plugin_tab: PluginTab,
-    pub showcase_filter: String,
     pub inspector_open: bool,
     pub dark_mode: bool,
 
@@ -238,11 +239,14 @@ pub struct DesktopAppState {
     pub plugins: Option<PluginsStudioSnapshot>,
     pub memory: Option<MemoryExplorerSnapshot>,
     pub host_status: Option<HostStatusSnapshot>,
+    pub organization: OrganizationState,
+    pub home: HomeState,
 
     pub streaming_draft: String,
     pub streaming_thinking: String,
     pub status_banner: Option<String>,
     pub toast_message: Option<String>,
+    pub notice_times: NoticeTimes,
     pub sidebar_search: String,
     pub expanded_reasoning: HashSet<String>,
     pub collapsed_files: HashSet<String>,
@@ -293,6 +297,11 @@ impl DesktopAppState {
         let secrets = KeyringSecretStore::for_data_dir(&cfg.data_dir);
         let engine = NomiBotEngine::open(cfg.clone(), secrets).expect("failed to open NomiBot engine");
 
+        {
+            let _guard = runtime.enter();
+            engine.start_background_work(2);
+        }
+
         let gw_engine = engine.clone();
         let listen_addr = cfg.listen_addr.clone();
         let gateway_addr = runtime.block_on(async move {
@@ -322,18 +331,18 @@ impl DesktopAppState {
     ) -> Self {
         let saved_locale = engine
             .storage
-            .get_meta(AUTH_LOCALE_META_KEY)
+            .get_meta(LOCALE_META_KEY)
             .ok()
             .flatten()
-            .map(|raw| AuthLocale::parse(&raw))
-            .unwrap_or(AuthLocale::En);
-        let saved_session = engine
+            .map(|raw| Locale::parse(&raw))
+            .unwrap_or(Locale::En);
+        let saved_profile = engine
             .storage
-            .get_meta(AUTH_SESSION_META_KEY)
+            .get_meta(PROFILE_META_KEY)
             .ok()
             .flatten()
-            .and_then(|raw| serde_json::from_str::<AuthSession>(&raw).ok());
-        let auth = AuthFlowState::new(saved_session, saved_locale);
+            .and_then(|raw| LocalProfile::from_saved(&raw));
+        let profile = ProfileState::new(saved_profile, saved_locale);
         let permissions_done = engine
             .storage
             .get_meta(PERMISSIONS_COMPLETED_META_KEY)
@@ -367,52 +376,22 @@ impl DesktopAppState {
             runtime,
             engine,
             gateway_addr,
-            auth,
-            last_auth_countdown_sec: None,
+            profile,
             permissions,
             permissions_reopened_from_app: false,
             last_permissions_poll_ms: 0,
             agent_setup_completed,
             agent_setup_reopened_from_app: false,
             default_cli_flavor,
-            active_page: NavPage::ShowcaseSession,
+            active_page: NavPage::Home,
             workspace_hub_tab: WorkspaceHubTab::Account,
             rail_open: true,
             rail_tab: RailTab::Crew,
             crew_filter: CrewFilter::All,
             studio_filter: StudioFilter::All,
-            studio_projects: vec![
-                StudioProjectSession {
-                    id: "studio-video-launch".into(),
-                    title: "Product Launch Reel".into(),
-                    kind: StudioProjectKind::Video,
-                    subtitle: "60s storyboard, voiceover & motion cuts".into(),
-                    updated_label: "Today".into(),
-                    agent_id: "atlas".into(),
-                    thread_id: "studio-video-launch".into(),
-                },
-                StudioProjectSession {
-                    id: "studio-deck-q3".into(),
-                    title: "Q3 Strategy Deck".into(),
-                    kind: StudioProjectKind::Presentation,
-                    subtitle: "12-slide investor & roadmap narrative".into(),
-                    updated_label: "Today".into(),
-                    agent_id: "atlas".into(),
-                    thread_id: "studio-deck-q3".into(),
-                },
-                StudioProjectSession {
-                    id: "studio-code-app".into(),
-                    title: "Workspace Web App".into(),
-                    kind: StudioProjectKind::Code,
-                    subtitle: "Full-stack app & automated test suite".into(),
-                    updated_label: "Now".into(),
-                    agent_id: "atlas".into(),
-                    thread_id: "studio-code-app".into(),
-                },
-            ],
+            studio_projects: Vec::new(),
             selected_studio_project_id: None,
             active_plugin_tab: PluginTab::Tools,
-            showcase_filter: "All".into(),
             inspector_open: false,
             dark_mode: true,
             command_palette_open: false,
@@ -444,10 +423,13 @@ impl DesktopAppState {
             plugins: None,
             memory: None,
             host_status: None,
+            organization: OrganizationState::default(),
+            home: HomeState::default(),
             streaming_draft: String::new(),
             streaming_thinking: String::new(),
             status_banner: None,
             toast_message: None,
+            notice_times: NoticeTimes::default(),
             sidebar_search: String::new(),
             expanded_reasoning: HashSet::new(),
             collapsed_files: HashSet::new(),
@@ -461,16 +443,6 @@ impl DesktopAppState {
                     time: "boot".into(),
                     level: ConsoleLevel::Info,
                     text: "Starting local NomiBot engine & embedded host gateway…".into(),
-                },
-                ConsoleLineView {
-                    time: "test".into(),
-                    level: ConsoleLevel::Ok,
-                    text: "13 passed; 0 failed; clippy 0 warnings".into(),
-                },
-                ConsoleLineView {
-                    time: "info".into(),
-                    level: ConsoleLevel::Info,
-                    text: "large-video.mov skipped during text extraction".into(),
                 },
                 ConsoleLineView {
                     time: "ready".into(),
@@ -502,12 +474,20 @@ impl DesktopAppState {
             event_rx,
             live_rx,
         };
+        // Drops the email address that earlier versions saved with the name.
+        app.persist_profile();
         app.refresh_all();
+        app.refresh_home();
         app
     }
 
     #[cfg(test)]
     pub fn boot_for_test() -> Self {
+        Self::boot_for_test_with_replies(&["Test reply from Nomi!"])
+    }
+
+    #[cfg(test)]
+    pub fn boot_for_test_with_replies(replies: &[&str]) -> Self {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -522,7 +502,9 @@ impl DesktopAppState {
             data_dir: tmp,
             listen_addr: "127.0.0.1:0".into(),
         };
-        let provider = Arc::new(nomibot_llm::FakeLlmProvider::from_texts(["Test reply from Nomi!"]));
+        let provider = Arc::new(nomibot_llm::FakeLlmProvider::from_texts(
+            replies.iter().copied(),
+        ));
         let engine = NomiBotEngine::open_in_memory_with_provider(cfg, provider)
             .expect("failed to open in-memory NomiBot engine");
         Self::init_with_engine(runtime, engine, "127.0.0.1:0".into())
@@ -548,24 +530,22 @@ impl DesktopAppState {
         Self::init_with_engine(runtime, engine, "127.0.0.1:0".into())
     }
 
-    pub fn persist_auth_session(&self) {
-        match &self.auth.session {
-            Some(session) => {
-                if let Ok(json) = serde_json::to_string(session) {
-                    let _ = self.engine.storage.set_meta(AUTH_SESSION_META_KEY, &json);
-                }
-            }
-            None => {
-                let _ = self.engine.storage.delete_meta(AUTH_SESSION_META_KEY);
-            }
+    pub fn persist_profile(&self) {
+        if let Some(json) = self
+            .profile
+            .profile
+            .as_ref()
+            .and_then(|profile| serde_json::to_string(profile).ok())
+        {
+            let _ = self.engine.storage.set_meta(PROFILE_META_KEY, &json);
         }
     }
 
-    pub fn persist_auth_locale(&self) {
+    pub fn persist_locale(&self) {
         let _ = self
             .engine
             .storage
-            .set_meta(AUTH_LOCALE_META_KEY, self.auth.locale.as_str());
+            .set_meta(LOCALE_META_KEY, self.profile.locale.as_str());
     }
 
     pub fn complete_permissions_onboarding(&mut self) {
@@ -938,32 +918,37 @@ impl DesktopAppState {
 
     pub fn drain_streams(&mut self) -> bool {
         let mut dirty = false;
-        let mut auth_tick = false;
+        let mut repaint = self.clear_old_notices(current_time_ms());
 
-        if !self.auth.is_authenticated() && self.auth.step == AuthStep::VerifyCode {
-            let secs = self.auth.resend_seconds_remaining(current_time_ms());
-            if self.last_auth_countdown_sec != Some(secs) {
-                self.last_auth_countdown_sec = Some(secs);
-                auth_tick = true;
-            }
-        }
-        if self.auth.is_authenticated()
+        if self.profile.is_ready()
             && (!self.permissions.completed || self.permissions.active_guide.is_some())
         {
             let now = current_time_ms();
             if now.saturating_sub(self.last_permissions_poll_ms) >= 1000 {
                 self.last_permissions_poll_ms = now;
                 if self.permissions.refresh() {
-                    auth_tick = true;
+                    repaint = true;
                 }
             }
         }
 
+        let mut changed = false;
         while let Ok(env) = self.event_rx.try_recv() {
             dirty = true;
+            changed = true;
             if matches!(env.event, DomainEvent::MessagePosted { .. }) {
                 self.streaming_draft.clear();
                 self.streaming_thinking.clear();
+            }
+            if let DomainEvent::AutomationRunChanged {
+                automation_id,
+                status,
+                ..
+            } = &env.event
+            {
+                if let Some(notice) = self.automation_notice(automation_id, *status) {
+                    self.status_banner = Some(notice);
+                }
             }
         }
         while let Ok(note) = self.live_rx.try_recv() {
@@ -996,7 +981,12 @@ impl DesktopAppState {
         if dirty {
             self.refresh_all();
         }
-        dirty || auth_tick
+        // Streamed words do not change plans or files, so they do not reload them.
+        if changed {
+            self.refresh_organization();
+            self.refresh_home();
+        }
+        dirty || repaint
     }
 
     pub fn active_conversation_id(&self) -> String {
@@ -1078,7 +1068,7 @@ impl DesktopAppState {
 
     pub fn dispatch(&mut self, command: Command) -> Result<CommandOutcome, CoreError> {
         let env = CommandEnvelope {
-            schema_version: 1,
+            schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
             command_id: uuid::Uuid::new_v4().to_string(),
             issued_at_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1101,6 +1091,8 @@ impl DesktopAppState {
             }
         }
         self.refresh_all();
+        self.refresh_organization();
+        self.refresh_home();
         res
     }
 
@@ -1805,70 +1797,37 @@ mod tests {
     }
 
     #[test]
-    fn auth_session_and_locale_persist_across_restarts() {
+    fn profile_and_language_persist_across_restarts() {
         let dir = tempfile::tempdir().expect("tempdir");
-
-        // Sign in with Email OTP and switch locale to Indonesian.
         {
             let mut state = DesktopAppState::boot_for_test_at(dir.path());
-            assert!(!state.auth.is_authenticated());
-            assert_eq!(state.auth.locale, AuthLocale::En);
-
-            let now = current_time_ms();
-            let code = state
-                .auth
-                .request_code("budi@warungkopi.id", now)
-                .expect("request code");
-            assert!(state.auth.paste_otp_text(&code));
-            state.auth.verify_code(now + 1000).expect("verify code");
-            state.auth.toggle_locale();
-            state.persist_auth_session();
-            state.persist_auth_locale();
+            assert!(!state.profile.is_ready());
+            assert_eq!(state.profile.locale, Locale::En);
+            assert!(state.profile.save("Budi Santoso", 7));
+            state.profile.toggle_locale();
+            state.persist_profile();
+            state.persist_locale();
         }
-
-        // Reboot against the same SQLite directory and verify restoration.
-        {
-            let mut state = DesktopAppState::boot_for_test_at(dir.path());
-            assert!(state.auth.is_authenticated());
-            assert_eq!(
-                state.auth.session.as_ref().map(|s| s.email.as_str()),
-                Some("budi@warungkopi.id")
-            );
-            assert_eq!(state.auth.locale, AuthLocale::Id);
-
-            // Sign out and persist removal.
-            state.auth.sign_out();
-            state.persist_auth_session();
-        }
-
-        // Reboot again and confirm signed-out state with locale retained.
-        {
-            let state = DesktopAppState::boot_for_test_at(dir.path());
-            assert!(!state.auth.is_authenticated());
-            assert_eq!(state.auth.locale, AuthLocale::Id);
-        }
+        let state = DesktopAppState::boot_for_test_at(dir.path());
+        assert!(state.profile.is_ready());
+        assert_eq!(state.profile.locale, Locale::Id);
+        let profile = state.profile.profile.as_ref().unwrap();
+        assert_eq!(profile.display_name, "Budi Santoso");
+        assert_eq!(profile.created_at_ms, 7);
     }
 
     #[test]
-    fn drain_streams_ticks_auth_resend_countdown_on_verify_step() {
-        let mut state = DesktopAppState::boot_for_test();
-        let now = current_time_ms();
-        state
-            .auth
-            .request_code("sari@warungkopi.id", now)
-            .expect("request code");
-        assert!(!state.auth.is_authenticated());
-        assert_eq!(state.auth.step, AuthStep::VerifyCode);
-        state.last_auth_countdown_sec = None;
-
-        // First drain observes initial remaining seconds and flags dirty.
-        assert!(state.drain_streams());
-        let first_sec = state.last_auth_countdown_sec;
-        assert!(first_sec.is_some());
-
-        // Simulating a stale previous second triggers another repaint tick.
-        state.last_auth_countdown_sec = first_sec.map(|s| s.saturating_add(5));
-        assert!(state.drain_streams());
+    fn an_older_sign_in_opens_the_app_and_its_email_is_erased() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let state = DesktopAppState::boot_for_test_at(dir.path());
+            let old = r#"{"email":"budi@example.com","display_name":"Budi","initials":"BU","provider":"EmailOtp","authenticated_at_ms":9}"#;
+            state.engine.storage.set_meta(PROFILE_META_KEY, old).unwrap();
+        }
+        let state = DesktopAppState::boot_for_test_at(dir.path());
+        assert!(state.profile.is_ready());
+        let saved = state.engine.storage.get_meta(PROFILE_META_KEY).unwrap().unwrap();
+        assert!(saved.contains("Budi") && !saved.contains("example.com"), "{saved}");
     }
 
     #[test]
@@ -2001,8 +1960,7 @@ mod tests {
     #[test]
     fn send_chat_message_ignores_blank_and_transitions_home_to_chats() {
         let mut state = DesktopAppState::boot_for_test();
-        assert_eq!(state.active_page, NavPage::ShowcaseSession);
-        state.active_page = NavPage::Home;
+        assert_eq!(state.active_page, NavPage::Home);
 
         state.send_chat_message("   \n\t ".into());
         assert_eq!(state.active_page, NavPage::Home);
@@ -2172,9 +2130,11 @@ mod tests {
     #[test]
     fn studio_projects_filter_create_and_open_session() {
         let mut state = DesktopAppState::boot_for_test();
-        assert!(!state.studio_projects.is_empty());
+        assert!(state.studio_projects.is_empty());
+        state.create_studio_project(StudioProjectKind::Video, "Launch film");
 
         state.studio_filter = StudioFilter::Video;
+        assert_eq!(state.filtered_studio_projects().len(), 1);
         assert!(state
             .filtered_studio_projects()
             .iter()

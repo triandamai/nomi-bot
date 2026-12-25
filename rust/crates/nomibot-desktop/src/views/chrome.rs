@@ -12,7 +12,7 @@ use crate::ds::shapes::resolve_agent_look;
 use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
 use crate::ds::primitives::{nv_badge, nv_button, NvBadgeTone, NvButtonSize, NvButtonVariant};
 use crate::ds::tokens::{
-    apply_nomi_theme, runtime_label, CrewId, NomiTokens, R_PILL, R_SM, TEXT_META,
+    apply_nomi_theme, phase_label, runtime_label, CrewId, NomiTokens, R_PILL, R_SM, TEXT_META,
 };
 use crate::state::{
     CrewFilter, NavPage, RailTab, StudioFilter, StudioProjectKind, WorkspaceHubTab,
@@ -42,12 +42,13 @@ impl NomiBotApp {
                 })
                 .map(|c| format!("# {}", c.name))
                 .unwrap_or_else(|| "Rooms".into()),
-            NavPage::WorkspaceHub => "Workspace & Account".into(),
+            NavPage::WorkspaceHub => "Settings".into(),
             NavPage::Scout => "Scout".into(),
             NavPage::Workflows => "Workflows".into(),
             NavPage::Plugins => "Plugins Studio".into(),
             NavPage::Host => "Remote Host".into(),
             NavPage::DesignSystem => "Design System".into(),
+            NavPage::Organization => "Organization".into(),
         };
 
         TitleBar::new().bg(t.rail).child(
@@ -185,7 +186,7 @@ impl NomiBotApp {
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::Home;
+                        this.state.open_home();
                         cx.notify();
                     }))
                     .child(nv_mascot(CrewId::Nomi, 26.0)),
@@ -193,7 +194,7 @@ impl NomiBotApp {
             .child(
                 spine_btn("sp-home", IconName::LayoutDashboard, self.state.active_page == NavPage::Home, None)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::Home;
+                        this.state.open_home();
                         cx.notify();
                     })),
             )
@@ -215,11 +216,17 @@ impl NomiBotApp {
                     })),
             )
             .child(
-                spine_btn("sp-ds", IconName::Palette, self.state.active_page == NavPage::DesignSystem, None)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::DesignSystem;
-                        cx.notify();
-                    })),
+                spine_btn(
+                    "sp-organization",
+                    IconName::Building2,
+                    self.state.active_page == NavPage::Organization,
+                    None,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let tab = this.state.organization.tab;
+                    this.state.open_organization(tab);
+                    cx.notify();
+                })),
             );
 
         let bottom = div()
@@ -315,11 +322,11 @@ impl NomiBotApp {
                             .text_color(t.text_2)
                             .child(
                                 self.state
-                                    .auth
-                                    .session
+                                    .profile
+                                    .profile
                                     .as_ref()
-                                    .map(|s| s.initials.clone())
-                                    .unwrap_or_else(|| "NB".into()),
+                                    .map(|p| p.initials())
+                                    .unwrap_or_default(),
                             ),
                     ),
             );
@@ -583,30 +590,22 @@ impl NomiBotApp {
                         .text_color(t.text_3)
                         .child("Project rooms"),
                 );
-                let showcase_members = [CrewId::Nomi, CrewId::Koda, CrewId::Dana, CrewId::Sora];
-                list_content = list_content.child(
-                    nv_crew_row(
-                        "ch-showcase-all",
-                        "All Components",
-                        Some("Crew room"),
-                        "Every bubble & block in one thread",
-                        "Live",
-                        CrewId::Nomi,
-                        Some(&showcase_members),
-                        CrewRowStatus::None,
-                        self.state.active_page == NavPage::ShowcaseSession,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::ShowcaseSession;
-                        cx.notify();
-                    })),
-                );
                 for ch in channels {
                     let cid = ch.id.clone();
                     let active = self.state.active_page == NavPage::Channels
                         && self.state.selected_channel_id.as_deref() == Some(cid.as_str());
-                    let members = [CrewId::Nomi, CrewId::Koda, CrewId::Dana, CrewId::Sora];
+                    let member = |id: &String| {
+                        let everyone = self.state.overview.iter().flat_map(|o| &o.agents);
+                        everyone.map(|a| &a.agent).find(|a| &a.id == id)
+                    };
+                    let members: Vec<CrewId> = ch
+                        .member_agent_ids
+                        .iter()
+                        .filter_map(member)
+                        .map(|a| CrewId::from_agent(&a.id, &a.avatar_seed))
+                        .take(4)
+                        .collect();
+                    let lead = ch.owner_agent_id.as_ref().and_then(member);
                     list_content = list_content.child(
                         nv_crew_row(
                             SharedString::from(format!("ch-{cid}")),
@@ -614,9 +613,9 @@ impl NomiBotApp {
                             Some("Crew room"),
                             format!(
                                 "Led by {}",
-                                ch.owner_agent_id.as_deref().unwrap_or("Nomi")
+                                lead.map_or("Nomi", |a| a.name.as_str())
                             ),
-                            "Live",
+                            "",
                             CrewId::Nomi,
                             Some(&members),
                             CrewRowStatus::None,
@@ -678,7 +677,7 @@ impl NomiBotApp {
                         a.agent.name.clone(),
                         Some(crew.role_hint()),
                         format!("{rt} · {}", a.agent.model_id),
-                        "Ready",
+                        phase_label(a.phase),
                         shape,
                         tone,
                         None,
@@ -793,6 +792,16 @@ impl NomiBotApp {
                 );
             list_content = list_content.child(new_row);
 
+            if self.state.studio_projects.is_empty() {
+                list_content = list_content.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(8.0))
+                        .text_size(px(TEXT_META))
+                        .text_color(t.text_3)
+                        .child("Nothing here yet. Choose Video, Deck, or Code to start."),
+                );
+            }
             for proj in self.state.filtered_studio_projects() {
                 let pid = proj.id.clone();
                 let active = self.state.active_page == NavPage::Chats
@@ -893,6 +902,22 @@ impl NomiBotApp {
             .as_ref()
             .map(|o| o.agents.len())
             .unwrap_or(0);
+        let working_count = self
+            .state
+            .overview
+            .iter()
+            .flat_map(|o| &o.agents)
+            .filter(|a| {
+                !matches!(
+                    a.phase,
+                    AgentPhase::Idle
+                        | AgentPhase::Stopped
+                        | AgentPhase::Failed
+                        | AgentPhase::WaitingApproval
+                        | AgentPhase::WaitingAnswer
+                )
+            })
+            .count();
         let paired_count = self
             .state
             .host_status
@@ -921,8 +946,8 @@ impl NomiBotApp {
                     "rail-host-card",
                     "Local Host",
                     "Manage",
-                    (agent_count.min(6) as f32) / 6.0,
-                    format!("{agent_count} crew online"),
+                    working_count as f32 / agent_count.max(1) as f32,
+                    format!("{working_count} of {agent_count} crew working"),
                     format!("{paired_count} mobile"),
                     &t,
                 )

@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 7;
+pub const CURRENT_SCHEMA_VERSION: i32 = 13;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -645,6 +645,150 @@ CREATE INDEX IF NOT EXISTS idx_artifact_approvals_artifact_requested
     ON artifact_approvals(artifact_id, version_number, requested_at_ms, id);
 "#;
 
+const MIGRATION_V8: &str = r#"
+ALTER TABLE tasks ADD COLUMN parent_task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id, created_at_ms, id);
+"#;
+
+const MIGRATION_V9: &str = r#"
+CREATE TABLE task_execution_attempts_v6 (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    attempt_number INTEGER NOT NULL CHECK (attempt_number > 0),
+    status TEXT NOT NULL CHECK (status IN (
+        'queued', 'running', 'awaiting_approval', 'awaiting_children',
+        'succeeded', 'failed', 'cancelled'
+    )),
+    lease_owner TEXT,
+    lease_generation INTEGER NOT NULL DEFAULT 0 CHECK (lease_generation >= 0),
+    lease_expires_at_ms INTEGER,
+    available_at_ms INTEGER NOT NULL,
+    approval_request_id TEXT,
+    checkpoint_json TEXT,
+    checkpoint_revision INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_revision >= 0),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER,
+    UNIQUE (task_id, attempt_number),
+    CHECK (
+        (status = 'running' AND lease_owner IS NOT NULL
+            AND lease_expires_at_ms IS NOT NULL AND lease_generation > 0)
+        OR
+        (status <> 'running' AND lease_owner IS NULL AND lease_expires_at_ms IS NULL)
+    ),
+    CHECK (
+        (status IN ('succeeded', 'failed', 'cancelled') AND finished_at_ms IS NOT NULL)
+        OR
+        (status IN ('queued', 'running', 'awaiting_approval', 'awaiting_children')
+            AND finished_at_ms IS NULL)
+    ),
+    CHECK (
+        (status = 'awaiting_approval' AND approval_request_id IS NOT NULL)
+        OR status <> 'awaiting_approval'
+    )
+);
+INSERT INTO task_execution_attempts_v6 (
+    id, task_id, attempt_number, status, lease_owner, lease_generation,
+    lease_expires_at_ms, available_at_ms, checkpoint_json, checkpoint_revision,
+    created_at_ms, updated_at_ms, finished_at_ms
+)
+SELECT id, task_id, attempt_number, status, lease_owner, lease_generation,
+       lease_expires_at_ms, created_at_ms, checkpoint_json, checkpoint_revision,
+       created_at_ms, updated_at_ms, finished_at_ms
+FROM task_execution_attempts;
+DROP TABLE task_execution_attempts;
+ALTER TABLE task_execution_attempts_v6 RENAME TO task_execution_attempts;
+CREATE UNIQUE INDEX idx_execution_active_task
+    ON task_execution_attempts(task_id)
+    WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_children');
+CREATE INDEX idx_execution_claim
+    ON task_execution_attempts(status, available_at_ms, lease_expires_at_ms, created_at_ms, id);
+CREATE INDEX idx_execution_task_history
+    ON task_execution_attempts(task_id, attempt_number);
+"#;
+
+const MIGRATION_V10: &str = r#"
+CREATE TABLE IF NOT EXISTS artifact_exports (
+    id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL,
+    version_number INTEGER NOT NULL,
+    format TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    exported_by TEXT NOT NULL,
+    exported_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (artifact_id, version_number)
+        REFERENCES artifact_versions(artifact_id, version_number) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_exports_artifact
+    ON artifact_exports(artifact_id, exported_at_ms, id);
+"#;
+
+const MIGRATION_V11: &str = r#"
+CREATE TABLE IF NOT EXISTS task_plans (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS task_deliverables (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    spec_json TEXT NOT NULL,
+    revises_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    artifact_id TEXT REFERENCES artifacts(id) ON DELETE SET NULL,
+    version_number INTEGER
+);
+"#;
+
+const MIGRATION_V12: &str = r#"
+CREATE TABLE IF NOT EXISTS automations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    trigger_json TEXT NOT NULL,
+    plan_json TEXT NOT NULL,
+    require_approval INTEGER NOT NULL,
+    max_active_runs INTEGER NOT NULL,
+    max_runs_per_day INTEGER NOT NULL,
+    next_due_at_ms INTEGER,
+    event_cursor INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_automations_project ON automations(project_id);
+CREATE TABLE IF NOT EXISTS automation_runs (
+    id TEXT PRIMARY KEY,
+    automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+    trigger_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    plan_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    note TEXT,
+    created_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER,
+    UNIQUE (automation_id, trigger_key)
+);
+CREATE INDEX IF NOT EXISTS idx_automation_runs_plan ON automation_runs(plan_task_id);
+"#;
+
+const MIGRATION_V13: &str = r#"
+CREATE TABLE IF NOT EXISTS crew_packages (
+    digest TEXT PRIMARY KEY,
+    publisher TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    version TEXT NOT NULL,
+    signed_json TEXT NOT NULL,
+    added_at_ms INTEGER NOT NULL,
+    UNIQUE (publisher, slug, version)
+);
+CREATE TABLE IF NOT EXISTS crew_installs (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    digest TEXT NOT NULL REFERENCES crew_packages(digest) ON DELETE CASCADE,
+    installed_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (project_id, digest)
+);
+"#;
+
+/// Migrations that need nothing beyond their SQL, in order.
+const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10), (11, MIGRATION_V11), (12, MIGRATION_V12), (13, MIGRATION_V13)];
+
 pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
     let mut version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -773,6 +917,103 @@ pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
             .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
     }
 
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| CoreError::runtime(format!("Could not read database version: {e}"), false))?;
+    if version < 8 {
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        tx.execute_batch(MIGRATION_V8)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        tx.pragma_update(None, "user_version", 8).map_err(|e| {
+            CoreError::runtime(format!("Could not update schema version: {e}"), false)
+        })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+    }
+
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| CoreError::runtime(format!("Could not read database version: {e}"), false))?;
+    if version < 9 {
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        tx.execute_batch(MIGRATION_V9)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        let has_approvals: bool = tx
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM sqlite_master
+                    WHERE type = 'table' AND name = 'approvals'
+                )",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not inspect approvals table: {e}"), false)
+            })?;
+        if has_approvals {
+            for (column, definition) in [
+                (
+                    "execution_task_id",
+                    "ALTER TABLE approvals ADD COLUMN execution_task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE;",
+                ),
+                (
+                    "execution_attempt_id",
+                    "ALTER TABLE approvals ADD COLUMN execution_attempt_id TEXT REFERENCES task_execution_attempts(id) ON DELETE CASCADE;",
+                ),
+                ("arguments_hash", "ALTER TABLE approvals ADD COLUMN arguments_hash TEXT;"),
+                ("consumed_at_ms", "ALTER TABLE approvals ADD COLUMN consumed_at_ms INTEGER;"),
+            ] {
+                let has_column: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM pragma_table_info('approvals') WHERE name = ?1
+                        )",
+                        [column],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| {
+                        CoreError::runtime(format!("Could not inspect approval column: {e}"), false)
+                    })?;
+                if !has_column {
+                    tx.execute_batch(definition).map_err(|e| {
+                        CoreError::runtime(format!("Could not migrate approval column: {e}"), false)
+                    })?;
+                }
+            }
+        }
+        tx.pragma_update(None, "user_version", 9).map_err(|e| {
+            CoreError::runtime(format!("Could not update schema version: {e}"), false)
+        })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+    }
+
+    for (target, sql) in SQL_MIGRATIONS {
+        let version: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not read database version: {e}"), false)
+            })?;
+        if version >= *target {
+            continue;
+        }
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::runtime(format!("Could not start migration: {e}"), false))?;
+        tx.execute_batch(sql)
+            .map_err(|e| CoreError::runtime(format!("Database migration failed: {e}"), false))?;
+        tx.pragma_update(None, "user_version", target)
+            .map_err(|e| {
+                CoreError::runtime(format!("Could not update schema version: {e}"), false)
+            })?;
+        tx.commit()
+            .map_err(|e| CoreError::runtime(format!("Could not commit migration: {e}"), false))?;
+    }
+
     Ok(())
 }
 
@@ -846,4 +1087,9 @@ fn configure_connection(conn: &Connection) -> Result<(), CoreError> {
          PRAGMA busy_timeout = 5000;",
     )
     .map_err(|e| CoreError::runtime(format!("Could not configure SQLite: {e}"), false))
+}
+
+/// Adds plain-language context to a SQLite failure.
+pub(crate) fn db<T>(result: rusqlite::Result<T>, action: &str) -> Result<T, CoreError> {
+    result.map_err(|error| CoreError::runtime(format!("Could not {action}: {error}"), false))
 }

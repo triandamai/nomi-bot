@@ -1,3 +1,4 @@
+use crate::automation::AutomationDraft;
 use crate::error::CoreError;
 use crate::model::{
     AgentDraft, AgentPatch, ApprovalDecision, AttachmentRef, ContextRef, ConversationTarget,
@@ -5,6 +6,7 @@ use crate::model::{
     ProviderConfig, QueueAction, RoutineSpec, ScoutConfigPatch, StopScope, TaskAssignee,
     TaskPriority, TaskStatus,
 };
+use crate::plan::{StudioSettings, TaskPlanDraft};
 use crate::plugin_manifest::{
     contains_probable_secret, is_valid_slug, validate_custom_tool, validate_plugin_bundle,
     CustomToolManifest, PluginBundleManifest, SkillRef,
@@ -16,9 +18,12 @@ use std::collections::HashMap;
 
 pub const MAX_MESSAGE_LEN: usize = 32_000;
 pub const LEGACY_COMMAND_SCHEMA_VERSION: u16 = 1;
-pub const CURRENT_COMMAND_SCHEMA_VERSION: u16 = 4;
+pub const CURRENT_COMMAND_SCHEMA_VERSION: u16 = 5;
+pub const DELEGATION_COMMAND_SCHEMA_VERSION: u16 = 4;
+pub const TASK_COMMAND_SCHEMA_VERSION: u16 = 3;
 pub const MAX_TASK_TITLE_LEN: usize = 200;
 pub const MAX_TASK_DESCRIPTION_LEN: usize = 20_000;
+pub const MAX_BRIEF_LEN: usize = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandEnvelope {
@@ -118,6 +123,10 @@ pub enum CommandResult {
         approval_id: String,
         status: crate::model::ArtifactApprovalStatus,
     },
+    ArtifactExported {
+        export: crate::deliverable::ArtifactExport,
+        content: Vec<u8>,
+    },
     ArtifactContent {
         artifact_id: String,
         version: u64,
@@ -151,6 +160,15 @@ pub enum Command {
     CreateOrganization {
         name: String,
     },
+    /// Adds an optional example organization. Its plans wait until someone starts them.
+    InstallReferenceOrganization {
+        name: String,
+    },
+    DeleteOrganization {
+        organization_id: String,
+        /// Also delete crew created from templates that nothing else uses.
+        remove_unused_crew: bool,
+    },
     CreateDepartment {
         organization_id: String,
         name: String,
@@ -169,6 +187,16 @@ pub enum Command {
         priority: TaskPriority,
         assignee: Option<TaskAssignee>,
     },
+    CreateSubtask {
+        parent_task_id: String,
+        title: String,
+        description: String,
+        priority: TaskPriority,
+        assignee: Option<TaskAssignee>,
+    },
+    DispatchReadySubtasks {
+        parent_task_id: String,
+    },
     AssignTask {
         task_id: String,
         assignee: Option<TaskAssignee>,
@@ -180,6 +208,15 @@ pub enum Command {
     AddTaskDependency {
         task_id: String,
         depends_on_task_id: String,
+    },
+    /// Creates a parent task and its steps together. Nothing runs until the plan starts.
+    CreateTaskPlan {
+        project_id: String,
+        plan: TaskPlanDraft,
+        start: bool,
+    },
+    StartTaskPlan {
+        task_id: String,
     },
     SetProjectContext {
         project_id: String,
@@ -231,6 +268,13 @@ pub enum Command {
         participant_id: String,
         participant_kind: crate::model::ParticipantKind,
     },
+    ExportArtifact {
+        artifact_id: String,
+        version: u64,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+        format: crate::deliverable::ArtifactExportFormat,
+    },
     RequestArtifactApproval {
         artifact_id: String,
         version: u64,
@@ -243,6 +287,71 @@ pub enum Command {
         reviewer_kind: crate::model::ParticipantKind,
         decision: crate::model::ArtifactApprovalDecision,
         note: Option<String>,
+    },
+    /// Asks the agent that made an artifact for a new version.
+    RequestArtifactRevision {
+        artifact_id: String,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+        feedback: String,
+    },
+
+    /// Starts work from a plain request. Nomi picks the people and the steps.
+    AssignWork {
+        project_id: String,
+        instruction: String,
+    },
+
+    // Studio
+    InstallStudioCrew {
+        project_id: String,
+    },
+    StartStudioProduction {
+        project_id: String,
+        kind: crate::model::ArtifactKind,
+        title: String,
+        brief: String,
+    },
+    UpdateStudioSettings {
+        settings: StudioSettings,
+    },
+
+    // Shared crews
+    /// Signs a project's crew and adds it to the local catalog. Returns the file to share.
+    PublishCrew {
+        project_id: String,
+        slug: String,
+        name: String,
+        version: String,
+        description: String,
+        plan_task_ids: Vec<String>,
+        based_on: Option<String>,
+    },
+    ImportCrewPackage {
+        package: String,
+    },
+    InstallCrewPackage {
+        digest: String,
+        project_id: String,
+    },
+
+    // Automations
+    SaveAutomation {
+        automation: AutomationDraft,
+    },
+    DeleteAutomation {
+        automation_id: String,
+    },
+    RunAutomationNow {
+        automation_id: String,
+    },
+    ResolveAutomationRun {
+        run_id: String,
+        approve: bool,
+    },
+    ResolveWorkflowRun {
+        run_id: String,
+        approve: bool,
     },
 
     // Chat, Threads, Queue & Approvals
@@ -419,8 +528,68 @@ pub enum Command {
 }
 
 impl Command {
+    /// The participant this command claims to act as, for commands that take one.
+    pub fn acting_participant(&self) -> Option<(&str, crate::model::ParticipantKind)> {
+        match self {
+            Self::CreateArtifact {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::CreateArtifactVersion {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::GetArtifactContent {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ExportArtifact {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::RequestArtifactRevision {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::RequestArtifactApproval {
+                requester_id: participant_id,
+                requester_kind: participant_kind,
+                ..
+            }
+            | Self::ResolveArtifactApproval {
+                reviewer_id: participant_id,
+                reviewer_kind: participant_kind,
+                ..
+            } => Some((participant_id, *participant_kind)),
+            _ => None,
+        }
+    }
+
     fn minimum_schema_version(&self) -> u16 {
         match self {
+            Self::ExportArtifact { .. }
+            | Self::InstallReferenceOrganization { .. }
+            | Self::DeleteOrganization { .. }
+            | Self::CreateTaskPlan { .. }
+            | Self::StartTaskPlan { .. }
+            | Self::RequestArtifactRevision { .. }
+            | Self::InstallStudioCrew { .. }
+            | Self::StartStudioProduction { .. }
+            | Self::UpdateStudioSettings { .. }
+            | Self::AssignWork { .. }
+            | Self::PublishCrew { .. }
+            | Self::ImportCrewPackage { .. }
+            | Self::InstallCrewPackage { .. }
+            | Self::SaveAutomation { .. }
+            | Self::DeleteAutomation { .. }
+            | Self::RunAutomationNow { .. }
+            | Self::ResolveAutomationRun { .. }
+            | Self::ResolveWorkflowRun { .. } => 5,
             Self::CreateArtifact { .. }
             | Self::CreateArtifactVersion { .. }
             | Self::RequestArtifactApproval { .. }
@@ -429,7 +598,9 @@ impl Command {
             Self::CreateTask { .. }
             | Self::AssignTask { .. }
             | Self::SetTaskStatus { .. }
-            | Self::AddTaskDependency { .. } => 3,
+            | Self::AddTaskDependency { .. } => TASK_COMMAND_SCHEMA_VERSION,
+            Self::CreateSubtask { .. } => DELEGATION_COMMAND_SCHEMA_VERSION,
+            Self::DispatchReadySubtasks { .. } => DELEGATION_COMMAND_SCHEMA_VERSION,
             Self::CreateOrganization { .. }
             | Self::CreateDepartment { .. }
             | Self::CreateProject { .. }
@@ -482,7 +653,12 @@ impl Command {
                 Ok(())
             }
             Self::ExportAgentTemplate { agent_id } => require_non_empty("agent_id", agent_id),
-            Self::CreateOrganization { name } => validate_named_value("name", name, 100),
+            Self::CreateOrganization { name } | Self::InstallReferenceOrganization { name } => {
+                validate_named_value("name", name, 100)
+            }
+            Self::DeleteOrganization {
+                organization_id, ..
+            } => require_non_empty("organization_id", organization_id),
             Self::CreateDepartment {
                 organization_id,
                 name,
@@ -520,6 +696,24 @@ impl Command {
                 }
                 Ok(())
             }
+            Self::CreateSubtask {
+                parent_task_id,
+                title,
+                description,
+                assignee,
+                ..
+            } => {
+                require_non_empty("parent_task_id", parent_task_id)?;
+                validate_named_value("title", title, MAX_TASK_TITLE_LEN)?;
+                validate_text_limit("description", description, MAX_TASK_DESCRIPTION_LEN)?;
+                if let Some(assignee) = assignee {
+                    require_non_empty("assignee_id", &assignee.participant_id)?;
+                }
+                Ok(())
+            }
+            Self::DispatchReadySubtasks { parent_task_id } => {
+                require_non_empty("parent_task_id", parent_task_id)
+            }
             Self::AssignTask { task_id, assignee } => {
                 require_non_empty("task_id", task_id)?;
                 if let Some(assignee) = assignee {
@@ -541,6 +735,60 @@ impl Command {
                     ));
                 }
                 Ok(())
+            }
+            Self::CreateTaskPlan {
+                project_id, plan, ..
+            } => {
+                require_non_empty("project_id", project_id)?;
+                plan.validate()
+            }
+            Self::AssignWork {
+                project_id,
+                instruction,
+            } => {
+                require_non_empty("project_id", project_id)?;
+                validate_named_value("instruction", instruction, MAX_BRIEF_LEN)
+            }
+            Self::PublishCrew { project_id, .. } => require_non_empty("project_id", project_id),
+            Self::ImportCrewPackage { package } => require_non_empty("package", package),
+            Self::InstallCrewPackage { digest, project_id } => {
+                require_non_empty("digest", digest)?;
+                require_non_empty("project_id", project_id)
+            }
+            Self::SaveAutomation { automation } => automation.validate(),
+            Self::DeleteAutomation { automation_id } | Self::RunAutomationNow { automation_id } => {
+                require_non_empty("automation_id", automation_id)
+            }
+            Self::ResolveAutomationRun { run_id, .. }
+            | Self::ResolveWorkflowRun { run_id, .. } => require_non_empty("run_id", run_id),
+            Self::StartTaskPlan { task_id } => require_non_empty("task_id", task_id),
+            Self::RequestArtifactRevision {
+                artifact_id,
+                participant_id,
+                feedback,
+                ..
+            } => {
+                require_non_empty("artifact_id", artifact_id)?;
+                require_non_empty("participant_id", participant_id)?;
+                validate_named_value("feedback", feedback, MAX_BRIEF_LEN)
+            }
+            Self::InstallStudioCrew { project_id } => require_non_empty("project_id", project_id),
+            Self::StartStudioProduction {
+                project_id,
+                title,
+                brief,
+                ..
+            } => {
+                require_non_empty("project_id", project_id)?;
+                validate_named_value("title", title, 150)?;
+                validate_named_value("brief", brief, MAX_BRIEF_LEN)
+            }
+            Self::UpdateStudioSettings { settings } => {
+                validate_named_value("image_provider_id", &settings.image_provider_id, 100)?;
+                validate_named_value("image_model", &settings.image_model, 100)?;
+                validate_named_value("audio_provider_id", &settings.audio_provider_id, 100)?;
+                validate_named_value("audio_model", &settings.audio_model, 100)?;
+                validate_named_value("voice", &settings.voice, 100)
             }
             Self::SetProjectContext {
                 project_id,
@@ -615,6 +863,12 @@ impl Command {
                 validate_artifact_command_content(media_type, content)
             }
             Self::GetArtifactContent {
+                artifact_id,
+                version,
+                participant_id,
+                ..
+            }
+            | Self::ExportArtifact {
                 artifact_id,
                 version,
                 participant_id,

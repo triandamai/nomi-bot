@@ -1,228 +1,101 @@
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, relative, Context, FontWeight,
+    div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, Context, Div, FontWeight,
     IntoElement, SharedString,
 };
 use gpui_component::input::Input;
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, IconName};
+use nomibot_core::DecisionKind;
 
-use crate::ds::blocks::{nv_mascot, nv_prompt_composer, nv_starter_chip, nv_template_card};
-use crate::ds::primitives::{nv_choice_chip, NvButtonSize, NvButtonVariant, nv_button};
-use crate::ds::shells::nv_top_bar;
-use crate::ds::tokens::{CrewId, NomiTokens, R_PILL, TEXT_BODY, TEXT_META};
-use crate::state::{NavPage, PluginTab};
+use super::organization::{actions, button, list_card, section};
+use crate::ds::blocks::{
+    nv_mascot, nv_prompt_composer, nv_setting_row, nv_starter_chip, nv_state_banner, NvStateKind,
+};
+use crate::ds::primitives::{nv_button, NvButtonSize, NvButtonVariant};
+use crate::ds::shells::{nv_scroll_y, nv_top_bar};
+use crate::ds::tokens::{CrewId, NomiTokens, R_PILL, TEXT_META};
+use crate::home::HomePlan;
+use crate::organization::{ago, artifact_kind_label};
+use crate::state::NavPage;
 use crate::NomiBotApp;
+
+const STARTERS: [(CrewId, &str, &str); 3] = [
+    (
+        CrewId::Dana,
+        "Plan my week",
+        "Help me plan my week. Ask me what matters most, then turn my answers into a short list.",
+    ),
+    (
+        CrewId::Sora,
+        "Write an announcement",
+        "Help me write a short announcement. Ask me what it is about and who will read it.",
+    ),
+    (
+        CrewId::Koda,
+        "Explain a file",
+        "I will attach a file. Tell me what is in it and what I should pay attention to.",
+    ),
+];
 
 impl NomiBotApp {
     pub fn render_home_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
-        let agent_count = self
-            .state
-            .overview
-            .as_ref()
-            .map(|o| o.agents.len())
-            .unwrap_or(0);
 
-        let topbar = nv_top_bar(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(t.accent))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.text)
-                        .child("Personal"),
-                )
-                .into_any_element(),
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .id("home-search-pill")
-                        .h(px(30.0))
-                        .px(px(10.0))
-                        .rounded(px(R_PILL))
-                        .bg(t.surface)
-                        .border_1()
-                        .border_color(t.border)
-                        .hover(|s| s.bg(t.surface_hover))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_command_palette(window, cx);
-                        }))
-                        .child(
-                            Icon::new(IconName::Search)
-                                .size(px(13.0))
-                                .text_color(t.text_3),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(TEXT_META))
-                                .text_color(t.text_2)
-                                .child("Search"),
-                        )
-                        .child(
-                            div()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .bg(t.surface_2)
-                                .text_size(px(10.5))
-                                .text_color(t.text_3)
-                                .child("⌘K"),
-                        ),
-                )
-                .child(
-                    nv_button(
-                        "home-ds-btn",
-                        format!("My crew {agent_count}"),
-                        NvButtonVariant::Secondary,
-                        NvButtonSize::Sm,
-                        Some(IconName::Bot),
-                        None,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::Chats;
-                        this.state.refresh_all();
-                        cx.notify();
-                    })),
-                )
-                .into_any_element(),
-            false,
-            &t,
-        );
-
-        let (tb_left, tb_right) = self.render_composer_toolbars("Ask Nomi", cx);
+        let (tools, send) = self.render_composer_toolbars("Ask Nomi", cx);
         let composer = nv_prompt_composer(
             !self.state.streaming_draft.is_empty(),
             self.render_attachments_strip(cx),
-            Input::new(&self.composer).appearance(false).into_any_element(),
-            tb_left,
-            tb_right,
+            Input::new(&self.composer)
+                .appearance(false)
+                .into_any_element(),
+            tools,
+            send,
             true,
             &t,
         );
 
-        let starters = [
-            (
-                CrewId::Koda,
-                "Build a custom HTTP tool",
-                "Help me design a custom HTTP tool manifest for NomiBot.",
-                NavPage::Chats,
-            ),
-            (
-                CrewId::Dana,
-                "Summarize today's notes",
-                "Summarize my priorities and turn them into a crisp action list.",
-                NavPage::Chats,
-            ),
-            (
-                CrewId::Sora,
-                "Plan a multi-agent workflow",
-                "Design a 3-step DAG workflow with an approval step.",
-                NavPage::Chats,
-            ),
-        ];
-
-        let mut starter_row = div()
+        let mut starters = div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_center()
             .gap(px(8.0));
-        for (idx, (crew, label, prompt, _page)) in starters.into_iter().enumerate() {
-            let prompt_owned = prompt.to_owned();
-            starter_row = starter_row.child(
-                nv_starter_chip(SharedString::from(format!("hs-{idx}")), crew, label, &t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.send_chat_message(prompt_owned.clone());
-                        cx.notify();
-                    })),
-            );
-        }
-
-        let categories = [
-            ("All", 3usize),
-            ("Crew", 1),
-            ("Scout", 1),
-            ("Plugins", 1),
-        ];
-        let mut cat_row = div().flex().flex_wrap().items_center().gap(px(6.0));
-        for (cat, count) in categories {
-            let active = self.state.showcase_filter == cat;
-            let cat_owned = cat.to_owned();
-            cat_row = cat_row.child(
-                nv_choice_chip(
-                    SharedString::from(format!("hcat-{cat}")),
-                    cat,
-                    Some(count),
-                    active,
-                    &t,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.showcase_filter = cat_owned.clone();
-                    cx.notify();
-                })),
-            );
-        }
-
-        let all_templates = [
-            (
-                "tpl-crew",
-                "Multi-Agent Launch Room",
-                "Nomi · Koda · Dana",
-                "Crew",
-                CrewId::Koda,
-                NavPage::Channels,
-                None,
-            ),
-            (
-                "tpl-scout",
-                "Workspace Health Check",
-                "Quiet interval routine",
-                "Scout",
-                CrewId::Kala,
-                NavPage::Scout,
-                None,
-            ),
-            (
-                "tpl-plug",
-                "Plugins & MCP Studio",
-                "Tools, skills & memory",
-                "Plugins",
-                CrewId::Rena,
-                NavPage::Plugins,
-                Some(PluginTab::Tools),
-            ),
-        ];
-
-        let mut card_row = div().w_full().flex().flex_wrap().gap(px(14.0));
-        for (id, title, sub, cat, crew, target_page, plugin_tab) in all_templates {
-            if self.state.showcase_filter != "All" && self.state.showcase_filter != cat {
-                continue;
-            }
-            card_row = card_row.child(
-                nv_template_card(id, title, sub, cat, crew, &t).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.state.active_page = target_page;
-                        if let Some(pt) = plugin_tab {
-                            this.state.active_plugin_tab = pt;
-                        }
-                        this.state.refresh_all();
+        for (crew, label, prompt) in STARTERS {
+            starters = starters.child(
+                nv_starter_chip(SharedString::from(label), crew, label, &t).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        // Fills the box, so nothing is sent before the person has read it.
+                        this.composer.update(cx, |input, cx| {
+                            input.set_value(prompt, window, cx);
+                            input.focus(window, cx);
+                        });
                         cx.notify();
                     },
                 )),
             );
         }
+
+        let content = div()
+            .w_full()
+            .max_w(px(760.0))
+            .mx_auto()
+            .px(px(28.0))
+            .pt(px(40.0))
+            .pb(px(40.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(20.0))
+            .child(nv_mascot(CrewId::Nomi, 56.0))
+            .child(
+                div()
+                    .text_size(px(28.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(t.text)
+                    .child("What do you need done?"),
+            )
+            .child(div().w_full().flex_shrink_0().child(composer))
+            .child(starters)
+            .child(self.home_work(&t, cx));
 
         div()
             .relative()
@@ -246,87 +119,249 @@ impl NomiBotApp {
                         linear_color_stop(gpui::rgba(0x00000000), 1.0),
                     )),
             )
-            .child(topbar)
+            .child(nv_top_bar(
+                div().into_any_element(),
+                self.home_actions(&t, cx),
+                false,
+                &t,
+            ))
+            .child(nv_scroll_y("home-scroll", &self.home_scroll, content))
+    }
+
+    fn home_actions(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
+        let crew = self.state.overview.as_ref().map_or(0, |o| o.agents.len());
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘K"
+        } else {
+            "Ctrl K"
+        };
+        actions()
             .child(
                 div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
+                    .id("home-search-pill")
+                    .h(px(30.0))
+                    .px(px(10.0))
+                    .rounded(px(R_PILL))
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.border)
+                    .hover(|s| s.bg(t.surface_hover))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_command_palette(window, cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size(px(13.0))
+                            .text_color(t.text_3),
+                    )
                     .child(
                         div()
-                            .w_full()
-                            .max_w(px(760.0))
-                            .mx_auto()
-                            .px(px(28.0))
-                            .pt(px(56.0))
-                            .pb(px(40.0))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(20.0))
-                            .child(nv_mascot(CrewId::Nomi, 56.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(28.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(t.text)
-                                            .child("What are we building?"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(TEXT_BODY))
-                                            .line_height(relative(1.5))
-                                            .text_color(t.text_2)
-                                            .text_center()
-                                            .child(
-                                                "Describe a task for your crew, attach context, or pick a prompt below.",
-                                            ),
-                                    ),
-                            )
-                            .child(div().w_full().pt(px(4.0)).child(composer))
-                            .child(starter_row)
-                            .child(
-                                div()
-                                    .w_full()
-                                    .pt(px(28.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(12.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_size(px(14.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(t.text)
-                                                    .child("Quick starts & templates"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("home-open-ds")
-                                                    .cursor_pointer()
-                                                    .text_size(px(TEXT_META))
-                                                    .text_color(t.accent_text)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.state.active_page = NavPage::DesignSystem;
-                                                        cx.notify();
-                                                    }))
-                                                    .child("Open Design System ↗"),
-                                            ),
-                                    )
-                                    .child(cat_row)
-                                    .child(card_row),
-                            ),
+                            .text_size(px(TEXT_META))
+                            .text_color(t.text_2)
+                            .child("Search"),
+                    )
+                    .child(
+                        div()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(t.surface_2)
+                            .text_size(px(10.5))
+                            .text_color(t.text_3)
+                            .child(shortcut),
                     ),
             )
+            .child(
+                nv_button(
+                    "home-crew",
+                    format!("My crew {crew}"),
+                    NvButtonVariant::Secondary,
+                    NvButtonSize::Sm,
+                    Some(IconName::Bot),
+                    None,
+                    t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.go_to(NavPage::Chats);
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
+    }
+
+    fn home_work(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+        let home = &self.state.home;
+        let mut page = div()
+            .w_full()
+            .flex_shrink_0()
+            .pt(px(20.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0));
+
+        if let Some(error) = home.error.clone() {
+            page = page.child(nv_state_banner(
+                NvStateKind::Error,
+                "Your work could not load",
+                Some(error.into()),
+                Some(
+                    button(
+                        "home-retry",
+                        "Try again",
+                        NvButtonVariant::Secondary,
+                        None,
+                        t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.refresh_home();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                ),
+                t,
+            ));
+        } else if home.is_empty() {
+            return page.child(nv_state_banner(
+                NvStateKind::Empty,
+                "Nothing in progress",
+                Some("Work you start in a project shows up here, along with anything that needs your approval.".into()),
+                Some(
+                    button("home-projects", "Go to projects", NvButtonVariant::Secondary, None, t)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.go_to(NavPage::Organization);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+                t,
+            ));
+        }
+
+        let waiting = home.decisions.len() + home.chats.len();
+        if waiting > 0 {
+            let mut card = list_card(t);
+            for (index, item) in home.decisions.iter().enumerate() {
+                card = card.child(self.decision_row(item, index, index + 1 == waiting, t, cx));
+            }
+            for (index, chat) in home.chats.iter().enumerate() {
+                let who = self
+                    .state
+                    .overview
+                    .iter()
+                    .flat_map(|o| &o.agents)
+                    .find(|a| a.agent.id == chat.agent_id)
+                    .map_or("Your crew", |a| a.agent.name.as_str());
+                let target = chat.clone();
+                card = card.child(nv_setting_row(
+                    chat.summary.clone(),
+                    Some(format!("{who} asked in chat · {}", ago(chat.requested_at_ms)).into()),
+                    button(
+                        SharedString::from(format!("home-chat-{index}")),
+                        "Open chat",
+                        NvButtonVariant::Primary,
+                        None,
+                        t,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.show_chat(&target);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                    home.decisions.len() + index + 1 == waiting,
+                    t,
+                ));
+            }
+            page = page.child(section("Waiting for you", t)).child(card);
+        }
+
+        for (label, plans) in [
+            ("Needs attention", &home.failed),
+            ("In progress", &home.running),
+            ("Recently finished", &home.finished),
+        ] {
+            if !plans.is_empty() {
+                page = page
+                    .child(section(label, t))
+                    .child(self.home_plans(plans, t, cx));
+            }
+        }
+
+        // A file waiting for approval is already listed above.
+        let files: Vec<_> = home
+            .files
+            .iter()
+            .filter(|file| {
+                !home.decisions.iter().any(|d| {
+                    matches!(&d.decision.kind, DecisionKind::Artifact { artifact_id, .. }
+                        if artifact_id == &file.item.id)
+                })
+            })
+            .collect();
+        if !files.is_empty() {
+            let mut card = list_card(t);
+            let last = files.len() - 1;
+            for (index, file) in files.into_iter().enumerate() {
+                let (organization_id, id) = (file.organization_id.clone(), file.item.id.clone());
+                card = card.child(nv_setting_row(
+                    file.item.title.clone(),
+                    Some(
+                        format!(
+                            "{} · {} · {}",
+                            artifact_kind_label(file.item.kind),
+                            file.project,
+                            ago(file.item.updated_at_ms)
+                        )
+                        .into(),
+                    ),
+                    button(
+                        SharedString::from(format!("home-file-{id}")),
+                        "View",
+                        NvButtonVariant::Secondary,
+                        None,
+                        t,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.show_file(&organization_id, &id);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                    index == last,
+                    t,
+                ));
+            }
+            page = page.child(section("Recent files", t)).child(card);
+        }
+        page
+    }
+
+    fn home_plans(&self, plans: &[HomePlan], t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+        let mut card = list_card(t);
+        for (index, plan) in plans.iter().enumerate() {
+            let target = plan.clone();
+            card = card.child(nv_setting_row(
+                plan.title.clone(),
+                Some(format!("{} · {}", plan.project, ago(plan.updated_at_ms)).into()),
+                button(
+                    SharedString::from(format!("home-plan-{}", plan.id)),
+                    "Open",
+                    NvButtonVariant::Secondary,
+                    None,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state
+                        .show_plan(&target.organization_id, &target.project_id, &target.id);
+                    cx.notify();
+                }))
+                .into_any_element(),
+                index + 1 == plans.len(),
+                t,
+            ));
+        }
+        card
     }
 }

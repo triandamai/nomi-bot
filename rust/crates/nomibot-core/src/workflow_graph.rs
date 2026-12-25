@@ -58,10 +58,16 @@ fn default_max_loops() -> u32 {
 
 pub fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), CoreError> {
     if graph.name.trim().is_empty() {
-        return Err(CoreError::validation(Some("name"), "Workflow name is required."));
+        return Err(CoreError::validation(
+            Some("name"),
+            "Workflow name is required.",
+        ));
     }
     if graph.nodes.is_empty() {
-        return Err(CoreError::validation(Some("nodes"), "Workflow must have at least one node."));
+        return Err(CoreError::validation(
+            Some("nodes"),
+            "Workflow must have at least one node.",
+        ));
     }
     if graph.nodes.len() > MAX_WORKFLOW_NODES {
         return Err(CoreError::validation(
@@ -85,7 +91,10 @@ pub fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), CoreError> {
     let mut nodes_by_id: HashMap<&str, &WorkflowNode> = HashMap::new();
     for node in &graph.nodes {
         if node.id.trim().is_empty() {
-            return Err(CoreError::validation(Some("nodes.id"), "Node id cannot be empty."));
+            return Err(CoreError::validation(
+                Some("nodes.id"),
+                "Node id cannot be empty.",
+            ));
         }
         if nodes_by_id.insert(node.id.as_str(), node).is_some() {
             return Err(CoreError::validation(
@@ -93,7 +102,9 @@ pub fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), CoreError> {
                 format!("Duplicate node id '{}'.", node.id),
             ));
         }
-        if node.kind == WorkflowNodeKind::Agent && node.agent_id.as_deref().unwrap_or("").trim().is_empty() {
+        if node.kind == WorkflowNodeKind::Agent
+            && node.agent_id.as_deref().unwrap_or("").trim().is_empty()
+        {
             return Err(CoreError::validation(
                 Some("nodes.agent_id"),
                 format!("Agent node '{}' must select an agent.", node.label),
@@ -112,19 +123,28 @@ pub fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), CoreError> {
         let Some(from_node) = nodes_by_id.get(edge.from_node.as_str()) else {
             return Err(CoreError::validation(
                 Some("edges.from_node"),
-                format!("Edge '{}' references unknown source node '{}'.", edge.id, edge.from_node),
+                format!(
+                    "Edge '{}' references unknown source node '{}'.",
+                    edge.id, edge.from_node
+                ),
             ));
         };
         if !nodes_by_id.contains_key(edge.to_node.as_str()) {
             return Err(CoreError::validation(
                 Some("edges.to_node"),
-                format!("Edge '{}' references unknown target node '{}'.", edge.id, edge.to_node),
+                format!(
+                    "Edge '{}' references unknown target node '{}'.",
+                    edge.id, edge.to_node
+                ),
             ));
         }
         if edge.branch.is_some() && from_node.kind != WorkflowNodeKind::Condition {
             return Err(CoreError::validation(
                 Some("edges.branch"),
-                format!("Branch edge '{}' must originate from a condition node.", edge.id),
+                format!(
+                    "Branch edge '{}' must originate from a condition node.",
+                    edge.id
+                ),
             ));
         }
     }

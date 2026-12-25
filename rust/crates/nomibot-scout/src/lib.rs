@@ -321,18 +321,56 @@ pub async fn run_workflow(
     graph: &WorkflowGraph,
     input: Value,
 ) -> Result<WorkflowRunView, CoreError> {
-    validate_workflow_graph(graph)?;
-    let run_id = uuid::Uuid::new_v4().to_string();
-    let started_at_ms = clock.now_ms();
-    let mut current_data = input;
-
-    let mut current = graph
+    let start = graph
         .nodes
         .iter()
         .find(|n| n.kind == WorkflowNodeKind::Trigger)
         .or_else(|| graph.nodes.first())
         .map(|n| n.id.clone());
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let started_at_ms = clock.now_ms();
+    walk_workflow(storage, clock, port, graph, input, start, run_id, started_at_ms).await
+}
 
+/// Continues a run that stopped at an approval step, or ends it when the person declined.
+pub async fn resume_workflow(
+    storage: &Storage,
+    clock: &dyn Clock,
+    port: &dyn ScoutAgentPort,
+    graph: &WorkflowGraph,
+    run: WorkflowRunView,
+    approve: bool,
+) -> Result<WorkflowRunView, CoreError> {
+    if !approve {
+        let declined = WorkflowRunView {
+            status: "declined".into(),
+            finished_at_ms: Some(clock.now_ms()),
+            ..run
+        };
+        storage.record_workflow_run(&declined)?;
+        return Ok(declined);
+    }
+    let next = graph
+        .edges
+        .iter()
+        .find(|e| Some(&e.from_node) == run.current_node.as_ref() && e.branch.is_none())
+        .map(|e| e.to_node.clone());
+    let data = run.output.unwrap_or(Value::Null);
+    walk_workflow(storage, clock, port, graph, data, next, run.id, run.started_at_ms).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn walk_workflow(
+    storage: &Storage,
+    clock: &dyn Clock,
+    port: &dyn ScoutAgentPort,
+    graph: &WorkflowGraph,
+    mut current_data: Value,
+    mut current: Option<String>,
+    run_id: String,
+    started_at_ms: u64,
+) -> Result<WorkflowRunView, CoreError> {
+    validate_workflow_graph(graph)?;
     let mut visits: HashMap<String, u32> = HashMap::new();
     let mut status = "completed".to_owned();
     let mut last_node = None;
@@ -409,11 +447,11 @@ pub async fn run_workflow(
     let run = WorkflowRunView {
         id: run_id,
         workflow_id: graph.id.clone(),
+        finished_at_ms: (status != "awaiting_approval").then(|| clock.now_ms()),
         status,
         current_node: last_node,
         output: Some(current_data),
         started_at_ms,
-        finished_at_ms: Some(clock.now_ms()),
     };
     storage.record_workflow_run(&run)?;
     Ok(run)

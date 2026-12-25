@@ -3,7 +3,7 @@ use gpui_component::IconName;
 
 use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
 use crate::ds::primitives::{
-    nv_badge, nv_button, nv_card, NvBadgeTone, NvButtonSize, NvButtonVariant, NvCardElevation,
+    nv_button, nv_card, NvButtonSize, NvButtonVariant, NvCardElevation,
     NvCardPadding,
 };
 use crate::ds::shells::nv_top_bar;
@@ -21,7 +21,7 @@ impl NomiBotApp {
         let active_tab = self.state.workspace_hub_tab;
 
         let tabs = [
-            (WorkspaceHubTab::Account, "Account"),
+            (WorkspaceHubTab::Account, "General"),
             (WorkspaceHubTab::Scout, "Scout & Routines"),
             (WorkspaceHubTab::Workflows, "Workflows"),
             (WorkspaceHubTab::Plugins, "Plugins Studio"),
@@ -103,10 +103,7 @@ impl NomiBotApp {
         t: &NomiTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let session = self.state.auth.session.clone();
-        let auth_copy = self.state.auth.copy();
-
-        let profile_card = if let Some(s) = session {
+        let profile_card = if let Some(profile) = &self.state.profile.profile {
             nv_card(NvCardElevation::Flat, NvCardPadding::Md, t)
                 .w_full()
                 .flex()
@@ -134,7 +131,7 @@ impl NomiBotApp {
                                         .text_size(px(14.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.text)
-                                        .child(s.initials),
+                                        .child(profile.initials()),
                                 ),
                         )
                         .child(
@@ -147,13 +144,13 @@ impl NomiBotApp {
                                         .text_size(px(15.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.text)
-                                        .child(s.display_name),
+                                        .child(profile.display_name.clone()),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(TEXT_META))
                                         .text_color(t.text_3)
-                                        .child(s.email),
+                                        .child("Saved on this computer"),
                                 ),
                         ),
                 )
@@ -162,16 +159,10 @@ impl NomiBotApp {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(nv_badge(
-                            auth_copy.provider_label(s.provider),
-                            NvBadgeTone::Neutral,
-                            false,
-                            t,
-                        ))
                         .child(
                             nv_button(
-                                "hub-sign-out",
-                                "Sign out",
+                                "hub-change-name",
+                                "Change name",
                                 NvButtonVariant::Secondary,
                                 NvButtonSize::Sm,
                                 None,
@@ -179,7 +170,7 @@ impl NomiBotApp {
                                 t,
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.sign_out(window, cx);
+                                this.change_name(window, cx);
                             })),
                         ),
                 )
@@ -199,7 +190,7 @@ impl NomiBotApp {
                     .text_size(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.text)
-                    .child("Onboarding & System"),
+                    .child("Setup"),
             )
             .child(
                 div()
@@ -233,21 +224,6 @@ impl NomiBotApp {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.reopen_permissions_screen();
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        nv_button(
-                            "hub-open-ds",
-                            "Design System",
-                            NvButtonVariant::Ghost,
-                            NvButtonSize::Sm,
-                            Some(IconName::Palette),
-                            None,
-                            t,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.active_page = NavPage::DesignSystem;
                             cx.notify();
                         })),
                     ),

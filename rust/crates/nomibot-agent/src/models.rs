@@ -267,7 +267,9 @@ pub async fn fetch_api_models(
             let body = resp.text().await.map_err(|e| e.to_string())?;
             let models = parse_ollama_tags_json(&body)?;
             if models.is_empty() {
-                return Err("No local Ollama models found. Pull one with `ollama pull <model>`.".into());
+                return Err(
+                    "No local Ollama models found. Pull one with `ollama pull <model>`.".into(),
+                );
             }
             Ok(models)
         }
@@ -290,7 +292,10 @@ pub async fn fetch_api_models(
                 .await
                 .map_err(|e| format!("Could not reach Anthropic models API: {e}"))?;
             if !resp.status().is_success() {
-                return Err(format!("Anthropic models API returned HTTP {}", resp.status()));
+                return Err(format!(
+                    "Anthropic models API returned HTTP {}",
+                    resp.status()
+                ));
             }
             let body = resp.text().await.map_err(|e| e.to_string())?;
             parse_anthropic_models_json(&body)
@@ -333,7 +338,10 @@ pub async fn fetch_api_models(
                 .await
                 .map_err(|e| format!("Could not reach DeepSeek models API: {e}"))?;
             if !resp.status().is_success() {
-                return Err(format!("DeepSeek models API returned HTTP {}", resp.status()));
+                return Err(format!(
+                    "DeepSeek models API returned HTTP {}",
+                    resp.status()
+                ));
             }
             let body = resp.text().await.map_err(|e| e.to_string())?;
             parse_openai_models_json(&body)
@@ -372,8 +380,12 @@ pub async fn fetch_cli_models(flavor: AcpFlavor) -> Result<Vec<DiscoveredModel>,
         AcpFlavor::Muse => run_cli_list_models("muse", &["models"]).await,
         AcpFlavor::Codex => {
             let key = env_or_none("OPENAI_API_KEY").or_else(|| {
-                home_dir()
-                    .and_then(|h| read_json_string_key(&h.join(".codex/auth.json"), &["OPENAI_API_KEY", "api_key"]))
+                home_dir().and_then(|h| {
+                    read_json_string_key(
+                        &h.join(".codex/auth.json"),
+                        &["OPENAI_API_KEY", "api_key"],
+                    )
+                })
             });
             if let Some(k) = key {
                 return fetch_api_models(

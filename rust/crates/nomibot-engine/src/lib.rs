@@ -2,10 +2,17 @@
 //! Pluggability (Tools/MCP/Skills/Context/Memory), Core Agent + ACP runtimes,
 //! The Scout, and the Remote Control Host Gateway.
 
+mod automation;
+mod overview;
+mod packages;
+mod production;
+mod reference;
+mod studio;
+
 use async_trait::async_trait;
 use nomibot_agent::{
-    make_assistant_message, AcpCliRuntime, AgentRuntime, NativeEngineRuntime, TurnInput,
-    TurnOutcome,
+    make_assistant_message, AcpCliRuntime, AgentRuntime, NativeEngineRuntime, TaskExecutionContext,
+    TurnInput, TurnOutcome,
 };
 use nomibot_core::*;
 use nomibot_host_gateway::GatewayEnginePort;
@@ -13,7 +20,7 @@ use nomibot_llm::{build_provider_from_config, FakeLlmProvider, LlmProvider, Loca
 use nomibot_plugins::{
     build_plugin_http_client, install_plugin_bundle, register_builtin_tools, register_custom_tool,
     register_default_context_providers, sync_mcp_server_tools, uninstall_plugin_bundle,
-    ContextRegistry, InMemorySecretStore, IncomingMcpServer, SecretStore, SkillEngine,
+    ContextRegistry, InMemorySecretStore, IncomingMcpServer, ProductionRegistry, SecretStore, SkillEngine,
     ToolRegistry,
 };
 use nomibot_scout::{
@@ -56,6 +63,8 @@ pub struct NomiBotEngine {
     pub storage: Storage,
     pub secrets: Arc<dyn SecretStore>,
     pub tools: ToolRegistry,
+    /// Overrides or adds to the built-in deliverable adapters.
+    pub production: ProductionRegistry,
     pub skills: Arc<SkillEngine>,
     pub context: ContextRegistry,
     pub mcp_server: Arc<IncomingMcpServer>,
@@ -85,6 +94,16 @@ impl NomiBotEngine {
     ) -> Result<Arc<Self>, CoreError> {
         let storage = Storage::open_in_memory()?;
         Self::from_storage(config, storage, InMemorySecretStore::new(), Some(provider))
+    }
+
+    /// Like `open`, but every agent uses `provider`.
+    pub fn open_with_provider(
+        config: EngineConfig,
+        secrets: Arc<dyn SecretStore>,
+        provider: Arc<dyn LlmProvider>,
+    ) -> Result<Arc<Self>, CoreError> {
+        let storage = Storage::open_at(&config.data_dir)?;
+        Self::from_storage(config, storage, secrets, Some(provider))
     }
 
     fn from_storage(
@@ -130,6 +149,7 @@ impl NomiBotEngine {
             storage,
             secrets,
             tools,
+            production: ProductionRegistry::default(),
             skills,
             context,
             mcp_server,
@@ -143,6 +163,19 @@ impl NomiBotEngine {
             started_at_ms: now_ms(),
             active_pairing: Arc::new(Mutex::new(None)),
         });
+        for event in engine
+            .storage
+            .recover_resolved_execution_approvals(now_ms())?
+        {
+            engine.publish_event(event);
+        }
+        // An hour comfortably outlasts any in-flight artifact write.
+        if let Err(error) = engine
+            .storage
+            .collect_orphan_artifact_blobs(std::time::Duration::from_secs(3600))
+        {
+            tracing::warn!("artifact cleanup skipped: {error}");
+        }
         engine.seed_defaults_if_empty();
         Ok(engine)
     }
@@ -283,12 +316,31 @@ impl NomiBotEngine {
         }
     }
 
+    /// Tells an agent still working on a task to stop.
+    fn stop_task(&self, task_id: &str) {
+        self.cancel_flag_for(task_id).store(true, Ordering::Relaxed);
+    }
+
     fn publish_event(&self, event: DomainEventEnvelope) {
+        if let DomainEvent::TaskStatusChanged {
+            task_id,
+            to: TaskStatus::Cancelled | TaskStatus::Failed,
+            ..
+        } = &event.event
+        {
+            // Stops an agent still working on a task that was cancelled with its plan.
+            self.stop_task(task_id);
+        }
         let _ = self.events_tx.send(event);
     }
 
-    fn publish_execution_operation<T>(&self, operation: ExecutionOperation<T>) -> T {
-        if let Some(event) = operation.event {
+    fn publish_execution_operation<T>(&self, mut operation: ExecutionOperation<T>) -> T {
+        let mut events = std::mem::take(&mut operation.additional_events);
+        if let Some(event) = operation.event.take() {
+            events.push(event);
+        }
+        events.sort_by_key(|event| event.seq);
+        for event in events {
             self.publish_event(event);
         }
         operation.value
@@ -377,6 +429,472 @@ impl NomiBotEngine {
             now_ms(),
         )?;
         Ok(self.publish_execution_operation(operation))
+    }
+
+    pub fn retry_execution_attempt(
+        &self,
+        operation_id: &str,
+        attempt_id: &str,
+        worker_id: &str,
+        lease_generation: u64,
+    ) -> Result<ExecutionAttempt, CoreError> {
+        let operation = self.storage.retry_execution_attempt(
+            operation_id,
+            attempt_id,
+            worker_id,
+            lease_generation,
+            now_ms(),
+        )?;
+        Ok(self.publish_execution_operation(operation))
+    }
+
+    pub async fn execute_claimed_execution_with_runtime(
+        &self,
+        attempt_id: &str,
+        worker_id: &str,
+        lease_generation: u64,
+        runtime: &dyn AgentRuntime,
+    ) -> Result<ExecutionAttempt, CoreError> {
+        let started_at_ms = now_ms();
+        let attempt = self
+            .storage
+            .get_execution_attempt(attempt_id)?
+            .ok_or_else(|| {
+                CoreError::not_found(
+                    "execution attempt",
+                    attempt_id,
+                    "Execution attempt not found.",
+                )
+            })?;
+        if attempt.status != ExecutionAttemptStatus::Running
+            || attempt.lease_owner.as_deref() != Some(worker_id)
+            || attempt.lease_generation != lease_generation
+            || attempt
+                .lease_expires_at_ms
+                .is_none_or(|expires| expires <= started_at_ms)
+        {
+            return Err(CoreError::conflict(
+                "This worker no longer owns the execution lease.",
+                None,
+            ));
+        }
+        let task = self
+            .storage
+            .get_task(&attempt.task_id)?
+            .ok_or_else(|| CoreError::not_found("task", &attempt.task_id, "Task not found."))?;
+        if task.status != TaskStatus::InProgress {
+            return Err(CoreError::conflict(
+                "Only an in-progress task can be executed.",
+                None,
+            ));
+        }
+        let assignee = task.assignee.as_ref().ok_or_else(|| {
+            CoreError::validation(
+                Some("assignee"),
+                "An execution task must be assigned to an agent.",
+            )
+        })?;
+        if assignee.participant_kind != ParticipantKind::Agent {
+            return Err(CoreError::validation(
+                Some("assignee"),
+                "Execution tasks must be assigned to an agent.",
+            ));
+        }
+        let agent = self
+            .storage
+            .get_agent(&assignee.participant_id)?
+            .ok_or_else(|| {
+                CoreError::not_found(
+                    "agent",
+                    &assignee.participant_id,
+                    "The assigned agent no longer exists.",
+                )
+            })?;
+        let conversation_id = format!("task-{}", task.id);
+        let thread_id = format!("task-thread-{}", task.id);
+        let children = self.storage.list_task_children(&task.id)?;
+        let child_context = if children.is_empty() {
+            String::new()
+        } else {
+            let summaries = children
+                .iter()
+                .map(|child| format!("- {} ({:?})", child.title, child.status))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("\n\nDelegated task status:\n{summaries}")
+        };
+        let user_text = format!(
+            "Task: {}\n\n{}{}{}",
+            task.title,
+            task.description,
+            child_context,
+            self.task_reference(&task, &agent.id)?
+        );
+        if self.already_delivered(&attempt)? {
+            let operation = self.storage.finish_execution_attempt(
+                &format!("task-finish-{attempt_id}-{lease_generation}"),
+                attempt_id,
+                worker_id,
+                lease_generation,
+                ExecutionAttemptStatus::Succeeded,
+                now_ms(),
+            )?;
+            return Ok(self.publish_execution_operation(operation));
+        }
+        let cancel_flag = self.cancel_flag_for(&task.id);
+        self.set_phase(&agent.id, AgentPhase::Thinking);
+        let input = TurnInput {
+            agent: agent.clone(),
+            conversation_id: conversation_id.clone(),
+            thread_id: thread_id.clone(),
+            user_text,
+            skill_tags: Vec::new(),
+            context_refs: Vec::new(),
+            execution_context: Some(TaskExecutionContext {
+                task_id: task.id.clone(),
+                attempt_id: attempt.id.clone(),
+            }),
+            cancel_flag,
+        };
+        let mut result = runtime.run_turn(input).await;
+        if let Ok(TurnOutcome::Reply { text, blocks, .. }) = &result {
+            // Save the reply first so a failed production can be understood and retried.
+            let message = make_assistant_message(
+                &conversation_id,
+                &thread_id,
+                &agent,
+                text.clone(),
+                blocks.clone(),
+            );
+            self.storage.append_message(&message)?;
+            self.emit_event(DomainEvent::MessagePosted {
+                conversation_id: conversation_id.clone(),
+                thread_id: thread_id.clone(),
+                message_id: message.id,
+            });
+            if let Err(error) = self.deliver(&attempt, &task, &agent.id, text).await {
+                result = Err(error);
+            }
+        }
+
+        match result {
+            Ok(TurnOutcome::Reply { .. }) => {
+                self.set_phase(&agent.id, AgentPhase::Idle);
+                let operation = self.storage.finish_execution_attempt(
+                    &format!("task-finish-{attempt_id}-{lease_generation}"),
+                    attempt_id,
+                    worker_id,
+                    lease_generation,
+                    ExecutionAttemptStatus::Succeeded,
+                    now_ms(),
+                )?;
+                Ok(self.publish_execution_operation(operation))
+            }
+            Ok(TurnOutcome::HandOff {
+                target_agent_id,
+                task: child_description,
+            }) => {
+                let child = self.storage.apply_task_command(
+                    &format!("task-handoff-{attempt_id}-{lease_generation}"),
+                    &Command::CreateSubtask {
+                        parent_task_id: task.id.clone(),
+                        title: child_description.clone(),
+                        description: child_description.clone(),
+                        priority: task.priority,
+                        assignee: Some(TaskAssignee {
+                            participant_id: target_agent_id.clone(),
+                            participant_kind: ParticipantKind::Agent,
+                        }),
+                    },
+                    now_ms(),
+                )?;
+                for event in child.events {
+                    self.publish_event(event);
+                }
+                let CommandResult::Created { id: child_task_id } = child.result else {
+                    return Err(CoreError::runtime(
+                        "Task handoff did not create a delegated task.",
+                        false,
+                    ));
+                };
+                let dispatch = self.storage.apply_task_command(
+                    &format!("task-handoff-dispatch-{attempt_id}-{lease_generation}"),
+                    &Command::DispatchReadySubtasks {
+                        parent_task_id: task.id.clone(),
+                    },
+                    now_ms(),
+                )?;
+                for event in dispatch.events {
+                    self.publish_event(event);
+                }
+                let message = make_assistant_message(
+                    &conversation_id,
+                    &thread_id,
+                    &agent,
+                    format!("Handed off work to `{target_agent_id}`."),
+                    Vec::new(),
+                );
+                self.storage.append_message(&message)?;
+                self.emit_event(DomainEvent::MessagePosted {
+                    conversation_id,
+                    thread_id,
+                    message_id: message.id,
+                });
+                self.set_phase(&agent.id, AgentPhase::Idle);
+                let operation = self.storage.await_execution_children(
+                    &format!("task-await-children-{attempt_id}-{lease_generation}"),
+                    attempt_id,
+                    worker_id,
+                    lease_generation,
+                    &child_task_id,
+                    now_ms(),
+                )?;
+                Ok(self.publish_execution_operation(operation))
+            }
+            Ok(TurnOutcome::AwaitingApproval {
+                request_id,
+                tool_name,
+                summary,
+                blocks,
+                ..
+            }) => {
+                let message = make_assistant_message(
+                    &conversation_id,
+                    &thread_id,
+                    &agent,
+                    summary.clone(),
+                    blocks,
+                );
+                self.storage.append_message(&message)?;
+                self.emit_event(DomainEvent::ApprovalRequested {
+                    request_id: request_id.clone(),
+                    agent_id: agent.id.clone(),
+                    conversation_id: conversation_id.clone(),
+                    tool_name,
+                });
+                self.emit_event(DomainEvent::MessagePosted {
+                    conversation_id,
+                    thread_id,
+                    message_id: message.id,
+                });
+                self.set_phase(&agent.id, AgentPhase::WaitingApproval);
+                let operation = self.storage.await_execution_approval(
+                    &format!("task-await-approval-{attempt_id}-{lease_generation}"),
+                    attempt_id,
+                    worker_id,
+                    lease_generation,
+                    &request_id,
+                    now_ms(),
+                )?;
+                Ok(self.publish_execution_operation(operation))
+            }
+            Ok(TurnOutcome::Cancelled) => {
+                let command_id = format!("task-cancelled-{attempt_id}");
+                let cancelled = self.storage.apply_task_command(
+                    &command_id,
+                    &Command::SetTaskStatus {
+                        task_id: task.id.clone(),
+                        status: TaskStatus::Cancelled,
+                    },
+                    now_ms(),
+                )?;
+                for event in cancelled.events {
+                    self.publish_event(event);
+                }
+                self.set_phase(&agent.id, AgentPhase::Stopped);
+                self.storage
+                    .get_execution_attempt(attempt_id)?
+                    .ok_or_else(|| {
+                        CoreError::not_found(
+                            "execution attempt",
+                            attempt_id,
+                            "Execution attempt not found after cancellation.",
+                        )
+                    })
+            }
+            Ok(TurnOutcome::AwaitingAnswer { .. }) => {
+                self.set_phase(&agent.id, AgentPhase::Failed);
+                let operation = self.storage.finish_execution_attempt(
+                    &format!("task-finish-answer-required-{attempt_id}-{lease_generation}"),
+                    attempt_id,
+                    worker_id,
+                    lease_generation,
+                    ExecutionAttemptStatus::Failed,
+                    now_ms(),
+                )?;
+                Ok(self.publish_execution_operation(operation))
+            }
+            Err(error) => {
+                self.set_phase(&agent.id, AgentPhase::Failed);
+                let mut notice = make_assistant_message(
+                    &conversation_id,
+                    &thread_id,
+                    &agent,
+                    mask_secrets_in_text(error.user_message()),
+                    Vec::new(),
+                );
+                notice.role = MessageRole::System;
+                self.storage.append_message(&notice)?;
+                self.emit_event(DomainEvent::MessagePosted {
+                    conversation_id,
+                    thread_id,
+                    message_id: notice.id,
+                });
+                let operation = if matches!(
+                    error,
+                    CoreError::Transport {
+                        retryable: true,
+                        ..
+                    } | CoreError::Runtime {
+                        retryable: true,
+                        ..
+                    } | CoreError::RateLimited { .. }
+                ) {
+                    self.storage.retry_execution_attempt(
+                        &format!("task-retry-{attempt_id}-{lease_generation}"),
+                        attempt_id,
+                        worker_id,
+                        lease_generation,
+                        now_ms(),
+                    )?
+                } else {
+                    self.storage.finish_execution_attempt(
+                        &format!("task-finish-failure-{attempt_id}-{lease_generation}"),
+                        attempt_id,
+                        worker_id,
+                        lease_generation,
+                        ExecutionAttemptStatus::Failed,
+                        now_ms(),
+                    )?
+                };
+                Ok(self.publish_execution_operation(operation))
+            }
+        }
+    }
+
+    pub async fn run_next_execution(
+        &self,
+        worker_id: &str,
+        lease_duration_ms: u64,
+    ) -> Result<Option<ExecutionAttempt>, CoreError> {
+        let claim = self.storage.claim_next_execution(
+            &format!("execution-claim-{}", uuid::Uuid::new_v4()),
+            worker_id,
+            now_ms(),
+            lease_duration_ms,
+        )?;
+        let Some(claimed) = self.publish_execution_operation(claim) else {
+            return Ok(None);
+        };
+        let task = match self.storage.get_task(&claimed.task_id)? {
+            Some(task) => task,
+            None => {
+                let failed = self.storage.finish_execution_attempt(
+                    &format!("execution-invalid-task-{}", claimed.id),
+                    &claimed.id,
+                    worker_id,
+                    claimed.lease_generation,
+                    ExecutionAttemptStatus::Failed,
+                    now_ms(),
+                )?;
+                return Ok(Some(self.publish_execution_operation(failed)));
+            }
+        };
+        let agent_id = task
+            .assignee
+            .as_ref()
+            .filter(|assignee| assignee.participant_kind == ParticipantKind::Agent)
+            .map(|assignee| assignee.participant_id.as_str());
+        let Some(agent_id) = agent_id else {
+            let failed = self.storage.finish_execution_attempt(
+                &format!("execution-unassigned-{}", claimed.id),
+                &claimed.id,
+                worker_id,
+                claimed.lease_generation,
+                ExecutionAttemptStatus::Failed,
+                now_ms(),
+            )?;
+            return Ok(Some(self.publish_execution_operation(failed)));
+        };
+        let agent = match self.storage.get_agent(agent_id)? {
+            Some(agent) => agent,
+            None => {
+                let failed = self.storage.finish_execution_attempt(
+                    &format!("execution-missing-agent-{}", claimed.id),
+                    &claimed.id,
+                    worker_id,
+                    claimed.lease_generation,
+                    ExecutionAttemptStatus::Failed,
+                    now_ms(),
+                )?;
+                return Ok(Some(self.publish_execution_operation(failed)));
+            }
+        };
+        let work = async {
+            match agent.runtime_kind {
+            AgentRuntimeKind::AcpCli => {
+                let runtime = AcpCliRuntime::new(self.live_tx.clone());
+                self.execute_claimed_execution_with_runtime(
+                    &claimed.id,
+                    worker_id,
+                    claimed.lease_generation,
+                    &runtime,
+                )
+                .await
+            }
+            AgentRuntimeKind::Native => {
+                match self.resolve_provider(&agent.provider_id, &agent.model_id) {
+                    Ok(provider) => {
+                        let runtime = NativeEngineRuntime::new(
+                            self.storage.clone(),
+                            provider,
+                            Arc::new(LocalHashEmbedding::default()),
+                            self.tools.clone(),
+                            self.skills.clone(),
+                            self.context.clone(),
+                            self.live_tx.clone(),
+                        );
+                        self.execute_claimed_execution_with_runtime(
+                            &claimed.id,
+                            worker_id,
+                            claimed.lease_generation,
+                            &runtime,
+                        )
+                        .await
+                    }
+                    Err(_) => {
+                        let failed = self.storage.finish_execution_attempt(
+                            &format!("execution-provider-error-{}", claimed.id),
+                            &claimed.id,
+                            worker_id,
+                            claimed.lease_generation,
+                            ExecutionAttemptStatus::Failed,
+                            now_ms(),
+                        )?;
+                        Ok(self.publish_execution_operation(failed))
+                    }
+                }
+            }
+            }
+        };
+        tokio::pin!(work);
+        // Long turns outlive one lease, so keep it fresh while the work runs.
+        let beat = std::time::Duration::from_millis((lease_duration_ms / 3).max(1));
+        loop {
+            tokio::select! {
+                outcome = &mut work => return outcome.map(Some),
+                _ = tokio::time::sleep(beat) => {
+                    // A lost lease is reported when the work tries to finish.
+                    let _ = self.renew_execution_lease(
+                        &format!("execution-renew-{}", uuid::Uuid::new_v4()),
+                        &claimed.id,
+                        worker_id,
+                        claimed.lease_generation,
+                        lease_duration_ms,
+                    );
+                }
+            }
+        }
     }
 
     pub fn has_provider_secret(&self, key_name: &str) -> bool {
@@ -500,6 +1018,7 @@ impl NomiBotEngine {
             user_text: user_text.to_owned(),
             skill_tags,
             context_refs,
+            execution_context: None,
             cancel_flag,
         };
 
@@ -665,6 +1184,32 @@ impl NomiBotEngine {
                 Err(err)
             }
         }
+    }
+
+    fn acknowledge(&self, command_id: String) -> Result<CommandOutcome, CoreError> {
+        Ok(CommandOutcome {
+            command_id,
+            committed_seq: self.storage.latest_seq()?,
+            result: CommandResult::Ack,
+        })
+    }
+
+    fn apply_task(
+        &self,
+        command_id: String,
+        command: &Command,
+    ) -> Result<CommandOutcome, CoreError> {
+        let outcome = self
+            .storage
+            .apply_task_command(&command_id, command, now_ms())?;
+        for event in outcome.events {
+            self.publish_event(event);
+        }
+        Ok(CommandOutcome {
+            command_id,
+            committed_seq: outcome.committed_seq,
+            result: outcome.result,
+        })
     }
 
     pub async fn dispatch_command(
@@ -912,6 +1457,29 @@ impl NomiBotEngine {
                     },
                 })
             }
+            Command::ExportArtifact {
+                artifact_id,
+                version,
+                participant_id,
+                participant_kind,
+                format,
+            } => {
+                let (export, content, event) = self.storage.export_artifact_version(
+                    &artifact_id,
+                    version,
+                    &participant_id,
+                    participant_kind,
+                    format,
+                    now,
+                )?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::ArtifactExported { export, content },
+                })
+            }
             Command::RequestArtifactApproval {
                 artifact_id,
                 version,
@@ -962,79 +1530,164 @@ impl NomiBotEngine {
                     },
                 })
             }
-            Command::CreateTask {
+            command @ (Command::CreateTask { .. }
+            | Command::CreateSubtask { .. }
+            | Command::DispatchReadySubtasks { .. }
+            | Command::AssignTask { .. }
+            | Command::SetTaskStatus { .. }
+            | Command::AddTaskDependency { .. }
+            | Command::CreateTaskPlan { .. }) => self.apply_task(env.command_id, &command),
+            Command::StartTaskPlan { task_id } => {
+                self.check_plan_can_run(&task_id)?;
+                self.apply_task(env.command_id, &Command::StartTaskPlan { task_id })
+            }
+            Command::InstallReferenceOrganization { name } => {
+                let id = self.install_reference_organization(&name)?;
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq: self.storage.latest_seq()?,
+                    result: CommandResult::Created { id },
+                })
+            }
+            Command::DeleteOrganization {
+                organization_id,
+                remove_unused_crew,
+            } => {
+                self.delete_organization(&organization_id, remove_unused_crew)?;
+                self.acknowledge(env.command_id)
+            }
+            Command::AssignWork {
                 project_id,
+                instruction,
+            } => {
+                let plan = self.assignment_plan(&project_id, &instruction)?;
+                self.apply_task(
+                    env.command_id,
+                    &Command::CreateTaskPlan {
+                        project_id,
+                        plan,
+                        start: true,
+                    },
+                )
+            }
+            Command::StartStudioProduction {
+                project_id,
+                kind,
                 title,
+                brief,
+            } => {
+                let plan = self.studio_plan(&project_id, kind, &title, &brief)?;
+                self.apply_task(
+                    env.command_id,
+                    &Command::CreateTaskPlan {
+                        project_id,
+                        plan,
+                        start: true,
+                    },
+                )
+            }
+            Command::RequestArtifactRevision {
+                artifact_id,
+                participant_id,
+                participant_kind,
+                feedback,
+            } => {
+                let (project_id, plan) =
+                    self.revision_plan(&artifact_id, &participant_id, participant_kind, &feedback)?;
+                self.apply_task(
+                    env.command_id,
+                    &Command::CreateTaskPlan {
+                        project_id,
+                        plan,
+                        start: true,
+                    },
+                )
+            }
+            Command::PublishCrew {
+                project_id,
+                slug,
+                name,
+                version,
                 description,
-                priority,
-                assignee,
+                plan_task_ids,
+                based_on,
             } => {
-                let command = Command::CreateTask {
+                let signed = self.publish_crew(packages::PublishRequest {
                     project_id,
-                    title,
+                    slug,
+                    name,
+                    version,
                     description,
-                    priority,
-                    assignee,
-                };
-                let outcome = self
-                    .storage
-                    .apply_task_command(&env.command_id, &command, now)?;
-                if let Some(event) = outcome.event {
-                    self.publish_event(event);
-                }
+                    plan_task_ids,
+                    based_on,
+                })?;
+                let payload = serde_json::to_value(signed)
+                    .map_err(|_| CoreError::runtime("Could not write the package.", false))?;
                 Ok(CommandOutcome {
                     command_id: env.command_id,
-                    committed_seq: outcome.committed_seq,
-                    result: outcome.result,
+                    committed_seq: self.storage.latest_seq()?,
+                    result: CommandResult::ExportedJson { payload },
                 })
             }
-            Command::AssignTask { task_id, assignee } => {
-                let command = Command::AssignTask { task_id, assignee };
-                let outcome = self
-                    .storage
-                    .apply_task_command(&env.command_id, &command, now)?;
-                if let Some(event) = outcome.event {
-                    self.publish_event(event);
-                }
+            Command::ImportCrewPackage { package } => {
+                let id = self.import_crew(&package)?;
                 Ok(CommandOutcome {
                     command_id: env.command_id,
-                    committed_seq: outcome.committed_seq,
-                    result: outcome.result,
+                    committed_seq: self.storage.latest_seq()?,
+                    result: CommandResult::Created { id },
                 })
             }
-            Command::SetTaskStatus { task_id, status } => {
-                let command = Command::SetTaskStatus { task_id, status };
-                let outcome = self
-                    .storage
-                    .apply_task_command(&env.command_id, &command, now)?;
-                if let Some(event) = outcome.event {
-                    self.publish_event(event);
-                }
+            Command::InstallCrewPackage { digest, project_id } => {
+                self.install_crew_package(&digest, &project_id)?;
+                self.acknowledge(env.command_id)
+            }
+            Command::SaveAutomation { automation } => {
+                let id = self.storage.save_automation(&automation, now)?;
+                let seq = self.emit_event(DomainEvent::AutomationsChanged {
+                    project_id: automation.project_id,
+                });
                 Ok(CommandOutcome {
                     command_id: env.command_id,
-                    committed_seq: outcome.committed_seq,
-                    result: outcome.result,
+                    committed_seq: seq,
+                    result: CommandResult::Created { id },
                 })
             }
-            Command::AddTaskDependency {
-                task_id,
-                depends_on_task_id,
-            } => {
-                let command = Command::AddTaskDependency {
-                    task_id,
-                    depends_on_task_id,
-                };
-                let outcome = self
-                    .storage
-                    .apply_task_command(&env.command_id, &command, now)?;
-                if let Some(event) = outcome.event {
-                    self.publish_event(event);
-                }
+            Command::DeleteAutomation { automation_id } => {
+                let project_id = self.storage.get_automation(&automation_id)?.project_id;
+                self.storage.delete_automation(&automation_id)?;
+                self.emit_event(DomainEvent::AutomationsChanged { project_id });
+                self.acknowledge(env.command_id)
+            }
+            Command::RunAutomationNow { automation_id } => {
+                let automation = self.storage.get_automation(&automation_id)?;
+                let key = format!("manual:{}", env.command_id);
+                let run = self.start_automation(&automation, &key)?;
                 Ok(CommandOutcome {
                     command_id: env.command_id,
-                    committed_seq: outcome.committed_seq,
-                    result: outcome.result,
+                    committed_seq: self.storage.latest_seq()?,
+                    result: run.map_or(CommandResult::Ack, |run| CommandResult::Created {
+                        id: run.id,
+                    }),
                 })
+            }
+            Command::ResolveAutomationRun { run_id, approve } => {
+                self.resolve_automation_run(&run_id, approve)?;
+                self.acknowledge(env.command_id)
+            }
+            Command::ResolveWorkflowRun { run_id, approve } => {
+                self.resolve_workflow_run(&run_id, approve).await?;
+                self.acknowledge(env.command_id)
+            }
+            Command::InstallStudioCrew { project_id } => {
+                self.install_studio_crew(&project_id)?;
+                self.acknowledge(env.command_id)
+            }
+            Command::UpdateStudioSettings { settings } => {
+                self.save_studio_settings(&settings)?;
+                self.emit_event(DomainEvent::PluginsChanged {
+                    area: "studio".into(),
+                });
+                self.acknowledge(env.command_id)
             }
             Command::CreateAgent { draft } => {
                 let id = uuid::Uuid::new_v4().to_string();
@@ -1413,7 +2066,7 @@ impl NomiBotEngine {
                 request_id,
                 decision,
             } => {
-                let Some((agent_id, _tool)) =
+                let Some((agent_id, _tool, execution_attempt_id)) =
                     self.storage.resolve_approval(&request_id, decision)?
                 else {
                     return Err(CoreError::not_found(
@@ -1422,6 +2075,16 @@ impl NomiBotEngine {
                         "Approval already resolved or expired.",
                     ));
                 };
+                if let Some(attempt_id) = execution_attempt_id {
+                    let operation = self.storage.resume_execution_after_approval(
+                        &format!("{}-approval-resume", env.command_id),
+                        &attempt_id,
+                        &request_id,
+                        decision,
+                        now_ms(),
+                    )?;
+                    self.publish_execution_operation(operation);
+                }
                 let new_status = if decision == ApprovalDecision::Decline {
                     ApprovalStatus::Declined
                 } else {
@@ -2157,6 +2820,28 @@ impl NomiBotEngine {
                     })?;
                 SnapshotData::ArtifactVersion(ArtifactVersionSnapshot { version })
             }
+            SnapshotQuery::ArtifactPreview {
+                artifact_id,
+                version,
+                participant_id,
+                participant_kind,
+            } => SnapshotData::ArtifactPreview(self.storage.preview_artifact_version(
+                &artifact_id,
+                version,
+                &participant_id,
+                participant_kind,
+            )?),
+            SnapshotQuery::ArtifactExports {
+                artifact_id,
+                participant_id,
+                participant_kind,
+            } => SnapshotData::ArtifactExports(ArtifactExportListSnapshot {
+                exports: self.storage.list_artifact_exports(
+                    &artifact_id,
+                    &participant_id,
+                    participant_kind,
+                )?,
+            }),
             SnapshotQuery::ArtifactApprovals {
                 artifact_id,
                 participant_id,
@@ -2168,6 +2853,28 @@ impl NomiBotEngine {
                     participant_kind,
                 )?,
             }),
+            SnapshotQuery::ProjectAutomations { project_id } => {
+                SnapshotData::ProjectAutomations(ProjectAutomationsSnapshot {
+                    automations: self.storage.list_automations(Some(&project_id))?,
+                    runs: self.storage.list_automation_runs(&project_id, 50)?,
+                })
+            }
+            SnapshotQuery::OrganizationOverview { organization_id } => {
+                SnapshotData::OrganizationOverview(self.organization_overview(&organization_id)?)
+            }
+            SnapshotQuery::PlanDetail { task_id } => {
+                SnapshotData::PlanDetail(self.plan_detail(&task_id)?)
+            }
+            SnapshotQuery::CrewCatalog { search } => {
+                SnapshotData::CrewCatalog(self.crew_catalog(search.as_deref())?)
+            }
+            SnapshotQuery::CrewPackageFile { package } => {
+                SnapshotData::CrewPackagePreview(self.preview_crew(&package)?)
+            }
+            SnapshotQuery::CrewPackageDetail { digest } => {
+                SnapshotData::CrewPackagePreview(self.saved_crew_preview(&digest)?)
+            }
+            SnapshotQuery::StudioStatus => SnapshotData::StudioStatus(self.studio_status()?),
             SnapshotQuery::ProjectTasks { project_id } => {
                 SnapshotData::ProjectTasks(TaskListSnapshot {
                     tasks: self.storage.list_tasks(&project_id)?,
@@ -2181,7 +2888,40 @@ impl NomiBotEngine {
                 SnapshotData::TaskDetail(TaskDetailSnapshot {
                     dependencies: self.storage.list_task_dependencies(&task_id)?,
                     dependents: self.storage.list_task_dependents(&task_id)?,
+                    children: self.storage.list_task_children(&task_id)?,
                     task,
+                })
+            }
+            SnapshotQuery::TaskExecutionHistory { task_id } => {
+                let attempts = self
+                    .storage
+                    .list_execution_attempts(&task_id)?
+                    .into_iter()
+                    .map(ExecutionAttemptView::from)
+                    .collect();
+                SnapshotData::TaskExecutionHistory(TaskExecutionHistorySnapshot {
+                    task_id,
+                    attempts,
+                })
+            }
+            SnapshotQuery::ExecutionAttemptDetail { attempt_id, limit } => {
+                let attempt = self
+                    .storage
+                    .get_execution_attempt(&attempt_id)?
+                    .ok_or_else(|| {
+                        CoreError::not_found(
+                            "execution_attempt",
+                            &attempt_id,
+                            "Execution attempt not found.",
+                        )
+                    })?;
+                let events = self.storage.execution_events_for_attempt(
+                    &attempt_id,
+                    limit.unwrap_or(100).clamp(1, 500),
+                )?;
+                SnapshotData::ExecutionAttemptDetail(ExecutionAttemptDetailSnapshot {
+                    attempt: ExecutionAttemptView::from(attempt),
+                    events,
                 })
             }
             SnapshotQuery::WorkspaceOverview => {
@@ -2394,7 +3134,25 @@ impl ScoutAgentPort for NomiBotEngine {
 }
 
 /// Adapter connecting `Arc<NomiBotEngine>` to `nomibot-host-gateway`.
+///
+/// A paired device acts for the person who owns this host, so it may only name that
+/// person as the participant. It cannot speak as an agent or another member.
 pub struct EngineGatewayAdapter(pub Arc<NomiBotEngine>);
+
+impl EngineGatewayAdapter {
+    fn authorize(&self, participant: Option<(&str, ParticipantKind)>) -> Result<(), CoreError> {
+        let Some((participant_id, kind)) = participant else {
+            return Ok(());
+        };
+        let owner = self.0.storage.local_actor_id()?;
+        if kind == ParticipantKind::OrganizationMember && owner.as_deref() == Some(participant_id) {
+            return Ok(());
+        }
+        Err(CoreError::permission_denied(
+            "A paired device can only act as this host's owner.",
+        ))
+    }
+}
 
 #[async_trait]
 impl GatewayEnginePort for EngineGatewayAdapter {
@@ -2405,9 +3163,11 @@ impl GatewayEnginePort for EngineGatewayAdapter {
         self.0.config.host_name.clone()
     }
     async fn dispatch(&self, env: CommandEnvelope) -> Result<CommandOutcome, CoreError> {
+        self.authorize(env.command.acting_participant())?;
         self.0.dispatch_command(env).await
     }
     async fn query(&self, query: SnapshotQuery) -> Result<SnapshotResponse, CoreError> {
+        self.authorize(query.acting_participant())?;
         self.0.query_snapshot(query)
     }
     fn subscribe_events(&self) -> broadcast::Receiver<DomainEventEnvelope> {

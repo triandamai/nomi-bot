@@ -1,6 +1,10 @@
-mod auth;
 mod ds;
+mod home;
+mod navigation;
+mod organization;
 mod permissions;
+mod profile;
+mod shortcuts;
 mod state;
 mod views;
 
@@ -9,19 +13,19 @@ use ds::shells::nv_app_shell;
 use ds::tokens::{apply_nomi_theme, NomiTokens};
 use gpui::{
     div, prelude::*, px, size, AnyWindowHandle, App, Application, Bounds, Context, Entity,
-    FocusHandle, IntoElement, ListAlignment, ListState, Render, ScrollHandle, Subscription, Window,
+    IntoElement, ListAlignment, ListState, Render, ScrollHandle, Subscription, Window,
     WindowBounds, WindowOptions,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Root, TitleBar};
+use organization::OrganizationDialog;
 use permissions::{open_system_settings, ComputerPermissionKind};
 use state::{DesktopAppState, NavPage};
 use std::time::Duration;
 
 pub struct NomiBotApp {
     pub state: DesktopAppState,
-    pub auth_email_input: Entity<InputState>,
-    pub auth_otp_focus: FocusHandle,
+    pub name_input: Entity<InputState>,
     pub composer: Entity<InputState>,
     pub sidebar_search_input: Entity<InputState>,
     pub command_search_input: Entity<InputState>,
@@ -31,6 +35,12 @@ pub struct NomiBotApp {
     pub memory_input: Entity<InputState>,
     pub provider_model_input: Entity<InputState>,
     pub provider_key_input: Entity<InputState>,
+    pub org_work_input: Entity<InputState>,
+    pub org_brief_input: Entity<InputState>,
+    pub org_search_input: Entity<InputState>,
+    pub org_dialog_input: Entity<InputState>,
+    pub home_scroll: ScrollHandle,
+    pub organization_scroll: ScrollHandle,
     pub showcase_list: ListState,
     pub chat_list: ListState,
     pub last_chat_key: String,
@@ -44,17 +54,15 @@ pub struct NomiBotApp {
 }
 
 impl NomiBotApp {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = DesktopAppState::boot();
-        let email_placeholder = state.auth.copy().email_placeholder;
-        let auth_email_input = cx.new(|cx| {
-            let input = InputState::new(window, cx).placeholder(email_placeholder);
-            if !state.auth.is_authenticated() {
+    fn new(state: DesktopAppState, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let name_placeholder = state.profile.copy().name_placeholder;
+        let name_input = cx.new(|cx| {
+            let input = InputState::new(window, cx).placeholder(name_placeholder);
+            if !state.profile.is_ready() {
                 input.focus(window, cx);
             }
             input
         });
-        let auth_otp_focus = cx.focus_handle();
         let composer = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Ask Nomi anything, attach context, or describe a task to run…")
@@ -82,21 +90,50 @@ impl NomiBotApp {
                 .placeholder("Paste API key (saved in OS credential manager)")
                 .masked(true)
         });
-        let sub_auth_email = cx.subscribe_in(
-            &auth_email_input,
-            window,
-            |this, state, ev: &InputEvent, window, cx| match ev {
-                InputEvent::Change => {
-                    this.state.auth.email = state.read(cx).value().to_string();
-                    this.state.auth.error_message = None;
+        let org_work_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Describe the work, e.g. Write a launch article")
+        });
+        let org_brief_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Describe it: subject, audience, and tone")
+        });
+        let org_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search saved crews"));
+        let org_dialog_input = cx.new(|cx| InputState::new(window, cx));
+        let org_subscriptions = [
+            cx.subscribe_in(&org_work_input, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_organization_work(window, cx);
+                }
+            }),
+            cx.subscribe_in(&org_brief_input, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_organization_brief(window, cx);
+                }
+            }),
+            cx.subscribe(&org_search_input, |this, input, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.state.organization.catalog_search = input.read(cx).value().to_string();
+                    this.state.refresh_organization();
                     cx.notify();
                 }
-                InputEvent::PressEnter { secondary: false } => {
-                    this.submit_email_auth(window, cx);
+            }),
+            cx.subscribe(&org_dialog_input, |this, _, ev: &InputEvent, cx| {
+                // Removing always takes a deliberate click.
+                if matches!(ev, InputEvent::PressEnter { secondary: false })
+                    && this.state.organization.dialog != Some(OrganizationDialog::RemoveOrganization)
+                {
+                    this.submit_organization_dialog(cx);
                 }
-                _ => {}
-            },
-        );
+            }),
+        ];
+        let sub_name = cx.subscribe(&name_input, |this, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Change => {
+                this.state.profile.error_message = None;
+                cx.notify();
+            }
+            InputEvent::PressEnter { secondary: false } => this.submit_name(cx),
+            _ => {}
+        });
 
         let sub_composer =
             cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| {
@@ -115,10 +152,16 @@ impl NomiBotApp {
 
         let sub_cmd =
             cx.subscribe(&command_search_input, |this, state, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.state.command_query = state.read(cx).value().to_string();
-                    cx.notify();
+                match ev {
+                    InputEvent::Change => {
+                        this.state.command_query = state.read(cx).value().to_string();
+                    }
+                    InputEvent::PressEnter { secondary: false } => {
+                        this.state.open_first_found_page();
+                    }
+                    _ => return,
                 }
+                cx.notify();
             });
 
         let sub_memory =
@@ -157,8 +200,7 @@ impl NomiBotApp {
 
         Self {
             state,
-            auth_email_input,
-            auth_otp_focus,
+            name_input,
             composer,
             sidebar_search_input,
             command_search_input,
@@ -168,6 +210,12 @@ impl NomiBotApp {
             memory_input,
             provider_model_input,
             provider_key_input,
+            org_work_input,
+            org_brief_input,
+            org_search_input,
+            org_dialog_input,
+            home_scroll: ScrollHandle::new(),
+            organization_scroll: ScrollHandle::new(),
             showcase_list: ListState::new(0, ListAlignment::Top, px(220.0)),
             chat_list: ListState::new(0, ListAlignment::Bottom, px(220.0)),
             last_chat_key: String::new(),
@@ -178,13 +226,16 @@ impl NomiBotApp {
             agent_setup_scroll: ScrollHandle::new(),
             permission_overlay: None,
             _subscriptions: vec![
-                sub_auth_email,
+                sub_name,
                 sub_composer,
                 sub_search,
                 sub_cmd,
                 sub_memory,
                 sub_new_crew,
-            ],
+            ]
+            .into_iter()
+            .chain(org_subscriptions)
+            .collect(),
         }
     }
 
@@ -411,8 +462,8 @@ impl NomiBotApp {
 
 impl Render for NomiBotApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.state.auth.is_authenticated() {
-            return self.render_auth_screen(window, cx).into_any_element();
+        if !self.state.profile.is_ready() {
+            return self.render_welcome(cx).into_any_element();
         }
         if !self.state.permissions.completed {
             return self.render_permissions_screen(window, cx).into_any_element();
@@ -434,6 +485,7 @@ impl Render for NomiBotApp {
             NavPage::Plugins => self.render_plugins_stage(cx).into_any_element(),
             NavPage::Host => self.render_host_stage(cx).into_any_element(),
             NavPage::DesignSystem => self.render_ds_gallery(cx).into_any_element(),
+            NavPage::Organization => self.render_organization(cx).into_any_element(),
         };
 
         let rail = self.state.rail_open.then(|| self.render_rail(cx));
@@ -482,7 +534,8 @@ fn main() {
             apply_nomi_theme(true, None, cx);
 
             let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
-            cx.open_window(
+            let mut app = None;
+            let window = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitleBar::title_bar_options()),
@@ -490,10 +543,18 @@ fn main() {
                     ..Default::default()
                 },
                 |window, cx| {
-                    let view = cx.new(|cx| NomiBotApp::new(window, cx));
+                    let view = cx.new(|cx| NomiBotApp::new(DesktopAppState::boot(), window, cx));
+                    app = Some(view.clone());
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             )
             .expect("failed to open NomiBot window");
+            if let Some(app) = app {
+                shortcuts::install(app.downgrade(), window.into(), cx);
+            }
         });
 }
+
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod window_tests;

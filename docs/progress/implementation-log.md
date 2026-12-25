@@ -36,12 +36,12 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 
 ## Phase 2 — Project task lifecycle
 
-- **Status:** In progress; project task state and durable execution-attempt persistence are implemented. Runtime orchestration remains open.
+- **Status:** Implemented locally through P2.4. Project task state, durable execution attempts, client-safe snapshots, runtime dispatch, retry/backoff, handoff, approval, cancellation, and recovery are in place. Hosts own the long-running worker loop.
 - **Design:** ADR 0004 chooses a separate project-scoped `Task` domain rather than overloading runtime `delegations` or workflow-run records.
 - **P2.1 task slice:** Schema v3 stores task lifecycle/dependencies, participant-based assignment, idempotent task-command receipts, and event/correlation/causation metadata. Commands and task list/detail snapshots run through the Rust engine.
 - **P2.1 verification:** Core 14 tests, storage 13 tests, and engine task tests 2 tests passed. Coverage includes schema-v1/v2 migrations, task durability across reopen, idempotent replay/conflict, assignment and dependency scope, cycle rejection, status gating, and event metadata.
 - **P2.1 workspace checks:** `cd rust && cargo test --workspace` passed (104 tests); `cd mobile/rust && cargo test --workspace` passed (12 tests). Clippy with `-D warnings` passed in both Rust workspaces. The targeted `rustfmt --check` for the task storage module and task integration tests passed. `cargo fmt --all --check` still reports extensive workspace formatting diffs; no broad reformat was applied. `git diff --check` passed.
-- **Tracking:** P2.1a–P2.1d, P2.2a–P2.2c, P2.5a, and P2.6a are implemented; P2.3, P2.4, P2.5b, and P2.6b remain open in `docs/roadmap/implementation-roadmap.md`.
+- **Tracking:** P2.1a–P2.1d, P2.2a–P2.2c, P2.3, P2.4, P2.5a–P2.5b, P2.6a, and P2.6b are implemented locally. A background worker loop and configurable retry policy are follow-ups.
 
 ### P2.2 — Durable execution attempts
 
@@ -50,8 +50,34 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Implementation:** SQLite schema v4 stores queued/running/succeeded/failed attempts, one active attempt per task, expiring worker leases with monotonically increasing fencing generations, bounded revisioned checkpoints, and operation receipts. `NomiBotEngine` exposes Rust methods that publish committed attempt events to subscribers. Checkpoint contents stay outside the event log; writes reject strings matched by the existing probable-secret heuristic, which is defense in depth rather than encryption or a complete detector.
 - **Verification:** Focused core tests passed (14), storage tests passed (15), and engine task tests passed (3). Full `cd rust && cargo test --workspace` passed (107 tests); full `cd mobile/rust && cargo test --workspace` passed (12 tests). Clippy with `-D warnings` passed in both Rust workspaces. Coverage includes v3→v4 migration, reopen/reclaim recovery, checkpoint persistence, lease renewal, stale worker/revision rejection, idempotent operation replay, and engine event publication.
 - **Formatting:** `cd rust && cargo fmt --all --check` remains failing on extensive workspace formatting differences. `git diff --check` passed; no workspace-wide formatting pass was applied.
-- **Scope limits:** No runtime adapter executes work from these attempts; completion does not finalize task status; retries, cancellation, approvals, delegation, and client execution snapshots remain later Phase 2 work.
-- **Tracking:** P2.2a–P2.2c are implemented. P2.3, P2.4, P2.5b, and P2.6b remain open in `docs/roadmap/implementation-roadmap.md`.
+- **Scope limits:** No runtime adapter executes work from these attempts; completion does not finalize task status. Retries, task cancellation, approvals, and runtime handoff remain later Phase 2 work.
+- **P2.6b snapshots:** Rust snapshot queries expose ordered task attempt history and individual attempt details with matching execution events. Client views contain status, lease generation, timestamps, and checkpoint revision, but not checkpoint JSON. Event retrieval is scoped by task correlation and filtered by attempt ID, with a bounded event limit.
+- **P2.6b verification:** `engine_execution_operations_publish_persisted_attempt_events` verifies multiple attempts remain isolated in their detail event projections, zero-limit requests stay bounded, and checkpoint contents are not serialized.
+- **Tracking:** P2.2a–P2.2c, P2.3, P2.4, P2.5a–P2.5b, P2.6a, and P2.6b are implemented locally. Schema v6 extends the earlier v4 attempt model; see the P2.4 section below.
+
+### P2.3 — Durable delegation scheduling
+
+- **Status:** Implemented for the task-queue orchestration boundary. Runtime invocation and handoff remain tracked under P2.4.
+- **Design:** ADR 0006 uses task prerequisites for sequential ordering, independent eligible tasks for parallel work, parent/child links for supervisor fan-out/fan-in, and a versioned Rust command to dispatch ready children without moving orchestration into clients.
+- **Implementation:** SQLite schema v5 adds nullable task parent links. `CreateSubtask` creates an idempotent child only from an in-progress same-project parent; assignment validates project membership. `DispatchReadySubtasks` atomically transitions eligible agent-assigned children to in-progress and creates their execution attempts. The transaction includes task status events, attempt events, and the command receipt, so replay does not enqueue duplicate attempts. Independent children enter the queue together; when a prerequisite child succeeds, the same transaction dispatches newly-ready siblings. Human-assigned and unassigned children remain pending. Parent success remains gated on all direct children succeeding.
+- **Verification:** `supervisor_dispatch_queues_ready_subtasks_and_respects_dependency_order` checks parallel claims, sequential prerequisite gating, event counts, replay idempotency, and supervisor completion. Existing hierarchy tests cover subtask replay, pending-parent rejection, parent/child snapshots, and fan-in gating. Core tests require schema v4 for the new command; storage migration tests cover schema-v3 to v5.
+- **Scope boundary:** This slice created durable worker queue entries. P2.4 subsequently connected those entries to `AgentRuntime`, including durable handoff, retry, approval, cancellation, and recovery.
+
+### P2.5b — Fake-runtime execution races
+
+- **Status:** Implemented for lease reclaim and runtime cancellation/finish ordering.
+- **Verification:** `fake_runtime_reclaim_fences_the_crashed_workers_completion` runs a fake runtime, reopens the file-backed engine after the first worker crashes before the finish write, reclaims the same attempt with a newer fencing generation, and rejects the old worker's late completion. `fake_runtime_cancellation_wins_over_a_late_success_completion` gates a fake runtime, sets its cancellation flag while it is running, persists the failed/cancelled attempt result, and rejects a subsequent success from that lease.
+- **Scope boundary:** These tests established attempt fencing and fake-runtime race coverage. P2.4 subsequently added task-level cancellation propagation and runtime handoff.
+
+### P2.4 — Runtime task orchestration
+
+- **Status:** Implemented locally; Phase 2 exit criteria are met for a host-driven worker.
+- **Design:** ADR 0008 keeps claiming, outcome mapping, retries, child scheduling, approvals, and cancellation in Rust. `run_next_execution` is the one-at-a-time worker entry point; a host owns its loop and shutdown policy.
+- **Implementation:** SQLite schema v6 migrates existing attempts while preserving lease generations and checkpoints, and adds due times plus awaiting-approval/awaiting-children states. The engine now selects the assigned native or ACP runtime, passes task/attempt context to NativeEngineRuntime, persists assistant replies, and transitions successful tasks. Runtime handoffs create idempotent child tasks, dispatch eligible children, pause supervisors without a lease, and requeue the parent after all children succeed. Retryable provider/runtime failures create bounded exponential-backoff attempts; non-retryable and exhausted failures are terminal. Cancellation sets the runtime flag, cancels active attempts and unfinished descendants, and prevents stale completion from winning. Approval decisions are tied to task/attempt identity, recover on startup if accepted or declined before a crash, and resume accepted native tool execution with a one-time grant matched to tool arguments.
+- **Verification coverage:** Fake-runtime integration tests exercise reply completion, automatic runtime selection, retry scheduling, handoff/fan-in, child failure propagation, approval accept/decline and restart recovery, task cancellation during a running turn, descendant cancellation, crash reclaim, and stale completion fencing. A NativeEngineRuntime test verifies the task approval grant is argument-scoped and consumed once. A schema-v5 migration test verifies running leases/checkpoints survive schema-v6 migration and reclaim.
+- **Checks:** `cd rust && cargo test --workspace` passed (126 tests); `cd rust && cargo clippy --workspace --all-targets -- -D warnings` passed. `cd mobile/rust && cargo test --workspace` passed (12 tests) and mobile Clippy passed. Targeted `rustfmt --check` across changed Rust files and `git diff --check` passed. `cargo fmt --all --check` still reports pre-existing formatting differences in unrelated Scout/plugin files; no wider workspace formatting was applied. Kotlin tests were not run because no Kotlin sources changed.
+- **Scope limits:** `run_next_execution` claims one item; the daemon/desktop does not yet own a continuously running worker loop or configurable concurrency/retry policy. ACP-specific permission approval behavior remains adapter-specific. External side effects remain at-least-once, not exactly-once.
+- **Schema renumbering:** When this work was integrated after the provider and artifact slices, its hierarchy and orchestration migrations became schema v8 and v9. References to v5/v6 in the Phase 2 sections above describe the original branch numbering.
 
 ## Phase 3 — Provider ecosystem
 
@@ -86,3 +112,50 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Security boundary:** Participant IDs are fields in the command/query, not authenticated principals. Existing local command transport has no organization-member session binding; these endpoints are not safe to expose to remote clients until that identity boundary is implemented. Agent IDs and member IDs are validated for project participation by storage, with human-only review resolution and no self-approval.
 - **Remaining Phase 4:** role-specific policy, deletion/garbage collection, richer streaming, preview/export metadata, crash recovery and creative adapters/workflows remain open. Phase 5 stays unstarted until P4 exit criteria are met.
 - **Checks:** Latest Rust workspace run passed (136 tests) and Rust Clippy passed with `-D warnings`; `git diff --check` passed. Mobile Rust (12 tests) and Clippy passed earlier during Phase 3 but were not rerun after the latest Phase 4 changes. Full Rust format check still has previously observed repository drift; focused formatting is checked for files changed in this slice. Kotlin tests, live provider/keyring flows, authenticated remote identity binding, and UI preview/export flows were not exercised.
+
+### P4 completion — delivery, roles, and recovery
+
+- **Design:** ADR 0016. Bounded masked previews, recorded exports, project roles, blob recovery, and paired devices that can act only as the local owner.
+- **TDD:** `artifact_delivery_tests.rs` (7 tests), including lineage from a project the author has not joined.
+
+## Phase 5 — Creative Studio
+
+- **Design:** ADR 0017. Task plans with deliverables, production adapters, the Studio crew, and revisions. Schema v11.
+- **TDD:** `studio_tests.rs` and `production_tests.rs` cover every deliverable category with fake media, restart after saving, lease renewal, and a missing media account.
+- **Demonstrated:** local ffmpeg assembled a 6-second 1280×720 MP4 with sound from generated test images and audio.
+- **Not verified:** real image or narration accounts.
+
+## Phase 6 — Reference organization
+
+- **Design:** ADR 0018. `reference_organization_tests.rs` (5 tests) covers installation, the build demo across a restart with a scripted model, missing accounts, and removal.
+- **Not verified:** the demo with real accounts.
+
+## Phase 8 — Automation
+
+- **Design:** ADR 0019. Schema v12. `automation_tests.rs` (13 tests) covers catch-up after a restart, duplicate triggers, limits, approval across a restart, cancellation, exhausted retries, loops, routines, and workflow approval.
+- **Notifications:** the desktop app says on any page when a run waits for approval or could not finish.
+
+## Phase 9 — Ecosystem
+
+- **Design:** ADR 0020. Schema v13. `crew_package_tests.rs` (7 tests) covers private data, forged and hostile packages, version order, remix credit, updates, and packaged plans.
+
+## Phase 7 — Unified interface
+
+- **Design:** ADR 0021. The engine gained an organization overview, plan inspection, and plain-language assignment (`overview_tests.rs`, 5 tests). The desktop app gained the Organization page (16 state tests).
+- **Bugs found on the way:** the desktop sent every command as schema version 1, so all newer commands were refused; it now sends the current version. Plan steps were listed in random order; they now follow the plan. The schema-v1 migration test did not remove the newest tables before migrating; it now does and also checks that they are recreated.
+- **Isolation (P1.9):** a new test runs the same agent in two projects and checks that the second model request contains nothing from the first.
+- **Rendering check:** a temporary build with throwaway data opened thirteen views, one of them in light mode, without a crash. Screenshots were not possible because the terminal has no Screen Recording permission, so the look of the page is unverified.
+
+### Checks after the final edit
+
+- `cd rust && cargo test --workspace`: 225 passed, 0 failed, 0 ignored. Clippy with `-D warnings`: passed.
+- `cd mobile/rust && cargo test --workspace`: 12 passed. Clippy with `-D warnings`: passed.
+- Kotlin tests were not run: no Android SDK here, and no Kotlin file changed.
+
+## Trust and basics
+
+- **Design:** ADR 0022. The simulated email and Google sign-in, the demo start page, sample Studio projects, and made-up console lines are gone. The tests that protected them changed because the maintainer asked for this.
+- **Added:** a local name, a start page with real work, shortcuts (search, settings, four pages, Escape), notices that clear themselves, and readable text colors.
+- **TDD:** `profile_tests.rs`, `home_tests.rs`, `navigation_tests.rs`, the contrast test, and `window_tests.rs`, which types and presses shortcuts in a test window and draws every page in both themes.
+- **Not verified:** how the pages look, tab order, and screen readers.
+- **Checks after the final edit:** `rust/`: 239 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

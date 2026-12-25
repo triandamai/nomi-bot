@@ -1,10 +1,7 @@
 use crate::compaction::ContextBudgetState;
+use crate::event::DomainEventEnvelope;
 use crate::model::{
-    AgentPhase, AgentProfile, Artifact, ArtifactApproval, ArtifactVersion, ChannelView,
-    ContextProviderView, Department, DepartmentParticipant, FollowUpItem, IncomingMcpGrant,
-    McpServerConfig, MemoryBackendConfig, MemoryItem, MessageView, Organization, PairedDeviceView,
-    Project, ProjectContext, ProjectParticipant, ProviderConfig, QueueItemView, RoutineSpec,
-    ScoutConfig, SkillView, Task, TaskDependency, ThreadSummary,
+    AgentPhase, AgentProfile, Artifact, ArtifactApproval, ArtifactVersion, ChannelView, ContextProviderView, Department, DepartmentParticipant, ExecutionAttempt, ExecutionAttemptStatus, FollowUpItem, IncomingMcpGrant, McpServerConfig, MemoryBackendConfig, MemoryItem, MessageView, Organization, PairedDeviceView, Project, ProjectContext, ProjectParticipant, ProviderConfig, QueueItemView, RoutineSpec, ScoutConfig, SkillView, Task, TaskDependency, ThreadSummary,
 };
 use crate::plugin_manifest::CustomToolManifest;
 use crate::workflow_graph::WorkflowGraph;
@@ -46,6 +43,17 @@ pub enum SnapshotQuery {
         participant_id: String,
         participant_kind: crate::model::ParticipantKind,
     },
+    ArtifactPreview {
+        artifact_id: String,
+        version: u64,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+    },
+    ArtifactExports {
+        artifact_id: String,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+    },
     ArtifactApprovals {
         artifact_id: String,
         participant_id: String,
@@ -53,6 +61,33 @@ pub enum SnapshotQuery {
     },
     TaskDetail {
         task_id: String,
+    },
+    TaskExecutionHistory {
+        task_id: String,
+    },
+    ExecutionAttemptDetail {
+        attempt_id: String,
+        limit: Option<u32>,
+    },
+    OrganizationOverview {
+        organization_id: String,
+    },
+    PlanDetail {
+        task_id: String,
+    },
+    StudioStatus,
+    CrewCatalog {
+        search: Option<String>,
+    },
+    /// Checks and describes a package file without saving it.
+    CrewPackageFile {
+        package: String,
+    },
+    CrewPackageDetail {
+        digest: String,
+    },
+    ProjectAutomations {
+        project_id: String,
     },
     WorkspaceOverview,
     AgentList,
@@ -92,7 +127,17 @@ pub enum SnapshotData {
     ArtifactDetail(ArtifactDetailSnapshot),
     ArtifactVersion(ArtifactVersionSnapshot),
     ArtifactApprovals(ArtifactApprovalListSnapshot),
+    ArtifactPreview(crate::deliverable::ArtifactPreview),
+    ArtifactExports(ArtifactExportListSnapshot),
     TaskDetail(TaskDetailSnapshot),
+    TaskExecutionHistory(TaskExecutionHistorySnapshot),
+    ExecutionAttemptDetail(ExecutionAttemptDetailSnapshot),
+    OrganizationOverview(crate::overview::OrganizationOverview),
+    PlanDetail(crate::overview::PlanDetail),
+    StudioStatus(crate::plan::StudioStatusSnapshot),
+    CrewCatalog(crate::crew_package::CrewCatalogSnapshot),
+    CrewPackagePreview(crate::crew_package::CrewPackagePreview),
+    ProjectAutomations(crate::automation::ProjectAutomationsSnapshot),
     WorkspaceOverview(WorkspaceOverviewSnapshot),
     AgentList(AgentListSnapshot),
     Conversation(ConversationSnapshot),
@@ -154,6 +199,50 @@ pub struct ArtifactApprovalListSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactExportListSnapshot {
+    pub exports: Vec<crate::deliverable::ArtifactExport>,
+}
+
+impl SnapshotQuery {
+    /// The participant this query claims to act as, for queries that take one.
+    pub fn acting_participant(&self) -> Option<(&str, crate::model::ParticipantKind)> {
+        match self {
+            Self::ProjectArtifacts {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ArtifactDetail {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ArtifactVersion {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ArtifactPreview {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ArtifactExports {
+                participant_id,
+                participant_kind,
+                ..
+            }
+            | Self::ArtifactApprovals {
+                participant_id,
+                participant_kind,
+                ..
+            } => Some((participant_id, *participant_kind)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskListSnapshot {
     pub tasks: Vec<Task>,
 }
@@ -163,6 +252,56 @@ pub struct TaskDetailSnapshot {
     pub task: Task,
     pub dependencies: Vec<TaskDependency>,
     pub dependents: Vec<TaskDependency>,
+    pub children: Vec<Task>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecutionAttemptView {
+    pub id: String,
+    pub task_id: String,
+    pub attempt_number: u32,
+    pub status: ExecutionAttemptStatus,
+    pub lease_owner: Option<String>,
+    pub lease_generation: u64,
+    pub lease_expires_at_ms: Option<u64>,
+    pub available_at_ms: u64,
+    pub approval_request_id: Option<String>,
+    pub checkpoint_revision: u64,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
+}
+
+impl From<ExecutionAttempt> for ExecutionAttemptView {
+    fn from(attempt: ExecutionAttempt) -> Self {
+        Self {
+            id: attempt.id,
+            task_id: attempt.task_id,
+            attempt_number: attempt.attempt_number,
+            status: attempt.status,
+            lease_owner: attempt.lease_owner,
+            lease_generation: attempt.lease_generation,
+            lease_expires_at_ms: attempt.lease_expires_at_ms,
+            available_at_ms: attempt.available_at_ms,
+            approval_request_id: attempt.approval_request_id,
+            checkpoint_revision: attempt.checkpoint_revision,
+            created_at_ms: attempt.created_at_ms,
+            updated_at_ms: attempt.updated_at_ms,
+            finished_at_ms: attempt.finished_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskExecutionHistorySnapshot {
+    pub task_id: String,
+    pub attempts: Vec<ExecutionAttemptView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecutionAttemptDetailSnapshot {
+    pub attempt: ExecutionAttemptView,
+    pub events: Vec<DomainEventEnvelope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

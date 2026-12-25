@@ -1,7 +1,7 @@
 use crate::database::Storage;
 use crate::vector::{cosine_similarity, decode_embedding, encode_embedding, rrf_score};
 use nomibot_core::*;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -649,12 +649,40 @@ impl Storage {
         tool_name: &str,
         summary: &str,
         target_path: Option<&str>,
+        execution_task_id: Option<&str>,
+        execution_attempt_id: Option<&str>,
+        arguments: Option<&Value>,
     ) -> Result<(), CoreError> {
+        let arguments_hash = arguments
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| {
+                CoreError::runtime(
+                    format!("Could not encode approved tool arguments: {error}"),
+                    false,
+                )
+            })?
+            .map(|value| hash_token(&value));
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO approvals (request_id, agent_id, conversation_id, thread_id, tool_name, summary, target_path, status, created_at_ms)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,'pending',?8)",
-                params![request_id, agent_id, conversation_id, thread_id, tool_name, summary, target_path, now_ms() as i64],
+                "INSERT INTO approvals (
+                    request_id, agent_id, conversation_id, thread_id, tool_name, summary,
+                    target_path, status, created_at_ms, execution_task_id,
+                    execution_attempt_id, arguments_hash
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,'pending',?8,?9,?10,?11)",
+                params![
+                    request_id,
+                    agent_id,
+                    conversation_id,
+                    thread_id,
+                    tool_name,
+                    summary,
+                    target_path,
+                    now_ms() as i64,
+                    execution_task_id,
+                    execution_attempt_id,
+                    arguments_hash
+                ],
             )
             .map_err(|e| CoreError::runtime(format!("Could not save approval: {e}"), false))?;
             Ok(())
@@ -665,17 +693,18 @@ impl Storage {
         &self,
         request_id: &str,
         decision: ApprovalDecision,
-    ) -> Result<Option<(String, String)>, CoreError> {
+    ) -> Result<Option<(String, String, Option<String>)>, CoreError> {
         self.with_conn(|conn| {
-            let meta: Option<(String, String)> = conn
+            let meta: Option<(String, String, Option<String>)> = conn
                 .query_row(
-                    "SELECT agent_id, tool_name FROM approvals WHERE request_id = ?1 AND status = 'pending'",
+                    "SELECT agent_id, tool_name, execution_attempt_id
+                     FROM approvals WHERE request_id = ?1 AND status = 'pending'",
                     params![request_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()
                 .map_err(|e| CoreError::runtime(format!("Could not read approval: {e}"), false))?;
-            let Some((agent_id, tool_name)) = meta else {
+            let Some((agent_id, tool_name, execution_attempt_id)) = meta else {
                 return Ok(None);
             };
             let status = match decision {
@@ -693,7 +722,84 @@ impl Storage {
                     params![agent_id, tool_name],
                 );
             }
-            Ok(Some((agent_id, tool_name)))
+            Ok(Some((agent_id, tool_name, execution_attempt_id)))
+        })
+    }
+
+    pub fn consume_execution_approval(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+        agent_id: &str,
+        tool_name: &str,
+        arguments: &Value,
+    ) -> Result<bool, CoreError> {
+        let serialized_arguments = serde_json::to_string(arguments).map_err(|error| {
+            CoreError::runtime(
+                format!("Could not encode tool arguments for approval: {error}"),
+                false,
+            )
+        })?;
+        let arguments_hash = hash_token(&serialized_arguments);
+        self.with_conn_mut(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|error| {
+                    CoreError::runtime(
+                        format!("Could not start approval grant consumption: {error}"),
+                        false,
+                    )
+                })?;
+            let request_id: Option<String> = tx
+                .query_row(
+                    "SELECT request_id FROM approvals
+                     WHERE execution_task_id = ?1
+                       AND execution_attempt_id = ?2
+                       AND agent_id = ?3
+                       AND tool_name = ?4
+                       AND arguments_hash = ?5
+                       AND status = 'accepted'
+                       AND consumed_at_ms IS NULL
+                     ORDER BY created_at_ms, request_id
+                     LIMIT 1",
+                    params![task_id, attempt_id, agent_id, tool_name, arguments_hash],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| {
+                    CoreError::runtime(
+                        format!("Could not find approved execution tool call: {error}"),
+                        false,
+                    )
+                })?;
+            if let Some(request_id) = request_id {
+                tx.execute(
+                    "UPDATE approvals SET consumed_at_ms = ?1
+                     WHERE request_id = ?2 AND consumed_at_ms IS NULL",
+                    params![now_ms() as i64, request_id],
+                )
+                .map_err(|error| {
+                    CoreError::runtime(
+                        format!("Could not consume approved execution tool call: {error}"),
+                        false,
+                    )
+                })?;
+                tx.commit().map_err(|error| {
+                    CoreError::runtime(
+                        format!("Could not commit approval grant consumption: {error}"),
+                        false,
+                    )
+                })?;
+                Ok(true)
+            } else {
+                tx.commit().map_err(|error| {
+                    CoreError::runtime(
+                        format!("Could not finish approval grant lookup: {error}"),
+                        false,
+                    )
+                })?;
+                Ok(false)
+            }
         })
     }
 

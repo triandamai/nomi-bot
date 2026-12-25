@@ -1,0 +1,118 @@
+//! Drives the real window with key presses.
+
+use super::*;
+use crate::organization::OrganizationTab;
+use crate::state::WorkspaceHubTab;
+use gpui::{TestAppContext, VisualTestContext};
+
+fn open(cx: &mut TestAppContext) -> (Entity<NomiBotApp>, &mut VisualTestContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        apply_nomi_theme(true, None, cx);
+    });
+    let mut app = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| NomiBotApp::new(DesktopAppState::boot_for_test(), window, cx));
+        app = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app = app.unwrap();
+    cx.update(|window, cx| shortcuts::install(app.downgrade(), window.window_handle(), cx));
+    cx.run_until_parked();
+    (app, cx)
+}
+
+/// Types a name, then passes the setup screens.
+fn open_ready(cx: &mut TestAppContext) -> (Entity<NomiBotApp>, &mut VisualTestContext) {
+    let (app, cx) = open(cx);
+    cx.simulate_input("Sari");
+    cx.simulate_keystrokes("enter");
+    app.update(cx, |app, cx| {
+        assert!(app.state.profile.is_ready());
+        app.state.complete_permissions_onboarding();
+        app.state.skip_agent_setup();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (app, cx)
+}
+
+#[gpui::test]
+fn typing_a_name_and_pressing_enter_is_the_whole_sign_up(cx: &mut TestAppContext) {
+    let (app, cx) = open(cx);
+    cx.simulate_keystrokes("secondary-k");
+    app.update(cx, |app, cx| app.submit_name(cx));
+    app.read_with(cx, |app, _| {
+        assert!(!app.state.command_palette_open);
+        assert!(app.state.profile.error_message.is_some());
+    });
+    cx.simulate_input("Sari");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let profile = app.state.profile.profile.as_ref().unwrap();
+        assert_eq!(profile.display_name, "Sari");
+    });
+}
+
+#[gpui::test]
+fn shortcuts_move_between_pages_without_a_click(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    for (keys, page) in [
+        ("secondary-2", NavPage::Chats),
+        ("secondary-3", NavPage::Channels),
+        ("secondary-4", NavPage::Organization),
+        ("secondary-,", NavPage::WorkspaceHub),
+        ("secondary-1", NavPage::Home),
+    ] {
+        cx.simulate_keystrokes(keys);
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.state.active_page, page, "{keys}")
+        });
+    }
+}
+
+#[gpui::test]
+fn search_opens_finds_a_page_and_escape_closes_it(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    cx.simulate_keystrokes("secondary-k");
+    cx.simulate_input("scout");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.active_page, NavPage::Scout);
+        assert!(!app.state.command_palette_open);
+    });
+    cx.simulate_keystrokes("secondary-k");
+    app.read_with(cx, |app, _| assert!(app.state.command_palette_open));
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| assert!(!app.state.command_palette_open));
+}
+
+#[gpui::test]
+fn every_page_draws_in_both_themes(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update(cx, |app, _| {
+        app.state.open_organization(OrganizationTab::Overview);
+        assert!(app.state.create_organization("Acme"));
+        assert!(app.state.create_project("Launch"));
+        assert!(app.state.install_studio_crew());
+        assert!(app.state.assign_work("Check the numbers"));
+        app.state.open_workspace_hub(WorkspaceHubTab::Account);
+    });
+    for dark in [true, false] {
+        for entry in navigation::find_pages("", true) {
+            app.update(cx, |app, cx| {
+                app.state.dark_mode = dark;
+                app.state.go_to(entry.page);
+                app.state.inspector_open = !dark;
+                app.state.command_palette_open = dark;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    }
+    app.update_in(cx, |app, window, cx| app.change_name(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| assert!(app.state.profile.is_ready()));
+}

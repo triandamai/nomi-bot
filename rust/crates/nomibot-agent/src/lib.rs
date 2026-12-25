@@ -15,5 +15,6 @@ pub use native_engine::{make_assistant_message, NativeEngineRuntime};
 pub use runtime::{
     build_cli_invocation, detect_cli_subscriptions, parse_cli_stream_line, resolve_binary_path,
     subscription_specs, AcpCliRuntime, AgentRuntime, CliInvocation, CliProtocol, CliStreamEvent,
-    CliAuthStatus, CliSubscriptionSpec, CliSubscriptionStatus, TurnInput, TurnOutcome,
+    CliAuthStatus, CliSubscriptionSpec, CliSubscriptionStatus, TaskExecutionContext, TurnInput,
+    TurnOutcome,
 };

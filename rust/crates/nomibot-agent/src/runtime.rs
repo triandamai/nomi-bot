@@ -17,7 +17,14 @@ pub struct TurnInput {
     pub user_text: String,
     pub skill_tags: Vec<String>,
     pub context_refs: Vec<ContextRef>,
+    pub execution_context: Option<TaskExecutionContext>,
     pub cancel_flag: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskExecutionContext {
+    pub task_id: String,
+    pub attempt_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -565,7 +572,10 @@ pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStre
                     }
                 }
                 "result" => {
-                    let is_err = msg.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                    let is_err = msg
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     if is_err {
                         let err_msg = msg
                             .get("result")
@@ -617,7 +627,10 @@ pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStre
             let kind = msg.get("type").and_then(Value::as_str)?;
             match kind {
                 "message" => {
-                    let role = msg.get("role").and_then(Value::as_str).unwrap_or("assistant");
+                    let role = msg
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("assistant");
                     if role != "assistant" && role != "model" {
                         return None;
                     }
@@ -771,7 +784,10 @@ pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStre
                     }
                 }
                 "message" => {
-                    let role = msg.get("role").and_then(Value::as_str).unwrap_or("assistant");
+                    let role = msg
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("assistant");
                     if role != "assistant" && role != "model" {
                         return None;
                     }
@@ -810,7 +826,10 @@ pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStre
                     .and_then(Value::as_str)
                     .map(|s| CliStreamEvent::ThinkingDelta(s.to_owned())),
                 "result" => {
-                    let is_err = msg.get("is_error").and_then(Value::as_bool).unwrap_or(false)
+                    let is_err = msg
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
                         || msg.get("status").and_then(Value::as_str) == Some("error");
                     if is_err {
                         let err_msg = msg
@@ -1001,8 +1020,8 @@ impl AgentRuntime for AcpCliRuntime {
             &input.agent.model_id,
         );
 
-        let resolved_bin = resolve_binary_path(&invocation.bin)
-            .unwrap_or_else(|| PathBuf::from(&invocation.bin));
+        let resolved_bin =
+            resolve_binary_path(&invocation.bin).unwrap_or_else(|| PathBuf::from(&invocation.bin));
 
         let _ = std::fs::create_dir_all(&input.agent.workspace_dir);
         let _ = self.live_tx.send(LiveNotification::AgentPhaseChanged {
@@ -1161,10 +1180,7 @@ impl AgentRuntime for AcpCliRuntime {
             blocks.insert(
                 0,
                 ContentBlock::Reasoning {
-                    text: format!(
-                        "Thought for {secs:.1}s\n{}",
-                        collected_thinking.trim()
-                    ),
+                    text: format!("Thought for {secs:.1}s\n{}", collected_thinking.trim()),
                 },
             );
         }
