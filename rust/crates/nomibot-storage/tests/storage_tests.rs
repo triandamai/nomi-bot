@@ -2,6 +2,786 @@ use nomibot_core::*;
 use nomibot_storage::*;
 
 #[test]
+fn artifact_versions_persist_metadata_lineage_and_binary_outside_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::open_at(dir.path()).unwrap();
+    let (organization, owner, _) = storage.create_organization("Nomi", 10).unwrap();
+    let (project, _) = storage
+        .create_project(&organization.id, None, "Build", "", 20)
+        .unwrap();
+    let provenance = ArtifactProvenance {
+        execution_id: Some("execution-1".into()),
+        agent_id: Some("writer".into()),
+        capability: CapabilityId::DocumentCreate,
+    };
+
+    let (artifact, first_version) = storage
+        .create_artifact(NewArtifactInput {
+            project_id: project.id.clone(),
+            owner_id: owner.member_id.clone(),
+            owner_kind: ParticipantKind::OrganizationMember,
+            title: "Launch brief".into(),
+            kind: ArtifactKind::Document,
+            version: ArtifactVersionInput {
+                media_type: "text/markdown".into(),
+                content: b"# Draft\n".to_vec(),
+                provenance: provenance.clone(),
+                input_artifacts: vec![],
+                timestamp_ms: 30,
+            },
+        })
+        .unwrap();
+    assert_eq!(first_version.version, 1);
+    assert_eq!(first_version.size_bytes, 8);
+    assert!(first_version.storage_key.starts_with("sha256/"));
+    assert!(dir
+        .path()
+        .join("artifacts")
+        .join(&first_version.storage_key)
+        .is_file());
+    let created_events = storage.events_after(0, 100).unwrap();
+    assert!(created_events.iter().any(|envelope| matches!(
+        &envelope.event,
+        DomainEvent::ArtifactCreated { artifact_id, project_id, .. }
+            if artifact_id == &artifact.id && project_id == &project.id
+    )));
+    assert!(created_events.iter().any(|envelope| matches!(
+        &envelope.event,
+        DomainEvent::ArtifactVersionCreated { artifact_id, version, .. }
+            if artifact_id == &artifact.id && *version == 1
+    )));
+
+    let (updated_artifact, second_version) = storage
+        .create_artifact_version(
+            &artifact.id,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember,
+            ArtifactVersionInput {
+                media_type: "text/markdown".into(),
+                content: b"# Reviewed\n".to_vec(),
+                provenance,
+                input_artifacts: vec![ArtifactInput {
+                    artifact_id: artifact.id.clone(),
+                    version: 1,
+                }],
+                timestamp_ms: 40,
+            },
+        )
+        .unwrap();
+    assert_eq!(second_version.version, 2);
+    assert_eq!(second_version.input_artifacts.len(), 1);
+    assert_eq!(updated_artifact.current_version, 2);
+    let events = storage.events_after(0, 100).unwrap();
+    assert!(events.iter().any(|envelope| matches!(
+        &envelope.event,
+        DomainEvent::ArtifactVersionCreated { artifact_id, version, input_artifacts, .. }
+            if artifact_id == &artifact.id && *version == 2 && input_artifacts.len() == 1
+    )));
+    let serialized_events = serde_json::to_string(&events).unwrap();
+    assert!(!serialized_events.contains("# Draft"));
+    assert!(!serialized_events.contains("# Reviewed"));
+
+    let reopened = Storage::open_at(dir.path()).unwrap();
+    assert_eq!(
+        reopened
+            .get_artifact(
+                &artifact.id,
+                &owner.member_id,
+                ParticipantKind::OrganizationMember
+            )
+            .unwrap(),
+        Some(updated_artifact)
+    );
+    assert_eq!(
+        reopened
+            .read_artifact_version_content(
+                &artifact.id,
+                1,
+                &owner.member_id,
+                ParticipantKind::OrganizationMember
+            )
+            .unwrap(),
+        b"# Draft\n"
+    );
+    assert_eq!(
+        reopened
+            .read_artifact_version_content(
+                &artifact.id,
+                2,
+                &owner.member_id,
+                ParticipantKind::OrganizationMember
+            )
+            .unwrap(),
+        b"# Reviewed\n"
+    );
+    assert_eq!(
+        reopened
+            .get_artifact_version(
+                &artifact.id,
+                2,
+                &owner.member_id,
+                ParticipantKind::OrganizationMember
+            )
+            .unwrap(),
+        Some(second_version)
+    );
+    assert_eq!(
+        reopened
+            .list_project_artifacts(
+                &project.id,
+                &owner.member_id,
+                ParticipantKind::OrganizationMember
+            )
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn artifact_lineage_failure_does_not_advance_version_and_blob_tampering_is_detected() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::open_at(dir.path()).unwrap();
+    let (organization, owner, _) = storage.create_organization("Nomi", 10).unwrap();
+    let (project, _) = storage
+        .create_project(&organization.id, None, "Build", "", 20)
+        .unwrap();
+    let provenance = ArtifactProvenance {
+        execution_id: None,
+        agent_id: Some("writer".into()),
+        capability: CapabilityId::DocumentCreate,
+    };
+    let (artifact, version) = storage
+        .create_artifact(NewArtifactInput {
+            project_id: project.id.clone(),
+            owner_id: owner.member_id.clone(),
+            owner_kind: ParticipantKind::OrganizationMember,
+            title: "Brief".into(),
+            kind: ArtifactKind::Document,
+            version: ArtifactVersionInput {
+                media_type: "text/markdown".into(),
+                content: b"draft".to_vec(),
+                provenance: provenance.clone(),
+                input_artifacts: vec![],
+                timestamp_ms: 30,
+            },
+        })
+        .unwrap();
+
+    assert!(storage
+        .create_artifact_version(
+            &artifact.id,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember,
+            ArtifactVersionInput {
+                media_type: "text/markdown".into(),
+                content: b"bad lineage".to_vec(),
+                provenance,
+                input_artifacts: vec![ArtifactInput {
+                    artifact_id: "missing-artifact".into(),
+                    version: 1,
+                }],
+                timestamp_ms: 40,
+            },
+        )
+        .is_err());
+    assert_eq!(
+        storage
+            .get_artifact(
+                &artifact.id,
+                &owner.member_id,
+                ParticipantKind::OrganizationMember
+            )
+            .unwrap()
+            .unwrap()
+            .current_version,
+        1
+    );
+    assert!(storage
+        .get_artifact_version(
+            &artifact.id,
+            2,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember
+        )
+        .unwrap()
+        .is_none());
+
+    let blob_path = dir.path().join("artifacts").join(version.storage_key);
+    std::fs::write(blob_path, b"modified").unwrap();
+    assert!(storage
+        .read_artifact_version_content(
+            &artifact.id,
+            1,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember
+        )
+        .is_err());
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute(
+                "UPDATE artifact_versions SET storage_key = '../outside' WHERE artifact_id = ?1 AND version_number = 1",
+                [&artifact.id],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert!(matches!(
+        storage.read_artifact_version_content(
+            &artifact.id,
+            1,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember
+        ),
+        Err(CoreError::Validation { .. })
+    ));
+}
+
+#[test]
+fn schema_v5_migrates_to_v7_artifact_and_approval_tables() {
+    let storage = Storage::open_in_memory().unwrap();
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute_batch(
+                "DROP TABLE artifact_inputs;
+                 DROP TABLE artifact_versions;
+                 DROP TABLE artifacts;",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 5).unwrap();
+            migrate(conn)?;
+            let version: i32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, 7);
+            let has_artifact_table: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'artifacts')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(has_artifact_table);
+            let has_approval_table: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'artifact_approvals')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(has_approval_table);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn schema_v6_migrates_to_v7_artifact_approval_table() {
+    let storage = Storage::open_in_memory().unwrap();
+    storage
+        .with_conn_mut(|conn| {
+            conn.pragma_update(None, "user_version", 6).unwrap();
+            migrate(conn)?;
+            let version: i32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            let has_approval_table: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'artifact_approvals')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(version, 7);
+            assert!(has_approval_table);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn artifact_creation_and_revision_require_project_participants() {
+    let storage = Storage::open_in_memory().unwrap();
+    let (organization, owner, _) = storage.create_organization("Nomi", 10).unwrap();
+    let (project, _) = storage
+        .create_project(&organization.id, None, "Build", "", 20)
+        .unwrap();
+
+    let result = storage.create_artifact(NewArtifactInput {
+        project_id: project.id.clone(),
+        owner_id: "not-a-project-member".into(),
+        owner_kind: ParticipantKind::OrganizationMember,
+        title: "Unauthorized".into(),
+        kind: ArtifactKind::Document,
+        version: ArtifactVersionInput {
+            media_type: "text/plain".into(),
+            content: b"private".to_vec(),
+            provenance: ArtifactProvenance {
+                execution_id: None,
+                agent_id: None,
+                capability: CapabilityId::DocumentCreate,
+            },
+            input_artifacts: vec![],
+            timestamp_ms: 30,
+        },
+    });
+    assert!(result.is_err());
+
+    let (artifact, _) = storage
+        .create_artifact(NewArtifactInput {
+            project_id: project.id.clone(),
+            owner_id: owner.member_id.clone(),
+            owner_kind: ParticipantKind::OrganizationMember,
+            title: "Brief".into(),
+            kind: ArtifactKind::Document,
+            version: ArtifactVersionInput {
+                media_type: "text/plain".into(),
+                content: b"draft".to_vec(),
+                provenance: ArtifactProvenance {
+                    execution_id: None,
+                    agent_id: None,
+                    capability: CapabilityId::DocumentCreate,
+                },
+                input_artifacts: vec![],
+                timestamp_ms: 41,
+            },
+        })
+        .unwrap();
+    assert!(storage
+        .create_artifact_version(
+            &artifact.id,
+            "not-a-project-member",
+            ParticipantKind::OrganizationMember,
+            ArtifactVersionInput {
+                media_type: "text/plain".into(),
+                content: b"unauthorized edit".to_vec(),
+                provenance: ArtifactProvenance {
+                    execution_id: None,
+                    agent_id: None,
+                    capability: CapabilityId::DocumentCreate,
+                },
+                input_artifacts: vec![],
+                timestamp_ms: 42,
+            },
+        )
+        .is_err());
+}
+
+#[test]
+fn artifact_reads_require_project_participation() {
+    let storage = Storage::open_in_memory().unwrap();
+    let (organization, owner, _) = storage.create_organization("Nomi", 10).unwrap();
+    let (project, _) = storage
+        .create_project(&organization.id, None, "Build", "", 20)
+        .unwrap();
+    let (artifact, _) = storage
+        .create_artifact(NewArtifactInput {
+            project_id: project.id.clone(),
+            owner_id: owner.member_id,
+            owner_kind: ParticipantKind::OrganizationMember,
+            title: "Brief".into(),
+            kind: ArtifactKind::Document,
+            version: ArtifactVersionInput {
+                media_type: "text/plain".into(),
+                content: b"private".to_vec(),
+                provenance: ArtifactProvenance {
+                    execution_id: None,
+                    agent_id: None,
+                    capability: CapabilityId::DocumentCreate,
+                },
+                input_artifacts: vec![],
+                timestamp_ms: 30,
+            },
+        })
+        .unwrap();
+    let outsider_id = uuid::Uuid::new_v4().to_string();
+
+    let unauthorized_artifact = storage.get_artifact(
+        &artifact.id,
+        &outsider_id,
+        ParticipantKind::OrganizationMember,
+    );
+    assert!(
+        matches!(
+            &unauthorized_artifact,
+            Err(CoreError::PermissionDenied { .. })
+        ),
+        "expected permission denied, got {unauthorized_artifact:?}"
+    );
+    assert!(matches!(
+        storage.get_artifact_version(
+            &artifact.id,
+            1,
+            &outsider_id,
+            ParticipantKind::OrganizationMember
+        ),
+        Err(CoreError::PermissionDenied { .. })
+    ));
+    assert!(matches!(
+        storage.read_artifact_version_content(
+            &artifact.id,
+            1,
+            &outsider_id,
+            ParticipantKind::OrganizationMember
+        ),
+        Err(CoreError::PermissionDenied { .. })
+    ));
+    assert!(matches!(
+        storage.list_project_artifacts(
+            &project.id,
+            &outsider_id,
+            ParticipantKind::OrganizationMember
+        ),
+        Err(CoreError::PermissionDenied { .. })
+    ));
+}
+
+#[test]
+fn artifact_approval_is_version_scoped_human_reviewed_and_audited() {
+    let storage = Storage::open_in_memory().unwrap();
+    let (organization, owner, _) = storage.create_organization("Nomi", 10).unwrap();
+    let (project, _) = storage
+        .create_project(&organization.id, None, "Build", "", 20)
+        .unwrap();
+    let reviewer_id = uuid::Uuid::new_v4().to_string();
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute(
+                "INSERT INTO organization_members (organization_id, member_id, role, joined_at_ms)
+                 VALUES (?1, ?2, 'member', 25)",
+                rusqlite::params![organization.id, reviewer_id],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    storage
+        .add_project_member(&project.id, &reviewer_id, "reviewer", 26)
+        .unwrap();
+    let (artifact, _) = storage
+        .create_artifact(NewArtifactInput {
+            project_id: project.id.clone(),
+            owner_id: owner.member_id.clone(),
+            owner_kind: ParticipantKind::OrganizationMember,
+            title: "Review me".into(),
+            kind: ArtifactKind::Document,
+            version: ArtifactVersionInput {
+                media_type: "text/plain".into(),
+                content: b"reviewable content".to_vec(),
+                provenance: ArtifactProvenance {
+                    execution_id: None,
+                    agent_id: None,
+                    capability: CapabilityId::DocumentCreate,
+                },
+                input_artifacts: vec![],
+                timestamp_ms: 30,
+            },
+        })
+        .unwrap();
+
+    let pending = storage
+        .request_artifact_approval(
+            &artifact.id,
+            1,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember,
+            40,
+        )
+        .unwrap();
+    assert_eq!(pending.status, ArtifactApprovalStatus::Pending);
+    assert!(matches!(
+        storage.request_artifact_approval(
+            &artifact.id,
+            1,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember,
+            41
+        ),
+        Err(CoreError::Conflict { .. })
+    ));
+    assert!(matches!(
+        storage.resolve_artifact_approval(
+            &pending.id,
+            "agent-approver",
+            ParticipantKind::Agent,
+            ArtifactApprovalDecision::Approve,
+            None,
+            45
+        ),
+        Err(CoreError::PermissionDenied { .. })
+    ));
+    assert!(matches!(
+        storage.resolve_artifact_approval(
+            &pending.id,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember,
+            ArtifactApprovalDecision::Approve,
+            None,
+            46
+        ),
+        Err(CoreError::PermissionDenied { .. })
+    ));
+    assert!(matches!(
+        storage.list_artifact_approvals(
+            &artifact.id,
+            "not-a-project-member",
+            ParticipantKind::OrganizationMember
+        ),
+        Err(CoreError::PermissionDenied { .. })
+    ));
+
+    let approved = storage
+        .resolve_artifact_approval(
+            &pending.id,
+            &reviewer_id,
+            ParticipantKind::OrganizationMember,
+            ArtifactApprovalDecision::Approve,
+            Some("Reviewed and approved.".into()),
+            50,
+        )
+        .unwrap();
+    assert_eq!(approved.status, ArtifactApprovalStatus::Approved);
+    assert_eq!(approved.reviewer_id.as_deref(), Some(reviewer_id.as_str()));
+    assert_eq!(approved.resolved_at_ms, Some(50));
+    assert!(matches!(
+        storage.request_artifact_approval(
+            &artifact.id,
+            1,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember,
+            51
+        ),
+        Err(CoreError::Conflict { .. })
+    ));
+    let (_, revision) = storage
+        .create_artifact_version(
+            &artifact.id,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember,
+            ArtifactVersionInput {
+                media_type: "text/plain".into(),
+                content: b"revised content".to_vec(),
+                provenance: ArtifactProvenance {
+                    execution_id: None,
+                    agent_id: None,
+                    capability: CapabilityId::DocumentCreate,
+                },
+                input_artifacts: vec![],
+                timestamp_ms: 55,
+            },
+        )
+        .unwrap();
+    let next_version_request = storage
+        .request_artifact_approval(
+            &artifact.id,
+            revision.version,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember,
+            60,
+        )
+        .unwrap();
+    assert_eq!(next_version_request.version, 2);
+    assert_eq!(next_version_request.status, ArtifactApprovalStatus::Pending);
+    let approvals = storage
+        .list_artifact_approvals(
+            &artifact.id,
+            &owner.member_id,
+            ParticipantKind::OrganizationMember,
+        )
+        .unwrap();
+    assert_eq!(approvals, vec![approved, next_version_request]);
+    let events = storage.events_after(0, 100).unwrap();
+    assert!(events.iter().any(|envelope| matches!(
+        &envelope.event,
+        DomainEvent::ArtifactApprovalRequested { approval_id, version, .. }
+            if approval_id == &pending.id && *version == 1
+    )));
+    assert!(events.iter().any(|envelope| matches!(
+        &envelope.event,
+        DomainEvent::ArtifactApprovalResolved { approval_id, decision, .. }
+            if approval_id == &pending.id && *decision == ArtifactApprovalDecision::Approve
+    )));
+    let serialized_events = serde_json::to_string(&events).unwrap();
+    assert!(!serialized_events.contains("Reviewed and approved."));
+}
+
+#[test]
+fn provider_credentials_are_not_retained_or_returned_inline() {
+    let storage = Storage::open_in_memory().unwrap();
+    storage
+        .upsert_provider(&ProviderConfig {
+            id: "custom".into(),
+            label: "Custom".into(),
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: "https://example.test/v1".into(),
+            default_model: "model-a".into(),
+            api_key_secret: Some("provider:custom".into()),
+            api_key_inline: Some("sensitive-provider-key".into()),
+            enabled: true,
+        })
+        .unwrap();
+
+    let provider = storage.list_providers().unwrap().remove(0);
+    assert_eq!(provider.api_key_secret.as_deref(), Some("provider:custom"));
+    assert_eq!(provider.api_key_inline, None);
+    let persisted_inline: Option<String> = storage
+        .with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT legacy_inline_credential FROM provider_accounts WHERE id = 'custom'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap();
+    assert_eq!(persisted_inline, None);
+}
+
+#[test]
+fn provider_accounts_keep_provider_identity_and_legacy_provider_dto_compatible() {
+    let storage = Storage::open_in_memory().unwrap();
+    let account = ProviderAccount {
+        id: "openai-work".into(),
+        provider_id: ProviderKind::OpenAiCompatible,
+        label: "Work OpenAI".into(),
+        base_url: "https://api.example.test/v1".into(),
+        default_model_id: "model-a".into(),
+        auth_method: ProviderAuthMethod::CredentialReference,
+        credential_ref: Some("provider:openai-work".into()),
+        enabled: true,
+    };
+    let second_account = ProviderAccount {
+        id: "openai-personal".into(),
+        provider_id: ProviderKind::OpenAiCompatible,
+        label: "Personal OpenAI".into(),
+        base_url: "https://api.example.test/v1".into(),
+        default_model_id: "model-b".into(),
+        auth_method: ProviderAuthMethod::None,
+        credential_ref: None,
+        enabled: true,
+    };
+
+    storage.upsert_provider_account(&account).unwrap();
+    storage.upsert_provider_account(&second_account).unwrap();
+
+    assert_eq!(
+        storage.get_provider_account("openai-work").unwrap(),
+        Some(account.clone())
+    );
+    assert_eq!(
+        storage.list_provider_accounts().unwrap(),
+        vec![second_account, account]
+    );
+    let legacy = storage
+        .list_providers()
+        .unwrap()
+        .into_iter()
+        .find(|provider| provider.id == "openai-work")
+        .unwrap();
+    assert_eq!(legacy.id, "openai-work");
+    assert_eq!(legacy.kind, ProviderKind::OpenAiCompatible);
+    assert_eq!(legacy.default_model, "model-a");
+    assert_eq!(
+        legacy.api_key_secret.as_deref(),
+        Some("provider:openai-work")
+    );
+    assert_eq!(legacy.api_key_inline, None);
+
+    let invalid_account = ProviderAccount {
+        id: "missing-credential".into(),
+        provider_id: ProviderKind::Anthropic,
+        label: "Missing credential".into(),
+        base_url: String::new(),
+        default_model_id: "model-a".into(),
+        auth_method: ProviderAuthMethod::CredentialReference,
+        credential_ref: None,
+        enabled: true,
+    };
+    assert!(storage.upsert_provider_account(&invalid_account).is_err());
+}
+
+#[test]
+fn provider_account_schema_migrates_legacy_rows_and_keeps_secrets_migration_only() {
+    let storage = Storage::open_in_memory().unwrap();
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute_batch(
+                "DROP TABLE provider_accounts;
+                 CREATE TABLE providers (
+                     id TEXT PRIMARY KEY,
+                     label TEXT NOT NULL,
+                     kind TEXT NOT NULL,
+                     base_url TEXT NOT NULL,
+                     default_model TEXT NOT NULL,
+                     api_key_secret TEXT,
+                     api_key_inline TEXT,
+                     enabled INTEGER NOT NULL DEFAULT 1
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO providers
+                 (id, label, kind, base_url, default_model, api_key_secret, api_key_inline, enabled)
+                 VALUES ('legacy', 'Legacy', 'open_ai_compatible', 'https://legacy.test/v1',
+                         'model-old', NULL, 'old-key', 0)",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 4).unwrap();
+            migrate(conn)?;
+            Ok(())
+        })
+        .unwrap();
+
+    let account = storage.get_provider_account("legacy").unwrap().unwrap();
+    assert_eq!(account.provider_id, ProviderKind::OpenAiCompatible);
+    assert_eq!(account.label, "Legacy");
+    assert_eq!(account.base_url, "https://legacy.test/v1");
+    assert_eq!(account.default_model_id, "model-old");
+    assert_eq!(account.auth_method, ProviderAuthMethod::CredentialReference);
+    assert_eq!(account.credential_ref.as_deref(), Some("provider:legacy"));
+    assert!(!account.enabled);
+    assert_eq!(
+        storage.legacy_provider_credentials_for_migration().unwrap(),
+        vec![("provider:legacy".into(), "old-key".into())]
+    );
+    let serialized = serde_json::to_string(&account).unwrap();
+    assert!(!serialized.contains("old-key"));
+    assert!(!serialized.contains("provider:legacy"));
+}
+
+#[test]
+fn legacy_provider_credential_migration_assigns_reference_and_clears_database_value() {
+    let storage = Storage::open_in_memory().unwrap();
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute(
+                "INSERT INTO provider_accounts
+                 (id, provider_id, label, base_url, default_model_id, auth_method,
+                  credential_ref, legacy_inline_credential, enabled)
+                 VALUES ('legacy', 'open_ai_compatible', 'Legacy', '', 'model-a',
+                         'credential_reference', 'provider:legacy', 'old-key', 1)",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+    let credentials = storage.legacy_provider_credentials_for_migration().unwrap();
+    assert_eq!(
+        credentials,
+        vec![("provider:legacy".into(), "old-key".into())]
+    );
+    storage.clear_legacy_provider_credentials().unwrap();
+    let provider = storage.list_providers().unwrap().remove(0);
+    assert_eq!(provider.api_key_secret.as_deref(), Some("provider:legacy"));
+    assert_eq!(provider.api_key_inline, None);
+}
+
+#[test]
 fn migrations_are_idempotent_and_refuse_newer_schema() {
     let storage = Storage::open_in_memory().unwrap();
     storage
@@ -376,6 +1156,20 @@ fn schema_v1_database_migrates_forward_without_losing_existing_rows() {
                  DROP TABLE organizations;",
             )
             .unwrap();
+            conn.execute_batch(
+                "DROP TABLE provider_accounts;
+                 CREATE TABLE providers (
+                     id TEXT PRIMARY KEY,
+                     label TEXT NOT NULL,
+                     kind TEXT NOT NULL,
+                     base_url TEXT NOT NULL,
+                     default_model TEXT NOT NULL,
+                     api_key_secret TEXT,
+                     api_key_inline TEXT,
+                     enabled INTEGER NOT NULL DEFAULT 1
+                 );",
+            )
+            .unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
             migrate(conn)
         })
@@ -468,13 +1262,24 @@ fn v2_event_rows_keep_their_schema_and_gain_stable_event_ids_in_v3() {
 }
 
 #[test]
-fn schema_v3_migrates_to_v4_execution_attempt_tables() {
+fn schema_v3_migrates_to_v7_execution_attempts_provider_accounts_and_artifacts() {
     let storage = Storage::open_in_memory().unwrap();
     storage
         .with_conn_mut(|conn| {
             conn.execute_batch(
                 "DROP TABLE execution_operation_receipts;
                  DROP TABLE task_execution_attempts;
+                 DROP TABLE provider_accounts;
+                 CREATE TABLE providers (
+                     id TEXT PRIMARY KEY,
+                     label TEXT NOT NULL,
+                     kind TEXT NOT NULL,
+                     base_url TEXT NOT NULL,
+                     default_model TEXT NOT NULL,
+                     api_key_secret TEXT,
+                     api_key_inline TEXT,
+                     enabled INTEGER NOT NULL DEFAULT 1
+                 );
                  PRAGMA user_version = 3;",
             )
             .unwrap();
@@ -492,7 +1297,7 @@ fn schema_v3_migrates_to_v4_execution_attempt_tables() {
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(version, 4);
+            assert_eq!(version, 7);
             assert!(has_attempts);
             Ok(())
         })

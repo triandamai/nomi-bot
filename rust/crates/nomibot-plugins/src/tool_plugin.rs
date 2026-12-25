@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+pub use nomibot_core::CapabilityId;
 use nomibot_core::ContentBlock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,6 +15,13 @@ pub struct ToolSpec {
     pub read_only: bool,
     pub destructive: bool,
     pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityStatus {
+    pub id: CapabilityId,
+    pub available: bool,
+    pub tool_names: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -56,6 +64,7 @@ pub trait ToolPlugin: Send + Sync {
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
     tools: Arc<RwLock<HashMap<String, Arc<dyn ToolPlugin>>>>,
+    capability_bindings: Arc<RwLock<HashMap<CapabilityId, std::collections::BTreeSet<String>>>>,
 }
 
 impl ToolRegistry {
@@ -74,12 +83,75 @@ impl ToolRegistry {
         if let Ok(mut guard) = self.tools.write() {
             guard.remove(name);
         }
+        if let Ok(mut bindings) = self.capability_bindings.write() {
+            for tools in bindings.values_mut() {
+                tools.remove(name);
+            }
+        }
     }
 
     pub fn clear_by_source(&self, source_prefix: &str) {
-        if let Ok(mut guard) = self.tools.write() {
-            guard.retain(|_, t| !t.spec().source.starts_with(source_prefix));
+        let removed_names = if let Ok(mut guard) = self.tools.write() {
+            let removed: std::collections::HashSet<String> = guard
+                .iter()
+                .filter(|(_, tool)| tool.spec().source.starts_with(source_prefix))
+                .map(|(name, _)| name.clone())
+                .collect();
+            guard.retain(|_, tool| !tool.spec().source.starts_with(source_prefix));
+            removed
+        } else {
+            std::collections::HashSet::new()
+        };
+        if let Ok(mut bindings) = self.capability_bindings.write() {
+            for tools in bindings.values_mut() {
+                tools.retain(|name| !removed_names.contains(name));
+            }
         }
+    }
+
+    /// Declares which capability a registered adapter can provide. This is descriptive
+    /// metadata only; authorization and permission checks remain separate.
+    pub fn bind_capability(&self, capability: CapabilityId, tool_name: &str) -> bool {
+        if self.get(tool_name).is_none() {
+            return false;
+        }
+        self.capability_bindings
+            .write()
+            .map(|mut bindings| {
+                bindings
+                    .entry(capability)
+                    .or_default()
+                    .insert(tool_name.to_owned());
+            })
+            .is_ok()
+    }
+
+    pub fn list_capabilities(&self) -> Vec<CapabilityStatus> {
+        let registered: std::collections::HashSet<String> = self
+            .list_specs()
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        let bindings = self.capability_bindings.read().ok();
+
+        CapabilityId::ALL
+            .into_iter()
+            .map(|id| {
+                let tool_names: Vec<String> = bindings
+                    .as_ref()
+                    .and_then(|map| map.get(&id))
+                    .into_iter()
+                    .flat_map(|names| names.iter())
+                    .filter(|name| registered.contains(*name))
+                    .cloned()
+                    .collect();
+                CapabilityStatus {
+                    id,
+                    available: !tool_names.is_empty(),
+                    tool_names,
+                }
+            })
+            .collect()
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn ToolPlugin>> {

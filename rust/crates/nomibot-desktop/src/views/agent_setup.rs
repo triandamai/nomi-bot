@@ -2,8 +2,8 @@ use gpui::{
     div, prelude::*, px, relative, rgba, AnyElement, ClipboardItem, Context, FontWeight,
     IntoElement, SharedString, Window,
 };
-use gpui_component::input::Input;
 use gpui_component::{Icon, IconName, TitleBar};
+use nomibot_agent::CliAuthStatus;
 use nomibot_core::AcpFlavor;
 
 use crate::ds::blocks::nv_agent_shape;
@@ -51,7 +51,10 @@ impl NomiBotApp {
                     .cli_subscriptions
                     .iter()
                     .find(|s| s.spec.flavor == **flavor)
-                    .is_some_and(|s| s.binary_path.is_some() && s.authenticated)
+                    .is_some_and(|s| {
+                        s.binary_path.is_some()
+                            && s.auth_status == CliAuthStatus::AuthMaterialDetected
+                    })
             })
             .count();
 
@@ -258,13 +261,18 @@ impl NomiBotApp {
         let label = status.map(|s| s.spec.label).unwrap_or(default_name);
         let hint = status.map(|s| s.spec.plan_hint).unwrap_or(default_desc);
         let installed = status.is_some_and(|s| s.binary_path.is_some());
-        let authenticated = status.is_some_and(|s| s.authenticated);
+        let auth_status = status
+            .map(|s| s.auth_status)
+            .unwrap_or(CliAuthStatus::NotDetected);
+        let auth_material_detected = auth_status == CliAuthStatus::AuthMaterialDetected;
         let version = status.and_then(|s| s.version.clone());
         let install_cmd = status.map(|s| s.spec.install_hint).unwrap_or("");
         let login_cmd = status.map(|s| s.spec.login_cmd).unwrap_or("");
 
-        let (badge_label, badge_tone) = if installed && authenticated {
-            ("Ready", NvBadgeTone::Accent)
+        let (badge_label, badge_tone) = if installed && auth_material_detected {
+            ("Session detected", NvBadgeTone::Accent)
+        } else if installed && auth_status == CliAuthStatus::ManagedByCli {
+            ("Check sign-in in CLI", NvBadgeTone::Neutral)
         } else if installed {
             ("Installed · Sign in", NvBadgeTone::Warn)
         } else {
@@ -281,7 +289,7 @@ impl NomiBotApp {
             .gap(px(6.0))
             .flex_shrink_0();
 
-        if installed && !authenticated && !login_cmd.is_empty() {
+        if installed && !auth_material_detected && !login_cmd.is_empty() {
             let login_cmd_owned = login_cmd.to_owned();
             actions = actions.child(
                 nv_button(
@@ -325,7 +333,7 @@ impl NomiBotApp {
                 } else {
                     "Use with Crew"
                 },
-                if installed && authenticated {
+                if installed && auth_material_detected {
                     NvButtonVariant::Primary
                 } else {
                     NvButtonVariant::Secondary
@@ -346,7 +354,12 @@ impl NomiBotApp {
             .items_center()
             .flex_wrap()
             .gap(px(6.0))
-            .child(nv_badge(badge_label, badge_tone, installed && authenticated, t));
+            .child(nv_badge(
+                badge_label,
+                badge_tone,
+                installed && auth_material_detected,
+                t,
+            ));
 
         if let Some(ver) = version {
             meta_line = meta_line.child(
@@ -420,63 +433,6 @@ impl NomiBotApp {
                     ),
             )
             .child(actions);
-
-        if flavor == AcpFlavor::Antigravity {
-            let mut auth_bar = div()
-                .w_full()
-                .px(px(16.0))
-                .pb(px(12.0))
-                .pl(px(60.0))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.antigravity_code_input)),
-                )
-                .child(
-                    nv_button(
-                        "setup-agy-save-code",
-                        "Save code",
-                        NvButtonVariant::Secondary,
-                        NvButtonSize::Sm,
-                        None,
-                        None,
-                        t,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.submit_antigravity_auth_code(window, cx);
-                    })),
-                );
-            if self.state.antigravity_auth_code_saved {
-                auth_bar = auth_bar
-                    .child(nv_badge("Code saved", NvBadgeTone::Accent, true, t))
-                    .child(
-                        nv_button(
-                            "setup-agy-clear-code",
-                            "Clear",
-                            NvButtonVariant::Ghost,
-                            NvButtonSize::Sm,
-                            None,
-                            None,
-                            t,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.clear_antigravity_auth_code();
-                            cx.notify();
-                        })),
-                    );
-            }
-            return div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(row)
-                .child(auth_bar)
-                .into_any_element();
-        }
 
         row.into_any_element()
     }

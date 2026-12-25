@@ -233,6 +233,16 @@ fn env_or_none(name: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+fn build_gemini_models_request(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+) -> reqwest::RequestBuilder {
+    client
+        .get(format!("{}/models", base_url.trim_end_matches('/')))
+        .header("x-goog-api-key", api_key)
+}
+
 pub async fn fetch_api_models(
     kind: ProviderKind,
     base_url: &str,
@@ -294,9 +304,7 @@ pub async fn fetch_api_models(
                 .ok_or_else(|| {
                     "Add your Gemini API key in Plugins → Providers (or set GEMINI_API_KEY) to load live models.".to_owned()
                 })?;
-            let url = format!("https://generativelanguage.googleapis.com/v1beta/models?key={key}");
-            let resp = client
-                .get(&url)
+            let resp = build_gemini_models_request(&client, trimmed_base, &key)
                 .timeout(Duration::from_secs(10))
                 .send()
                 .await
@@ -432,5 +440,32 @@ pub async fn fetch_cli_models(flavor: AcpFlavor) -> Result<Vec<DiscoveredModel>,
             run_cli_list_models("gemini", &["models"]).await
         }
         _ => Err("Live model discovery is not supported for this generic runtime.".into()),
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    #[test]
+    fn gemini_model_discovery_keeps_api_keys_out_of_urls() {
+        let client = nomibot_llm::build_http_client().unwrap();
+        let request = build_gemini_models_request(
+            &client,
+            "http://127.0.0.1:9000/v1beta",
+            "fixture-secret",
+        )
+        .build()
+        .unwrap();
+
+        assert_eq!(request.url().as_str(), "http://127.0.0.1:9000/v1beta/models");
+        assert!(request.url().query().is_none());
+        assert_eq!(
+            request
+                .headers()
+                .get("x-goog-api-key")
+                .and_then(|value| value.to_str().ok()),
+            Some("fixture-secret")
+        );
     }
 }

@@ -126,7 +126,7 @@ fn organization_commands_validate_and_legacy_envelopes_default_to_schema_v1() {
     let encoded = serde_json::to_value(&parsed).unwrap();
     assert_eq!(encoded["schema_version"], 1);
 
-    assert_eq!(CURRENT_COMMAND_SCHEMA_VERSION, 3);
+    assert_eq!(CURRENT_COMMAND_SCHEMA_VERSION, 4);
     let create_organization = CommandEnvelope {
         schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
         command: Command::CreateOrganization {
@@ -180,12 +180,28 @@ fn legacy_domain_events_default_to_schema_v1() {
 }
 
 #[test]
-fn current_event_schema_includes_execution_events() {
-    assert_eq!(CURRENT_EVENT_SCHEMA_VERSION, 4);
+fn current_event_schema_includes_execution_and_artifact_approval_events() {
+    assert_eq!(CURRENT_EVENT_SCHEMA_VERSION, 6);
 }
 
 #[test]
-fn task_commands_require_schema_v3_while_v2_organization_commands_remain_supported() {
+fn model_descriptor_keeps_provider_model_identity_separate_from_runtime() {
+    let model = Model {
+        id: "claude-sonnet".into(),
+        provider_id: ProviderKind::Anthropic,
+        display_name: "Claude Sonnet".into(),
+        context_window: Some(200_000),
+    };
+    let encoded = serde_json::to_value(&model).unwrap();
+    let decoded: Model = serde_json::from_value(encoded).unwrap();
+
+    assert_eq!(decoded, model);
+    assert_eq!(decoded.provider_id, ProviderKind::Anthropic);
+}
+
+#[test]
+fn task_commands_require_schema_v3_artifact_commands_require_v4_and_v2_organization_commands_remain_supported(
+) {
     let organization_command = CommandEnvelope {
         schema_version: 2,
         command_id: "project-create".into(),
@@ -219,6 +235,34 @@ fn task_commands_require_schema_v3_while_v2_organization_commands_remain_support
         ..task_command
     };
     task_command.validate().unwrap();
+
+    let artifact_command = CommandEnvelope {
+        schema_version: 3,
+        command_id: "artifact-create".into(),
+        issued_at_ms: 1,
+        host_id: None,
+        command: Command::CreateArtifact {
+            project_id: "project-1".into(),
+            participant_id: "member-1".into(),
+            participant_kind: ParticipantKind::OrganizationMember,
+            title: "Brief".into(),
+            kind: ArtifactKind::Document,
+            media_type: "text/plain".into(),
+            content: b"brief".to_vec(),
+            provenance: ArtifactProvenance {
+                execution_id: None,
+                agent_id: None,
+                capability: CapabilityId::DocumentCreate,
+            },
+            input_artifacts: vec![],
+        },
+    };
+    assert!(artifact_command.validate().is_err());
+    let artifact_command = CommandEnvelope {
+        schema_version: 4,
+        ..artifact_command
+    };
+    artifact_command.validate().unwrap();
 }
 
 #[test]

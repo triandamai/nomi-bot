@@ -1,9 +1,10 @@
 use crate::compaction::ContextBudgetState;
 use crate::model::{
-    AgentPhase, AgentProfile, ChannelView, ContextProviderView, Department, DepartmentParticipant, FollowUpItem,
-    IncomingMcpGrant, McpServerConfig, MemoryBackendConfig, MemoryItem, MessageView,
-    Organization, PairedDeviceView, Project, ProjectContext, ProjectParticipant, ProviderConfig,
-    QueueItemView, RoutineSpec, ScoutConfig, SkillView, Task, TaskDependency, ThreadSummary,
+    AgentPhase, AgentProfile, Artifact, ArtifactApproval, ArtifactVersion, ChannelView,
+    ContextProviderView, Department, DepartmentParticipant, FollowUpItem, IncomingMcpGrant,
+    McpServerConfig, MemoryBackendConfig, MemoryItem, MessageView, Organization, PairedDeviceView,
+    Project, ProjectContext, ProjectParticipant, ProviderConfig, QueueItemView, RoutineSpec,
+    ScoutConfig, SkillView, Task, TaskDependency, ThreadSummary,
 };
 use crate::plugin_manifest::CustomToolManifest;
 use crate::workflow_graph::WorkflowGraph;
@@ -14,12 +15,45 @@ use serde_json::Value;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SnapshotQuery {
     OrganizationList,
-    DepartmentList { organization_id: String },
-    DepartmentDetail { department_id: String },
-    ProjectList { organization_id: String },
-    ProjectDetail { project_id: String },
-    ProjectTasks { project_id: String },
-    TaskDetail { task_id: String },
+    DepartmentList {
+        organization_id: String,
+    },
+    DepartmentDetail {
+        department_id: String,
+    },
+    ProjectList {
+        organization_id: String,
+    },
+    ProjectDetail {
+        project_id: String,
+    },
+    ProjectTasks {
+        project_id: String,
+    },
+    ProjectArtifacts {
+        project_id: String,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+    },
+    ArtifactDetail {
+        artifact_id: String,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+    },
+    ArtifactVersion {
+        artifact_id: String,
+        version: u64,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+    },
+    ArtifactApprovals {
+        artifact_id: String,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+    },
+    TaskDetail {
+        task_id: String,
+    },
     WorkspaceOverview,
     AgentList,
     Conversation {
@@ -54,6 +88,10 @@ pub enum SnapshotData {
     ProjectList(ProjectListSnapshot),
     ProjectDetail(ProjectDetailSnapshot),
     ProjectTasks(TaskListSnapshot),
+    ProjectArtifacts(ArtifactListSnapshot),
+    ArtifactDetail(ArtifactDetailSnapshot),
+    ArtifactVersion(ArtifactVersionSnapshot),
+    ArtifactApprovals(ArtifactApprovalListSnapshot),
     TaskDetail(TaskDetailSnapshot),
     WorkspaceOverview(WorkspaceOverviewSnapshot),
     AgentList(AgentListSnapshot),
@@ -92,6 +130,27 @@ pub struct ProjectDetailSnapshot {
     pub project: Project,
     pub context: ProjectContext,
     pub participants: Vec<ProjectParticipant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactListSnapshot {
+    pub artifacts: Vec<Artifact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactDetailSnapshot {
+    pub artifact: Artifact,
+    pub approvals: Vec<ArtifactApproval>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactVersionSnapshot {
+    pub version: ArtifactVersion,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactApprovalListSnapshot {
+    pub approvals: Vec<ArtifactApproval>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

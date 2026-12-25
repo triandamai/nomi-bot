@@ -65,6 +65,7 @@ pub struct AgentProfile {
     pub runtime_kind: AgentRuntimeKind,
     pub acp_flavor: Option<AcpFlavor>,
     pub acp_command: Option<String>,
+    /// Compatibility field: this currently identifies a provider account.
     pub provider_id: String,
     pub model_id: String,
     pub permission_level: PermissionLevel,
@@ -367,6 +368,41 @@ pub enum ProviderKind {
     Fake,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAuthMethod {
+    #[default]
+    None,
+    CredentialReference,
+}
+
+/// A user's connection to a provider family. `credential_ref` names a value
+/// held by a host secret store or environment; it is never the credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderAccount {
+    pub id: String,
+    pub provider_id: ProviderKind,
+    pub label: String,
+    pub base_url: String,
+    pub default_model_id: String,
+    pub auth_method: ProviderAuthMethod,
+    #[serde(default, skip_serializing)]
+    pub credential_ref: Option<String>,
+    pub enabled: bool,
+}
+
+/// Provider-scoped model metadata. Model discovery and capability negotiation
+/// are intentionally separate from account authentication.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Model {
+    pub id: String,
+    pub provider_id: ProviderKind,
+    pub display_name: String,
+    pub context_window: Option<u32>,
+}
+
+/// Compatibility DTO retained while existing commands and clients migrate to
+/// the provider-account vocabulary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfig {
     pub id: String,
@@ -377,6 +413,21 @@ pub struct ProviderConfig {
     pub api_key_secret: Option<String>,
     pub api_key_inline: Option<String>,
     pub enabled: bool,
+}
+
+impl From<ProviderAccount> for ProviderConfig {
+    fn from(account: ProviderAccount) -> Self {
+        Self {
+            id: account.id,
+            label: account.label,
+            kind: account.provider_id,
+            base_url: account.base_url,
+            default_model: account.default_model_id,
+            api_key_secret: account.credential_ref,
+            api_key_inline: None,
+            enabled: account.enabled,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -645,6 +696,142 @@ pub struct ProjectParticipant {
     pub participant_kind: ParticipantKind,
     pub role: String,
     pub joined_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum CapabilityId {
+    #[serde(rename = "code.execute")]
+    CodeExecute,
+    #[serde(rename = "code.repository")]
+    CodeRepository,
+    #[serde(rename = "research.web")]
+    ResearchWeb,
+    #[serde(rename = "document.create")]
+    DocumentCreate,
+    #[serde(rename = "presentation.create")]
+    PresentationCreate,
+    #[serde(rename = "image.generate")]
+    ImageGenerate,
+    #[serde(rename = "video.generate")]
+    VideoGenerate,
+    #[serde(rename = "audio.generate")]
+    AudioGenerate,
+    #[serde(rename = "media.edit")]
+    MediaEdit,
+    #[serde(rename = "browser.automate")]
+    BrowserAutomate,
+}
+
+impl CapabilityId {
+    pub const ALL: [Self; 10] = [
+        Self::CodeExecute,
+        Self::CodeRepository,
+        Self::ResearchWeb,
+        Self::DocumentCreate,
+        Self::PresentationCreate,
+        Self::ImageGenerate,
+        Self::VideoGenerate,
+        Self::AudioGenerate,
+        Self::MediaEdit,
+        Self::BrowserAutomate,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CodeExecute => "code.execute",
+            Self::CodeRepository => "code.repository",
+            Self::ResearchWeb => "research.web",
+            Self::DocumentCreate => "document.create",
+            Self::PresentationCreate => "presentation.create",
+            Self::ImageGenerate => "image.generate",
+            Self::VideoGenerate => "video.generate",
+            Self::AudioGenerate => "audio.generate",
+            Self::MediaEdit => "media.edit",
+            Self::BrowserAutomate => "browser.automate",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    Code,
+    Document,
+    Presentation,
+    Image,
+    Video,
+    Audio,
+    SocialContent,
+    Campaign,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Artifact {
+    pub id: String,
+    pub project_id: String,
+    pub owner_id: String,
+    pub owner_kind: ParticipantKind,
+    pub title: String,
+    pub kind: ArtifactKind,
+    pub current_version: u64,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactInput {
+    pub artifact_id: String,
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactProvenance {
+    pub execution_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub capability: CapabilityId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactVersion {
+    pub artifact_id: String,
+    pub version: u64,
+    pub storage_key: String,
+    pub media_type: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub provenance: ArtifactProvenance,
+    pub input_artifacts: Vec<ArtifactInput>,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactApprovalStatus {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactApprovalDecision {
+    Approve,
+    Reject,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactApproval {
+    pub id: String,
+    pub artifact_id: String,
+    pub version: u64,
+    pub requester_id: String,
+    pub requester_kind: ParticipantKind,
+    pub requested_at_ms: u64,
+    pub status: ArtifactApprovalStatus,
+    pub reviewer_id: Option<String>,
+    pub decision_note: Option<String>,
+    pub resolved_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

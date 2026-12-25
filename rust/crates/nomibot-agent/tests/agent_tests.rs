@@ -315,7 +315,8 @@ fn build_cli_invocation_covers_grok_antigravity_muse_and_pi() {
             "stream-json".to_owned(),
             "--model".to_owned(),
             "gemini-4-neon-high".to_owned(),
-            "-p=refactor crate".to_owned(),
+            "-p".to_owned(),
+            "refactor crate".to_owned(),
         ]
     );
 
@@ -414,6 +415,75 @@ fn real_model_parsers_handle_agy_openai_anthropic_gemini_and_ollama() {
     .unwrap();
     assert_eq!(ollama.len(), 2);
     assert_eq!(ollama[0].id, "llama3.2:latest");
+}
+
+#[tokio::test]
+async fn api_model_discovery_uses_the_connected_account_and_redacts_auth_failures() {
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .and(header("authorization", "Bearer fixture-secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [
+                {"id": "zeta-model"},
+                {"id": "alpha-model"}
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let models = fetch_api_models(
+        ProviderKind::OpenAiCompatible,
+        &server.uri(),
+        Some("fixture-secret"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
+        vec!["alpha-model", "zeta-model"]
+    );
+
+    let gemini_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta/models"))
+        .and(header("x-goog-api-key", "fixture-gemini-secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "models": [
+                {"name": "models/gemini-4-flash", "displayName": "Gemini 4 Flash"}
+            ]
+        })))
+        .mount(&gemini_server)
+        .await;
+    let gemini_base = format!("{}/v1beta", gemini_server.uri());
+    let gemini_models = fetch_api_models(
+        ProviderKind::Gemini,
+        &gemini_base,
+        Some("fixture-gemini-secret"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gemini_models[0].id, "gemini-4-flash");
+    assert_eq!(gemini_models[0].label, "Gemini 4 Flash");
+
+    let unauthorized = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("fixture-secret rejected"))
+        .mount(&unauthorized)
+        .await;
+    let error = fetch_api_models(
+        ProviderKind::OpenAiCompatible,
+        &unauthorized.uri(),
+        Some("fixture-secret"),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("401"));
+    assert!(!error.contains("fixture-secret"));
 }
 
 #[test]

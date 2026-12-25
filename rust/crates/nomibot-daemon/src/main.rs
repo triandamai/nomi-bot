@@ -1,7 +1,7 @@
 use nomibot_core::{Command, CommandEnvelope, CommandResult};
 use nomibot_engine::{EngineConfig, EngineGatewayAdapter, NomiBotEngine};
 use nomibot_host_gateway::{build_gateway_router, GatewayState};
-use nomibot_plugins::InMemorySecretStore;
+use nomibot_plugins::KeyringSecretStore;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -41,7 +41,7 @@ async fn main() {
         i += 1;
     }
 
-    let secrets = InMemorySecretStore::new();
+    let secrets = KeyringSecretStore::for_data_dir(&cfg.data_dir);
     let engine = NomiBotEngine::open(cfg.clone(), secrets).expect("failed to start NomiBot engine");
 
     if print_code {

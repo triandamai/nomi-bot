@@ -58,6 +58,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 ring = "0.17"
 webpki-roots = "1"
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service"] }
 
 # Gateway HTTP/WS server
 axum = { version = "0.8", features = ["ws", "json"] }
