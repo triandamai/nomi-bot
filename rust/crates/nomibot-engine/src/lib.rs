@@ -2,6 +2,9 @@
 //! Pluggability (Tools/MCP/Skills/Context/Memory), Core Agent + ACP runtimes,
 //! The Scout, and the Remote Control Host Gateway.
 
+mod production;
+mod studio;
+
 use async_trait::async_trait;
 use nomibot_agent::{
     make_assistant_message, AcpCliRuntime, AgentRuntime, NativeEngineRuntime, TaskExecutionContext,
@@ -13,7 +16,7 @@ use nomibot_llm::{build_provider_from_config, FakeLlmProvider, LlmProvider, Loca
 use nomibot_plugins::{
     build_plugin_http_client, install_plugin_bundle, register_builtin_tools, register_custom_tool,
     register_default_context_providers, sync_mcp_server_tools, uninstall_plugin_bundle,
-    ContextRegistry, InMemorySecretStore, IncomingMcpServer, SecretStore, SkillEngine,
+    ContextRegistry, InMemorySecretStore, IncomingMcpServer, ProductionRegistry, SecretStore, SkillEngine,
     ToolRegistry,
 };
 use nomibot_scout::{
@@ -56,6 +59,8 @@ pub struct NomiBotEngine {
     pub storage: Storage,
     pub secrets: Arc<dyn SecretStore>,
     pub tools: ToolRegistry,
+    /// Overrides or adds to the built-in deliverable adapters.
+    pub production: ProductionRegistry,
     pub skills: Arc<SkillEngine>,
     pub context: ContextRegistry,
     pub mcp_server: Arc<IncomingMcpServer>,
@@ -130,6 +135,7 @@ impl NomiBotEngine {
             storage,
             secrets,
             tools,
+            production: ProductionRegistry::default(),
             skills,
             context,
             mcp_server,
@@ -297,6 +303,15 @@ impl NomiBotEngine {
     }
 
     fn publish_event(&self, event: DomainEventEnvelope) {
+        if let DomainEvent::TaskStatusChanged {
+            task_id,
+            to: TaskStatus::Cancelled | TaskStatus::Failed,
+            ..
+        } = &event.event
+        {
+            // Stops an agent still working on a task that was cancelled with its plan.
+            self.cancel_flag_for(task_id).store(true, Ordering::Relaxed);
+        }
         let _ = self.events_tx.send(event);
     }
 
@@ -490,9 +505,23 @@ impl NomiBotEngine {
             format!("\n\nDelegated task status:\n{summaries}")
         };
         let user_text = format!(
-            "Task: {}\n\n{}{}",
-            task.title, task.description, child_context
+            "Task: {}\n\n{}{}{}",
+            task.title,
+            task.description,
+            child_context,
+            self.task_reference(&task, &agent.id)?
         );
+        if self.already_delivered(&attempt)? {
+            let operation = self.storage.finish_execution_attempt(
+                &format!("task-finish-{attempt_id}-{lease_generation}"),
+                attempt_id,
+                worker_id,
+                lease_generation,
+                ExecutionAttemptStatus::Succeeded,
+                now_ms(),
+            )?;
+            return Ok(self.publish_execution_operation(operation));
+        }
         let cancel_flag = self.cancel_flag_for(&task.id);
         self.set_phase(&agent.id, AgentPhase::Thinking);
         let input = TurnInput {
@@ -508,18 +537,29 @@ impl NomiBotEngine {
             }),
             cancel_flag,
         };
-        let result = runtime.run_turn(input).await;
+        let mut result = runtime.run_turn(input).await;
+        if let Ok(TurnOutcome::Reply { text, blocks, .. }) = &result {
+            // Save the reply first so a failed production can be understood and retried.
+            let message = make_assistant_message(
+                &conversation_id,
+                &thread_id,
+                &agent,
+                text.clone(),
+                blocks.clone(),
+            );
+            self.storage.append_message(&message)?;
+            self.emit_event(DomainEvent::MessagePosted {
+                conversation_id: conversation_id.clone(),
+                thread_id: thread_id.clone(),
+                message_id: message.id,
+            });
+            if let Err(error) = self.deliver(&attempt, &task, &agent.id, text).await {
+                result = Err(error);
+            }
+        }
 
         match result {
-            Ok(TurnOutcome::Reply { text, blocks, .. }) => {
-                let message =
-                    make_assistant_message(&conversation_id, &thread_id, &agent, text, blocks);
-                self.storage.append_message(&message)?;
-                self.emit_event(DomainEvent::MessagePosted {
-                    conversation_id,
-                    thread_id,
-                    message_id: message.id,
-                });
+            Ok(TurnOutcome::Reply { .. }) => {
                 self.set_phase(&agent.id, AgentPhase::Idle);
                 let operation = self.storage.finish_execution_attempt(
                     &format!("task-finish-{attempt_id}-{lease_generation}"),
@@ -667,6 +707,20 @@ impl NomiBotEngine {
             }
             Err(error) => {
                 self.set_phase(&agent.id, AgentPhase::Failed);
+                let mut notice = make_assistant_message(
+                    &conversation_id,
+                    &thread_id,
+                    &agent,
+                    mask_secrets_in_text(error.user_message()),
+                    Vec::new(),
+                );
+                notice.role = MessageRole::System;
+                self.storage.append_message(&notice)?;
+                self.emit_event(DomainEvent::MessagePosted {
+                    conversation_id,
+                    thread_id,
+                    message_id: notice.id,
+                });
                 let operation = if matches!(
                     error,
                     CoreError::Transport {
@@ -757,7 +811,8 @@ impl NomiBotEngine {
                 return Ok(Some(self.publish_execution_operation(failed)));
             }
         };
-        let outcome = match agent.runtime_kind {
+        let work = async {
+            match agent.runtime_kind {
             AgentRuntimeKind::AcpCli => {
                 let runtime = AcpCliRuntime::new(self.live_tx.clone());
                 self.execute_claimed_execution_with_runtime(
@@ -801,8 +856,26 @@ impl NomiBotEngine {
                     }
                 }
             }
-        }?;
-        Ok(Some(outcome))
+            }
+        };
+        tokio::pin!(work);
+        // Long turns outlive one lease, so keep it fresh while the work runs.
+        let beat = std::time::Duration::from_millis((lease_duration_ms / 3).max(1));
+        loop {
+            tokio::select! {
+                outcome = &mut work => return outcome.map(Some),
+                _ = tokio::time::sleep(beat) => {
+                    // A lost lease is reported when the work tries to finish.
+                    let _ = self.renew_execution_lease(
+                        &format!("execution-renew-{}", uuid::Uuid::new_v4()),
+                        &claimed.id,
+                        worker_id,
+                        claimed.lease_generation,
+                        lease_duration_ms,
+                    );
+                }
+            }
+        }
     }
 
     pub fn has_provider_secret(&self, key_name: &str) -> bool {
@@ -1092,6 +1165,32 @@ impl NomiBotEngine {
                 Err(err)
             }
         }
+    }
+
+    fn acknowledge(&self, command_id: String) -> Result<CommandOutcome, CoreError> {
+        Ok(CommandOutcome {
+            command_id,
+            committed_seq: self.storage.latest_seq()?,
+            result: CommandResult::Ack,
+        })
+    }
+
+    fn apply_task(
+        &self,
+        command_id: String,
+        command: &Command,
+    ) -> Result<CommandOutcome, CoreError> {
+        let outcome = self
+            .storage
+            .apply_task_command(&command_id, command, now_ms())?;
+        for event in outcome.events {
+            self.publish_event(event);
+        }
+        Ok(CommandOutcome {
+            command_id,
+            committed_seq: outcome.committed_seq,
+            result: outcome.result,
+        })
     }
 
     pub async fn dispatch_command(
@@ -1412,126 +1511,57 @@ impl NomiBotEngine {
                     },
                 })
             }
-            Command::CreateTask {
+            command @ (Command::CreateTask { .. }
+            | Command::CreateSubtask { .. }
+            | Command::DispatchReadySubtasks { .. }
+            | Command::AssignTask { .. }
+            | Command::SetTaskStatus { .. }
+            | Command::AddTaskDependency { .. }
+            | Command::CreateTaskPlan { .. }
+            | Command::StartTaskPlan { .. }) => self.apply_task(env.command_id, &command),
+            Command::StartStudioProduction {
                 project_id,
+                kind,
                 title,
-                description,
-                priority,
-                assignee,
+                brief,
             } => {
-                let command = Command::CreateTask {
-                    project_id,
-                    title,
-                    description,
-                    priority,
-                    assignee,
-                };
-                let outcome = self
-                    .storage
-                    .apply_task_command(&env.command_id, &command, now)?;
-                for event in outcome.events {
-                    self.publish_event(event);
-                }
-                Ok(CommandOutcome {
-                    command_id: env.command_id,
-                    committed_seq: outcome.committed_seq,
-                    result: outcome.result,
-                })
+                let plan = self.studio_plan(&project_id, kind, &title, &brief)?;
+                self.apply_task(
+                    env.command_id,
+                    &Command::CreateTaskPlan {
+                        project_id,
+                        plan,
+                        start: true,
+                    },
+                )
             }
-            Command::CreateSubtask {
-                parent_task_id,
-                title,
-                description,
-                priority,
-                assignee,
+            Command::RequestArtifactRevision {
+                artifact_id,
+                participant_id,
+                participant_kind,
+                feedback,
             } => {
-                let command = Command::CreateSubtask {
-                    parent_task_id,
-                    title,
-                    description,
-                    priority,
-                    assignee,
-                };
-                let outcome = self
-                    .storage
-                    .apply_task_command(&env.command_id, &command, now)?;
-                for event in outcome.events {
-                    self.publish_event(event);
-                }
-                Ok(CommandOutcome {
-                    command_id: env.command_id,
-                    committed_seq: outcome.committed_seq,
-                    result: outcome.result,
-                })
+                let (project_id, plan) =
+                    self.revision_plan(&artifact_id, &participant_id, participant_kind, &feedback)?;
+                self.apply_task(
+                    env.command_id,
+                    &Command::CreateTaskPlan {
+                        project_id,
+                        plan,
+                        start: true,
+                    },
+                )
             }
-            Command::DispatchReadySubtasks { parent_task_id } => {
-                let command = Command::DispatchReadySubtasks { parent_task_id };
-                let outcome = self
-                    .storage
-                    .apply_task_command(&env.command_id, &command, now)?;
-                for event in outcome.events {
-                    self.publish_event(event);
-                }
-                Ok(CommandOutcome {
-                    command_id: env.command_id,
-                    committed_seq: outcome.committed_seq,
-                    result: outcome.result,
-                })
+            Command::InstallStudioCrew { project_id } => {
+                self.install_studio_crew(&project_id)?;
+                self.acknowledge(env.command_id)
             }
-            Command::AssignTask { task_id, assignee } => {
-                let command = Command::AssignTask { task_id, assignee };
-                let outcome = self
-                    .storage
-                    .apply_task_command(&env.command_id, &command, now)?;
-                for event in outcome.events {
-                    self.publish_event(event);
-                }
-                Ok(CommandOutcome {
-                    command_id: env.command_id,
-                    committed_seq: outcome.committed_seq,
-                    result: outcome.result,
-                })
-            }
-            Command::SetTaskStatus { task_id, status } => {
-                let command = Command::SetTaskStatus { task_id, status };
-                let outcome = self
-                    .storage
-                    .apply_task_command(&env.command_id, &command, now)?;
-                if let Command::SetTaskStatus {
-                    task_id,
-                    status: TaskStatus::Cancelled | TaskStatus::Failed,
-                } = &command
-                {
-                    self.cancel_flag_for(task_id).store(true, Ordering::Relaxed);
-                }
-                for event in outcome.events {
-                    self.publish_event(event);
-                }
-                Ok(CommandOutcome {
-                    command_id: env.command_id,
-                    committed_seq: outcome.committed_seq,
-                    result: outcome.result,
-                })
-            }
-            Command::AddTaskDependency {
-                task_id,
-                depends_on_task_id,
-            } => {
-                let command = Command::AddTaskDependency {
-                    task_id,
-                    depends_on_task_id,
-                };
-                let outcome = self
-                    .storage
-                    .apply_task_command(&env.command_id, &command, now)?;
-                for event in outcome.events {
-                    self.publish_event(event);
-                }
-                Ok(CommandOutcome {
-                    command_id: env.command_id,
-                    committed_seq: outcome.committed_seq,
-                    result: outcome.result,
-                })
+            Command::UpdateStudioSettings { settings } => {
+                self.save_studio_settings(&settings)?;
+                self.emit_event(DomainEvent::PluginsChanged {
+                    area: "studio".into(),
+                });
+                self.acknowledge(env.command_id)
             }
             Command::CreateAgent { draft } => {
                 let id = uuid::Uuid::new_v4().to_string();
@@ -2697,6 +2727,7 @@ impl NomiBotEngine {
                     participant_kind,
                 )?,
             }),
+            SnapshotQuery::StudioStatus => SnapshotData::StudioStatus(self.studio_status()?),
             SnapshotQuery::ProjectTasks { project_id } => {
                 SnapshotData::ProjectTasks(TaskListSnapshot {
                     tasks: self.storage.list_tasks(&project_id)?,

@@ -17,6 +17,13 @@ impl Harness {
     /// Boots an engine whose agents reply with `replies`, plus one organization
     /// and one project that Atlas, Scout, and Forge have joined.
     pub async fn new(replies: &[&str]) -> Self {
+        Self::with_provider(Arc::new(FakeLlmProvider::from_texts(
+            replies.iter().copied(),
+        )))
+        .await
+    }
+
+    pub async fn with_provider(provider: Arc<FakeLlmProvider>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let engine = NomiBotEngine::open_in_memory_with_provider(
             EngineConfig {
@@ -25,7 +32,7 @@ impl Harness {
                 data_dir: dir.path().to_path_buf(),
                 listen_addr: "127.0.0.1:0".into(),
             },
-            Arc::new(FakeLlmProvider::from_texts(replies.iter().copied())),
+            provider,
         )
         .unwrap();
         let mut harness = Self {

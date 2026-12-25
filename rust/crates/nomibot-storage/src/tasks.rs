@@ -1,4 +1,4 @@
-use crate::database::Storage;
+use crate::database::{db, Storage};
 use crate::executions::enqueue_attempt_in_transaction;
 use crate::repo::append_event_to_connection_with_metadata;
 use nomibot_core::*;
@@ -277,6 +277,8 @@ struct NewTask<'a> {
     description: &'a str,
     priority: TaskPriority,
     assignee: Option<&'a TaskAssignee>,
+    /// Plan steps are created before their parent starts.
+    planned: bool,
 }
 
 fn create_task(
@@ -294,7 +296,7 @@ fn create_task(
                 "Parent and child tasks must belong to the same project.",
             ));
         }
-        if parent.status != TaskStatus::InProgress {
+        if parent.status != TaskStatus::InProgress && !draft.planned {
             return Err(CoreError::conflict(
                 "Only an in-progress task can create a subtask.",
                 None,
@@ -789,6 +791,9 @@ pub(crate) fn set_task_status_and_dispatch_ready_children(
     let mut events = set_task_status(tx, command_id, task_id, status, timestamp_ms)?
         .into_iter()
         .collect::<Vec<_>>();
+    if status == TaskStatus::InProgress && is_plan(tx, task_id)? {
+        events.extend(dispatch_ready_subtasks(tx, command_id, task_id, timestamp_ms)?);
+    }
     if status == TaskStatus::Succeeded {
         if let Some(ref parent_task_id) = task.parent_task_id {
             let parent = require_task(tx, parent_task_id)?;
@@ -803,6 +808,15 @@ pub(crate) fn set_task_status_and_dispatch_ready_children(
                     resume_waiting_parent(tx, command_id, parent_task_id, timestamp_ms)?
                 {
                     events.push(event);
+                }
+                if is_plan(tx, parent_task_id)? && children_succeeded(tx, parent_task_id)? {
+                    events.extend(set_task_status_and_dispatch_ready_children(
+                        tx,
+                        command_id,
+                        parent_task_id,
+                        TaskStatus::Succeeded,
+                        timestamp_ms,
+                    )?);
                 }
             }
         }
@@ -893,8 +907,172 @@ pub(crate) fn set_task_status_and_dispatch_ready_children(
     }
     if matches!(status, TaskStatus::Failed | TaskStatus::Cancelled) {
         events.extend(fail_waiting_ancestors(tx, command_id, &task, timestamp_ms)?);
+        if let Some(parent_task_id) = &task.parent_task_id {
+            // A plan cannot finish without every step, so it stops at the first loss.
+            if is_plan(tx, parent_task_id)?
+                && require_task(tx, parent_task_id)?.status == TaskStatus::InProgress
+            {
+                events.extend(set_task_status_and_dispatch_ready_children(
+                    tx,
+                    command_id,
+                    parent_task_id,
+                    TaskStatus::Failed,
+                    timestamp_ms,
+                )?);
+            }
+        }
     }
     Ok(events)
+}
+
+pub(crate) fn is_plan(conn: &Connection, task_id: &str) -> Result<bool, CoreError> {
+    db(
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_plans WHERE task_id = ?1)",
+            params![task_id],
+            |row| row.get(0),
+        ),
+        "check task plan",
+    )
+}
+
+fn children_succeeded(conn: &Connection, parent_task_id: &str) -> Result<bool, CoreError> {
+    db(
+        conn.query_row(
+            "SELECT NOT EXISTS(
+                SELECT 1 FROM tasks WHERE parent_task_id = ?1 AND status <> 'succeeded'
+            )",
+            params![parent_task_id],
+            |row| row.get(0),
+        ),
+        "check plan steps",
+    )
+}
+
+/// Assigning a step of a running plan can make it ready to run.
+fn assign_and_dispatch(
+    tx: &Transaction<'_>,
+    command_id: &str,
+    task_id: &str,
+    assignee: Option<&TaskAssignee>,
+    timestamp_ms: u64,
+) -> Result<Vec<DomainEventEnvelope>, CoreError> {
+    let mut events: Vec<_> = assign_task(tx, command_id, task_id, assignee, timestamp_ms)?
+        .into_iter()
+        .collect();
+    if let Some(parent_id) = require_task(tx, task_id)?.parent_task_id {
+        if is_plan(tx, &parent_id)?
+            && require_task(tx, &parent_id)?.status == TaskStatus::InProgress
+        {
+            events.extend(dispatch_ready_subtasks(tx, command_id, &parent_id, timestamp_ms)?);
+        }
+    }
+    Ok(events)
+}
+
+pub(crate) fn create_plan(
+    tx: &Transaction<'_>,
+    command_id: &str,
+    project_id: &str,
+    plan: &TaskPlanDraft,
+    start: bool,
+    timestamp_ms: u64,
+) -> Result<(String, Vec<DomainEventEnvelope>), CoreError> {
+    let (parent, event) = create_task(
+        tx,
+        command_id,
+        NewTask {
+            project_id,
+            parent_task_id: None,
+            title: &plan.title,
+            description: &plan.description,
+            priority: TaskPriority::Normal,
+            assignee: None,
+            planned: true,
+        },
+        timestamp_ms,
+    )?;
+    let mut events = vec![event];
+    db(
+        tx.execute(
+            "INSERT INTO task_plans (task_id) VALUES (?1)",
+            params![parent.id],
+        ),
+        "save task plan",
+    )?;
+    let mut ids = std::collections::HashMap::new();
+    for index in plan.execution_order()? {
+        let step = &plan.steps[index];
+        let (task, event) = create_task(
+            tx,
+            command_id,
+            NewTask {
+                project_id,
+                parent_task_id: Some(&parent.id),
+                title: &step.title,
+                description: &step.description,
+                priority: step.priority,
+                assignee: step.assignee.as_ref(),
+                planned: true,
+            },
+            timestamp_ms,
+        )?;
+        events.push(event);
+        for key in &step.depends_on {
+            let prerequisite: &String = &ids[key.as_str()];
+            events.extend(add_task_dependency(
+                tx,
+                command_id,
+                &task.id,
+                prerequisite,
+                timestamp_ms,
+            )?);
+        }
+        if let Some(spec) = &step.deliverable {
+            if let Some(artifact_id) = &spec.revises_artifact_id {
+                let in_project: bool = db(
+                    tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM artifacts WHERE id = ?1 AND project_id = ?2)",
+                        params![artifact_id, project_id],
+                        |row| row.get(0),
+                    ),
+                    "check the artifact to revise",
+                )?;
+                if !in_project {
+                    return Err(CoreError::not_found(
+                        "artifact",
+                        artifact_id,
+                        "The artifact to revise is not in this project.",
+                    ));
+                }
+            }
+            let spec_json = serde_json::to_string(spec)
+                .map_err(|_| CoreError::runtime("Could not save the deliverable.", false))?;
+            db(
+                tx.execute(
+                    "INSERT INTO task_deliverables (task_id, spec_json, revises_task_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![
+                        task.id,
+                        spec_json,
+                        spec.revises_step.as_deref().map(|key| &ids[key])
+                    ],
+                ),
+                "save task deliverable",
+            )?;
+        }
+        ids.insert(step.key.as_str(), task.id);
+    }
+    if start {
+        events.extend(set_task_status_and_dispatch_ready_children(
+            tx,
+            command_id,
+            &parent.id,
+            TaskStatus::InProgress,
+            timestamp_ms,
+        )?);
+    }
+    Ok((parent.id, events))
 }
 
 fn would_create_dependency_cycle(
@@ -1107,6 +1285,7 @@ impl Storage {
                             description,
                             priority: *priority,
                             assignee: assignee.as_ref(),
+                            planned: false,
                         },
                         timestamp_ms,
                     )?;
@@ -1130,10 +1309,33 @@ impl Storage {
                             description,
                             priority: *priority,
                             assignee: assignee.as_ref(),
+                            planned: false,
                         },
                         timestamp_ms,
                     )?;
                     (CommandResult::Created { id: task.id }, vec![event])
+                }
+                Command::CreateTaskPlan {
+                    project_id,
+                    plan,
+                    start,
+                } => {
+                    let (task_id, events) =
+                        create_plan(&tx, command_id, project_id, plan, *start, timestamp_ms)?;
+                    (CommandResult::Created { id: task_id }, events)
+                }
+                Command::StartTaskPlan { task_id } => {
+                    if !is_plan(&tx, task_id)? {
+                        return Err(CoreError::not_found("plan", task_id, "Plan not found."));
+                    }
+                    let events = set_task_status_and_dispatch_ready_children(
+                        &tx,
+                        command_id,
+                        task_id,
+                        TaskStatus::InProgress,
+                        timestamp_ms,
+                    )?;
+                    (CommandResult::Ack, events)
                 }
                 Command::DispatchReadySubtasks { parent_task_id } => (
                     CommandResult::Ack,
@@ -1141,9 +1343,7 @@ impl Storage {
                 ),
                 Command::AssignTask { task_id, assignee } => (
                     CommandResult::Ack,
-                    assign_task(&tx, command_id, task_id, assignee.as_ref(), timestamp_ms)?
-                        .into_iter()
-                        .collect(),
+                    assign_and_dispatch(&tx, command_id, task_id, assignee.as_ref(), timestamp_ms)?,
                 ),
                 Command::SetTaskStatus { task_id, status } => (
                     CommandResult::Ack,

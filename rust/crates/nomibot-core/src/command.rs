@@ -5,6 +5,7 @@ use crate::model::{
     ProviderConfig, QueueAction, RoutineSpec, ScoutConfigPatch, StopScope, TaskAssignee,
     TaskPriority, TaskStatus,
 };
+use crate::plan::{StudioSettings, TaskPlanDraft};
 use crate::plugin_manifest::{
     contains_probable_secret, is_valid_slug, validate_custom_tool, validate_plugin_bundle,
     CustomToolManifest, PluginBundleManifest, SkillRef,
@@ -21,6 +22,7 @@ pub const DELEGATION_COMMAND_SCHEMA_VERSION: u16 = 4;
 pub const TASK_COMMAND_SCHEMA_VERSION: u16 = 3;
 pub const MAX_TASK_TITLE_LEN: usize = 200;
 pub const MAX_TASK_DESCRIPTION_LEN: usize = 20_000;
+pub const MAX_BRIEF_LEN: usize = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandEnvelope {
@@ -197,6 +199,15 @@ pub enum Command {
         task_id: String,
         depends_on_task_id: String,
     },
+    /// Creates a parent task and its steps together. Nothing runs until the plan starts.
+    CreateTaskPlan {
+        project_id: String,
+        plan: TaskPlanDraft,
+        start: bool,
+    },
+    StartTaskPlan {
+        task_id: String,
+    },
     SetProjectContext {
         project_id: String,
         expected_revision: u64,
@@ -266,6 +277,27 @@ pub enum Command {
         reviewer_kind: crate::model::ParticipantKind,
         decision: crate::model::ArtifactApprovalDecision,
         note: Option<String>,
+    },
+    /// Asks the agent that made an artifact for a new version.
+    RequestArtifactRevision {
+        artifact_id: String,
+        participant_id: String,
+        participant_kind: crate::model::ParticipantKind,
+        feedback: String,
+    },
+
+    // Studio
+    InstallStudioCrew {
+        project_id: String,
+    },
+    StartStudioProduction {
+        project_id: String,
+        kind: crate::model::ArtifactKind,
+        title: String,
+        brief: String,
+    },
+    UpdateStudioSettings {
+        settings: StudioSettings,
     },
 
     // Chat, Threads, Queue & Approvals
@@ -465,6 +497,11 @@ impl Command {
                 participant_kind,
                 ..
             }
+            | Self::RequestArtifactRevision {
+                participant_id,
+                participant_kind,
+                ..
+            }
             | Self::RequestArtifactApproval {
                 requester_id: participant_id,
                 requester_kind: participant_kind,
@@ -481,7 +518,13 @@ impl Command {
 
     fn minimum_schema_version(&self) -> u16 {
         match self {
-            Self::ExportArtifact { .. } => 5,
+            Self::ExportArtifact { .. }
+            | Self::CreateTaskPlan { .. }
+            | Self::StartTaskPlan { .. }
+            | Self::RequestArtifactRevision { .. }
+            | Self::InstallStudioCrew { .. }
+            | Self::StartStudioProduction { .. }
+            | Self::UpdateStudioSettings { .. } => 5,
             Self::CreateArtifact { .. }
             | Self::CreateArtifactVersion { .. }
             | Self::RequestArtifactApproval { .. }
@@ -622,6 +665,41 @@ impl Command {
                     ));
                 }
                 Ok(())
+            }
+            Self::CreateTaskPlan {
+                project_id, plan, ..
+            } => {
+                require_non_empty("project_id", project_id)?;
+                plan.validate()
+            }
+            Self::StartTaskPlan { task_id } => require_non_empty("task_id", task_id),
+            Self::RequestArtifactRevision {
+                artifact_id,
+                participant_id,
+                feedback,
+                ..
+            } => {
+                require_non_empty("artifact_id", artifact_id)?;
+                require_non_empty("participant_id", participant_id)?;
+                validate_named_value("feedback", feedback, MAX_BRIEF_LEN)
+            }
+            Self::InstallStudioCrew { project_id } => require_non_empty("project_id", project_id),
+            Self::StartStudioProduction {
+                project_id,
+                title,
+                brief,
+                ..
+            } => {
+                require_non_empty("project_id", project_id)?;
+                validate_named_value("title", title, 150)?;
+                validate_named_value("brief", brief, MAX_BRIEF_LEN)
+            }
+            Self::UpdateStudioSettings { settings } => {
+                validate_named_value("image_provider_id", &settings.image_provider_id, 100)?;
+                validate_named_value("image_model", &settings.image_model, 100)?;
+                validate_named_value("audio_provider_id", &settings.audio_provider_id, 100)?;
+                validate_named_value("audio_model", &settings.audio_model, 100)?;
+                validate_named_value("voice", &settings.voice, 100)
             }
             Self::SetProjectContext {
                 project_id,

@@ -7,6 +7,7 @@ mod artifacts;
 pub mod database;
 mod executions;
 mod organization;
+mod plans;
 pub mod repo;
 mod tasks;
 pub mod vector;

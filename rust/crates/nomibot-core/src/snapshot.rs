@@ -69,6 +69,7 @@ pub enum SnapshotQuery {
         attempt_id: String,
         limit: Option<u32>,
     },
+    StudioStatus,
     WorkspaceOverview,
     AgentList,
     Conversation {
@@ -112,6 +113,7 @@ pub enum SnapshotData {
     TaskDetail(TaskDetailSnapshot),
     TaskExecutionHistory(TaskExecutionHistorySnapshot),
     ExecutionAttemptDetail(ExecutionAttemptDetailSnapshot),
+    StudioStatus(crate::plan::StudioStatusSnapshot),
     WorkspaceOverview(WorkspaceOverviewSnapshot),
     AgentList(AgentListSnapshot),
     Conversation(ConversationSnapshot),

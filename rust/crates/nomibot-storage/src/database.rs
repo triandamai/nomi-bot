@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 10;
+pub const CURRENT_SCHEMA_VERSION: i32 = 11;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -726,8 +726,21 @@ CREATE INDEX IF NOT EXISTS idx_artifact_exports_artifact
     ON artifact_exports(artifact_id, exported_at_ms, id);
 "#;
 
+const MIGRATION_V11: &str = r#"
+CREATE TABLE IF NOT EXISTS task_plans (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS task_deliverables (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    spec_json TEXT NOT NULL,
+    revises_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    artifact_id TEXT REFERENCES artifacts(id) ON DELETE SET NULL,
+    version_number INTEGER
+);
+"#;
+
 /// Migrations that need nothing beyond their SQL, in order.
-const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10)];
+const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10), (11, MIGRATION_V11)];
 
 pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
     let mut version: i32 = conn
