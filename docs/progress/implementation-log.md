@@ -204,3 +204,10 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Changed tests:** a new project now opens its workspace, so three tests expect that page instead of Work or Studio. The creative test keeps its checks on Studio's file type and crew.
 - **Not verified:** how the page looks, dragging the bar, "Use another model" by hand, and a run with a real provider account.
 - **Checks after the final edit:** `rust/`: 298 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Running a code project
+
+- **Design:** ADR 0027, task P10.12. P10.12b (a running website inside the Preview tab) is not done.
+- **Tests:** `project_run_tests.rs` (5 tests, seen failing first) covers finding the command, links, output, stopping a program with its helper, limits, and a changed command. Three unit tests cover addresses, console text, and keys. Two desktop tests and a window test cover the page.
+- **Not verified:** how the card looks, a real `npm`, Cargo, or Go project, Windows, and opening the browser.
+- **Checks after the final edit:** `rust/`: 309 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

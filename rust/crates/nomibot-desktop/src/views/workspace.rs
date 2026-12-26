@@ -6,8 +6,9 @@ use gpui_component::input::Input;
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::{Icon, IconName};
 use nomibot_core::{PlanDetail, ProjectKind, TaskStatus};
+use nomibot_engine::{RunState, RunTarget};
 
-use super::organization::{actions, button, list_card, status_badge};
+use super::organization::{actions, button, list_card, section, status_badge};
 use crate::ds::blocks::{nv_mascot, nv_state_banner, NvStateKind};
 use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
 use crate::ds::primitives::{nv_button, NvButtonSize, NvButtonVariant};
@@ -443,6 +444,10 @@ impl NomiBotApp {
                 div()
                     .w_full()
                     .p(px(24.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.0))
+                    .children(self.workspace_run(t, cx))
                     .child(self.workspace_preview(code, t, cx)),
             )
             .into_any_element(),
@@ -478,12 +483,16 @@ impl NomiBotApp {
         if has_files {
             return self.file_list(org.project_id.as_deref(), 30, t, cx);
         }
+        // The project itself is the result.
+        if self.state.workspace.run_target.is_some() || self.state.workspace.run.is_some() {
+            return div().into_any_element();
+        }
         nv_state_banner(
             NvStateKind::Empty,
             "Nothing to show yet",
             Some(
                 if code {
-                    "Your crew's files are in the Code tab."
+                    "Your crew's files are in the Code tab. When there is something to run, you can start it here."
                 } else {
                     "The result shows here as soon as your crew has made it."
                 }
@@ -493,6 +502,153 @@ impl NomiBotApp {
             t,
         )
         .into_any_element()
+    }
+
+    pub fn scroll_console(&self) {
+        let lines = self.state.workspace.run.as_ref().map_or(0, |r| r.lines.len());
+        if lines > 0 {
+            self.run_scroll
+                .scroll_to_item(lines - 1, gpui::ScrollStrategy::Bottom);
+        }
+    }
+
+    /// Starting what the crew built, and what it says while it runs.
+    fn workspace_run(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Option<Div> {
+        let workspace = &self.state.workspace;
+        let run = workspace.run.as_ref();
+        let running = run.is_some_and(|run| run.state == RunState::Running);
+        if workspace.run_target.is_none() && run.is_none() {
+            return None;
+        }
+        let mut buttons = actions().flex_wrap();
+        let (title, detail, command, script) = match &workspace.run_target {
+            _ if running => ("Running", None, run.map(|r| r.command.clone()), None),
+            Some(RunTarget::Command { command, script }) => (
+                "Try it",
+                Some("This runs your crew's code on this computer, with the same access as you."),
+                Some(command.clone()),
+                script.clone(),
+            ),
+            Some(RunTarget::Page(_)) => ("Try it", Some("This page opens in your browser."), None, None),
+            None => ("Try it", Some("There is nothing to run right now."), None, None),
+        };
+        if running {
+            if let Some(address) = run.and_then(|run| run.address.clone()) {
+                buttons = buttons.child(
+                    button("ws-open-address", "Open in browser", NvButtonVariant::Primary, None, t)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&address))),
+                );
+            }
+            buttons = buttons.child(
+                button("ws-stop", "Stop", NvButtonVariant::Secondary, None, t).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.state.stop_project();
+                        cx.notify();
+                    }),
+                ),
+            );
+        } else if let Some(RunTarget::Page(page)) = workspace.run_target.clone() {
+            buttons = buttons.child(
+                button("ws-open-page", "Open in browser", NvButtonVariant::Primary, None, t)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&page))),
+            );
+        } else if workspace.run_target.is_some() {
+            buttons = buttons.child(
+                button("ws-run", "Run", NvButtonVariant::Primary, None, t).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.state.run_project();
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let small = |text: String| {
+            div()
+                .w_full()
+                .text_size(px(TEXT_META))
+                .text_color(t.text_2)
+                .child(text)
+        };
+        let mut card = list_card(t).child(
+            div()
+                .w_full()
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .text_size(px(TEXT_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text)
+                        .child(title),
+                )
+                .children(detail.map(|text| small(text.to_owned())))
+                .children(command.map(|command| {
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(R_SM))
+                        .bg(t.surface_2)
+                        .font_family("monospace")
+                        .text_size(px(TEXT_META))
+                        .text_color(t.text)
+                        .child(command)
+                }))
+                .children(script.map(|script| small(format!("The project says this does: {script}"))))
+                .child(buttons),
+        );
+        if let Some(run) = run {
+            let ended = match run.state {
+                RunState::Running => "Console",
+                RunState::Finished => "Console · finished",
+                RunState::Failed => "Console · stopped with a problem",
+                RunState::Stopped => "Console · stopped",
+            };
+            let console = if run.lines.is_empty() {
+                small("Nothing written yet.".into()).into_any_element()
+            } else {
+                let ink = t.text;
+                uniform_list(
+                    "workspace-console",
+                    run.lines.len(),
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
+                        let lines = this.state.workspace.run.as_ref().map(|run| &run.lines);
+                        range
+                            .filter_map(|index| lines?.get(index).cloned())
+                            .map(|line| {
+                                div()
+                                    .h(px(20.0))
+                                    .whitespace_nowrap()
+                                    .text_color(ink)
+                                    .child(line)
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+                .track_scroll(self.run_scroll.clone())
+                .w_full()
+                .h(px(260.0))
+                .font_family("monospace")
+                .text_size(px(TEXT_META))
+                .into_any_element()
+            };
+            card = card.child(
+                div()
+                    .w_full()
+                    .p(px(16.0))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(section(ended, t))
+                    .child(console),
+            );
+        }
+        Some(div().w_full().flex_shrink_0().child(card))
     }
 
     fn workspace_files(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {

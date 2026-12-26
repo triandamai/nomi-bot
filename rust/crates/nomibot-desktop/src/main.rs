@@ -52,6 +52,7 @@ pub struct NomiBotApp {
     pub new_crew_scroll: ScrollHandle,
     pub new_project_scroll: ScrollHandle,
     pub workspace_scroll: ScrollHandle,
+    pub run_scroll: gpui::UniformListScrollHandle,
     pub organization_scroll: ScrollHandle,
     pub showcase_list: ListState,
     pub chat_list: ListState,
@@ -261,6 +262,10 @@ impl NomiBotApp {
                     .timer(Duration::from_millis(80))
                     .await;
                 let ok = this.update(cx, |app, cx| {
+                    if app.state.poll_project_run() {
+                        app.scroll_console();
+                        cx.notify();
+                    }
                     if app.state.drain_streams() {
                         cx.notify();
                     }
@@ -298,6 +303,7 @@ impl NomiBotApp {
             new_crew_scroll: ScrollHandle::new(),
             new_project_scroll: ScrollHandle::new(),
             workspace_scroll: ScrollHandle::new(),
+            run_scroll: gpui::UniformListScrollHandle::new(),
             organization_scroll: ScrollHandle::new(),
             showcase_list: ListState::new(0, ListAlignment::Top, px(220.0)),
             chat_list: ListState::new(0, ListAlignment::Bottom, px(220.0)),
@@ -620,6 +626,13 @@ fn main() {
             )
             .expect("failed to open NomiBot window");
             if let Some(app) = app {
+                // Projects someone started must not keep running after Nomi closes.
+                let engine = app.read(cx).state.engine.clone();
+                cx.on_app_quit(move |_| {
+                    engine.stop_all_project_runs();
+                    async {}
+                })
+                .detach();
                 shortcuts::install(app.downgrade(), window.into(), cx);
             }
         });

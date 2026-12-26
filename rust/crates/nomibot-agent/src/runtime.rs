@@ -219,12 +219,8 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-pub fn resolve_binary_path(bin: &str) -> Option<PathBuf> {
-    let direct = PathBuf::from(bin);
-    if direct.components().count() > 1 && is_executable(&direct) {
-        return Some(direct);
-    }
-
+/// Where programs are looked for. An app opened from the desktop gets a short `PATH`.
+pub fn program_dirs() -> Vec<PathBuf> {
     let mut search_dirs: Vec<PathBuf> = Vec::new();
     if let Some(path_var) = std::env::var_os("PATH") {
         search_dirs.extend(std::env::split_paths(&path_var));
@@ -237,8 +233,16 @@ pub fn resolve_binary_path(bin: &str) -> Option<PathBuf> {
         search_dirs.push(home.join(".local/bin"));
         search_dirs.push(home.join(".cargo/bin"));
     }
+    search_dirs
+}
 
-    for dir in search_dirs {
+pub fn resolve_binary_path(bin: &str) -> Option<PathBuf> {
+    let direct = PathBuf::from(bin);
+    if direct.components().count() > 1 && is_executable(&direct) {
+        return Some(direct);
+    }
+
+    for dir in program_dirs() {
         let candidate = dir.join(bin);
         if is_executable(&candidate) {
             return Some(candidate);

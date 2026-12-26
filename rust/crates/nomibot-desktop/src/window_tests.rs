@@ -233,3 +233,53 @@ fn an_open_project_draws_its_chat_preview_and_code(cx: &mut TestAppContext) {
         assert_eq!(app.state.active_page, NavPage::Project);
     });
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_code_project_draws_its_run_card_and_console(cx: &mut TestAppContext) {
+    use nomibot_engine::RunState;
+    let parent = tempfile::tempdir().unwrap();
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.state.open_new_project();
+        app.state.new_project.parent = Some(parent.path().to_string_lossy().into_owned());
+        app.state.new_project.kind = nomibot_core::ProjectKind::App;
+        let job = app.state.start_new_project("Till", "").unwrap();
+        let done = app.state.runtime.block_on(job).unwrap();
+        assert!(app.state.finish_new_project(done));
+        std::fs::write(
+            parent.path().join("till/main.py"),
+            "print('http://localhost:4000')\nimport time; time.sleep(60)",
+        )
+        .unwrap();
+        let id = app.state.organization.project_id.clone().unwrap();
+        app.open_project(&id, window, cx);
+        assert!(app.state.run_project());
+    });
+    for stop in [false, true] {
+        for _ in 0..200 {
+            let done = app.update(cx, |app, cx| {
+                app.state.poll_project_run();
+                cx.notify();
+                let run = app.state.workspace.run.as_ref().unwrap();
+                (run.state != RunState::Running) == stop && !run.lines.is_empty()
+            });
+            if done {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        for dark in [true, false] {
+            app.update(cx, |app, cx| {
+                app.state.dark_mode = dark;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        app.update(cx, |app, _| {
+            let run = app.state.workspace.run.as_ref().unwrap();
+            assert_eq!(run.address.is_some(), !stop);
+            app.state.stop_project();
+        });
+    }
+}

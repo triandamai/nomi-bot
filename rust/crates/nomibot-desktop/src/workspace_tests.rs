@@ -161,3 +161,56 @@ fn asking_for_changes_to_a_file_stays_in_the_project() {
     assert_eq!(app.workspace.plans.len(), 2);
     assert_eq!(status(&app), TaskStatus::InProgress);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_code_project_can_be_run_and_stopped_from_its_page() {
+    use nomibot_engine::{RunState, RunTarget};
+    let mut app = app_with(ProjectKind::Game, &[]);
+    assert!(app.workspace.run_target.is_none() && !app.run_project());
+    let folder = app.selected_project().unwrap().project.folder.clone();
+    let main = std::path::PathBuf::from(folder.unwrap()).join("main.py");
+    std::fs::write(&main, "import time\nprint('hello')\ntime.sleep(60)").unwrap();
+    app.refresh_organization();
+    assert!(matches!(
+        &app.workspace.run_target,
+        Some(RunTarget::Command { command, .. }) if command == "python3 main.py"
+    ));
+    assert!(app.run_project());
+    let wait = |app: &mut DesktopAppState, done: &dyn Fn(&nomibot_engine::ProjectRun) -> bool| {
+        for _ in 0..200 {
+            app.poll_project_run();
+            if app.workspace.run.as_ref().is_some_and(done) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("never happened: {:?}", app.workspace.run);
+    };
+    wait(&mut app, &|run| run.lines == ["hello"]);
+    // Nothing new, so nothing is drawn again.
+    assert!(!app.poll_project_run());
+
+    // It keeps running while the person looks elsewhere.
+    let id = app.organization.project_id.clone().unwrap();
+    app.go_to(NavPage::Home);
+    assert!(!app.poll_project_run());
+    app.open_project(&id);
+    assert_eq!(app.workspace.run.as_ref().unwrap().state, RunState::Running);
+    app.stop_project();
+    wait(&mut app, &|run| run.state == RunState::Stopped);
+
+    // A changed way to start is shown before it can be used.
+    std::fs::remove_file(&main).unwrap();
+    assert!(!app.run_project());
+    assert!(app.status_banner.is_some() && app.workspace.run_target.is_none());
+}
+
+#[test]
+fn creative_projects_have_nothing_to_run() {
+    let mut app = app_with(ProjectKind::Document, &[]);
+    let folder = app.selected_project().unwrap().project.folder.clone();
+    std::fs::write(std::path::Path::new(&folder.unwrap()).join("main.py"), "").unwrap();
+    app.refresh_organization();
+    assert!(app.workspace.run_target.is_none());
+}

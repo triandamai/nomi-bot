@@ -8,11 +8,13 @@ mod overview;
 mod packages;
 mod production;
 mod project_files;
+mod project_run;
 mod projects;
 mod reference;
 mod studio;
 
 pub use crew::base_name;
+pub use project_run::{ProjectRun, RunState, RunTarget};
 
 use async_trait::async_trait;
 use nomibot_agent::{
@@ -82,6 +84,7 @@ pub struct NomiBotEngine {
     override_provider: Option<Arc<dyn LlmProvider>>,
     started_at_ms: u64,
     active_pairing: Arc<Mutex<Option<(String, u64)>>>,
+    project_runs: project_run::ProjectRuns,
 }
 
 impl NomiBotEngine {
@@ -164,6 +167,7 @@ impl NomiBotEngine {
             live_tx,
             phases: Arc::new(Mutex::new(HashMap::new())),
             cancel_flags: Arc::new(Mutex::new(HashMap::new())),
+            project_runs: Default::default(),
             override_provider,
             started_at_ms: now_ms(),
             active_pairing: Arc::new(Mutex::new(None)),

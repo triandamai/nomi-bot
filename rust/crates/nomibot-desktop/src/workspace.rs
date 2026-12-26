@@ -4,6 +4,7 @@
 use crate::organization::snapshot;
 use crate::state::{DesktopAppState, NavPage};
 use nomibot_core::*;
+use nomibot_engine::{ProjectRun, RunTarget};
 
 /// Older requests stay in Projects, under Work.
 pub const SHOWN_PLANS: usize = 20;
@@ -24,6 +25,9 @@ pub struct WorkspaceState {
     pub file: Option<ProjectFileSnapshot>,
     /// Why the files could not be shown.
     pub files_error: Option<String>,
+    /// How a code project can be tried now.
+    pub run_target: Option<RunTarget>,
+    pub run: Option<ProjectRun>,
     /// The newest result shown by itself, so choosing another one is respected.
     shown_result: Option<(String, u64)>,
 }
@@ -70,6 +74,7 @@ impl DesktopAppState {
             return Ok(());
         };
         let project_id = progress.project.id.clone();
+        let is_code = progress.project.kind.is_some_and(ProjectKind::is_code);
         let mut ids: Vec<String> = progress
             .plans
             .iter()
@@ -95,6 +100,12 @@ impl DesktopAppState {
             }
             self.workspace.shown_result = newest;
         }
+        self.workspace.run = self.engine.project_run(&project_id);
+        self.workspace.run_target = if is_code {
+            self.engine.run_target(&project_id).ok().flatten()
+        } else {
+            None
+        };
         if self.workspace.tab == ResultTab::Files {
             self.load_project_files(&project_id);
         }
@@ -143,6 +154,46 @@ impl DesktopAppState {
             Ok(file) => self.workspace.file = Some(file),
             Err(error) => self.status_banner = Some(error.user_message().to_owned()),
         }
+    }
+
+    /// Starts the command shown on the page.
+    pub fn run_project(&mut self) -> bool {
+        let (Some(project_id), Some(RunTarget::Command { command, .. })) = (
+            self.organization.project_id.clone(),
+            self.workspace.run_target.clone(),
+        ) else {
+            return false;
+        };
+        let started = {
+            let _runtime = self.runtime.enter();
+            self.engine.start_project_run(&project_id, &command)
+        };
+        self.refresh_organization();
+        if let Err(error) = &started {
+            self.status_banner = Some(error.user_message().to_owned());
+        }
+        started.is_ok()
+    }
+
+    pub fn stop_project(&mut self) {
+        if let Some(project_id) = &self.organization.project_id {
+            self.engine.stop_project_run(project_id);
+        }
+    }
+
+    /// Loads new console lines of the open project. Says whether there were any.
+    pub fn poll_project_run(&mut self) -> bool {
+        let Some(project_id) = &self.organization.project_id else {
+            return false;
+        };
+        if self.active_page != NavPage::Project
+            || self.engine.project_run_revision(project_id)
+                == self.workspace.run.as_ref().map(|run| run.revision)
+        {
+            return false;
+        }
+        self.workspace.run = self.engine.project_run(project_id);
+        true
     }
 
     /// Asks for something in the open project. Nothing runs until the plan is started.
