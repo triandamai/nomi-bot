@@ -1,5 +1,6 @@
 //! The folder a project's crew works in. See ADR 0025.
 
+use crate::reference::CODE_CREW;
 use crate::NomiBotEngine;
 use nomibot_core::*;
 use nomibot_storage::now_ms;
@@ -82,6 +83,27 @@ impl NomiBotEngine {
             let _ = std::fs::remove_dir(&folder);
         }
         result
+    }
+
+    /// Tells the crew what the project is for, and adds the crew that suits its type.
+    pub(crate) fn staff_project(&self, project: &Project) -> Result<(), CoreError> {
+        if !project.description.trim().is_empty() {
+            let (_, event) = self.storage.update_project_context(
+                &project.id,
+                project.context_revision,
+                &project.description,
+                now_ms(),
+            )?;
+            self.publish_event(event);
+        }
+        match project.kind {
+            Some(kind) if kind.is_code() => {
+                self.install_crew(&project.id, crate::reference::CATALOG, CODE_CREW)?;
+                self.install_reviewer(&project.id)
+            }
+            Some(_) => self.install_studio_crew(&project.id),
+            None => Ok(()),
+        }
     }
 
     /// The folder without links, and whether it was made just now.

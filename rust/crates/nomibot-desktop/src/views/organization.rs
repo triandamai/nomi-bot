@@ -151,7 +151,7 @@ impl NomiBotApp {
                 &t,
             )
             .on_click(cx.listener(|this, _, window, cx| {
-                this.open_organization_dialog(OrganizationDialog::NewProject, window, cx);
+                this.open_new_project(window, cx);
             }))
             .into_any_element()
         } else {
@@ -519,7 +519,7 @@ impl NomiBotApp {
                     t,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_organization_dialog(OrganizationDialog::NewProject, window, cx);
+                    this.open_new_project(window, cx);
                 }))
                 .into_any_element(),
             ),
@@ -1540,7 +1540,6 @@ impl NomiBotApp {
     ) {
         let placeholder = match dialog {
             OrganizationDialog::NewOrganization => "e.g. Acme Studio",
-            OrganizationDialog::NewProject => "e.g. Spring launch",
             OrganizationDialog::RequestChanges { .. } => "What should be different?",
             OrganizationDialog::ShareCrew => "e.g. Launch Crew",
             OrganizationDialog::RemoveOrganization => "",
@@ -1577,11 +1576,6 @@ impl NomiBotApp {
             OrganizationDialog::NewOrganization => {
                 ("New organization", "A home for your projects and crew.", "Create")
             }
-            OrganizationDialog::NewProject => (
-                "New project",
-                "One goal, with its own work, files, and crew.",
-                "Create",
-            ),
             OrganizationDialog::RequestChanges { .. } => (
                 "Request changes",
                 "The crew makes a new version. The current one stays.",

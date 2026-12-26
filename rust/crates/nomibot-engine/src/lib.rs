@@ -1282,6 +1282,10 @@ impl NomiBotEngine {
                 let (project, event) = self.start_project(&draft)?;
                 let committed_seq = event.seq;
                 self.publish_event(event);
+                // The project is saved, so a problem here must not look like nothing was made.
+                if let Err(error) = self.staff_project(&project) {
+                    tracing::warn!("project crew not added: {}", error.user_message());
+                }
                 Ok(CommandOutcome {
                     command_id: env.command_id,
                     committed_seq,

@@ -31,7 +31,7 @@ This section is newer than the audit tables below and takes precedence over them
 | Shared crews | Signed packages with preview, versions, and remix credit (ADR 0020) | A hosted registry |
 | Interface | Desktop app with five places (ADR 0024) | Visual review and mobile screens |
 
-A project can have a type and one folder that its whole crew works in (ADR 0025). The desktop app gives each new project a folder but has no screen yet to choose the type or folder.
+A project can have a type and one folder that its whole crew works in (ADR 0025). The desktop app asks for both on its New project page.
 
 The desktop app has one Studio, in Projects. Chats from the earlier Studio list are listed under the crew member they were with (ADR 0024).
 

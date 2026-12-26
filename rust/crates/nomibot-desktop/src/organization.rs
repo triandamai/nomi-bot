@@ -25,7 +25,6 @@ pub enum OrganizationTab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OrganizationDialog {
     NewOrganization,
-    NewProject,
     RemoveOrganization,
     RequestChanges { artifact_id: String },
     ShareCrew,
@@ -93,7 +92,10 @@ impl DesktopAppState {
 
     /// Reloads Projects or Discover. Does nothing while another page is open.
     pub fn refresh_organization(&mut self) {
-        if !matches!(self.active_page, NavPage::Organization | NavPage::Discover) {
+        if !matches!(
+            self.active_page,
+            NavPage::Organization | NavPage::NewProject | NavPage::Discover
+        ) {
             return;
         }
         self.organization.error = self
@@ -269,27 +271,6 @@ impl DesktopAppState {
             .is_some()
     }
 
-    pub fn create_project(&mut self, name: &str) -> bool {
-        let Some(organization_id) = self.organization.selected_id.clone() else {
-            return self.refuse("Create an organization first.");
-        };
-        let command = Command::StartProject {
-            draft: ProjectDraft {
-                organization_id,
-                department_id: None,
-                name: name.trim().into(),
-                description: String::new(),
-                kind: None,
-                folder: ProjectFolder::New { parent: None },
-            },
-        };
-        let Some(id) = self.organization_command(command, "Project created") else {
-            return false;
-        };
-        self.select_project(&id);
-        true
-    }
-
     /// Finishes the open dialog. It stays open, with the reason shown, when something is wrong.
     pub fn submit_organization_dialog(&mut self, text: &str) -> bool {
         let Some(dialog) = self.organization.dialog.clone() else {
@@ -297,7 +278,6 @@ impl DesktopAppState {
         };
         let done = match dialog {
             OrganizationDialog::NewOrganization => self.create_organization(text),
-            OrganizationDialog::NewProject => self.create_project(text),
             OrganizationDialog::RemoveOrganization => self.remove_organization(),
             OrganizationDialog::RequestChanges { artifact_id } => {
                 self.request_changes(&artifact_id, text)

@@ -7,6 +7,7 @@ pub mod home;
 pub mod host;
 pub mod inspector;
 pub mod new_crew;
+pub mod new_project;
 pub mod organization;
 pub mod overlays;
 pub mod permissions;

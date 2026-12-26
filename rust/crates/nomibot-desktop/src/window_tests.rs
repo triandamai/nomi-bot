@@ -142,3 +142,28 @@ fn a_crew_member_is_made_from_what_is_typed(cx: &mut TestAppContext) {
         assert_eq!(app.state.selected_agent().unwrap().agent.name, "Koda");
     });
 }
+
+#[gpui::test]
+fn a_project_is_made_from_what_is_typed(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    let parent = tempfile::tempdir().unwrap();
+    app.update_in(cx, |app, window, cx| {
+        app.open_new_project(window, cx);
+        app.state.choose_project_folder(parent.path().to_path_buf());
+    });
+    cx.simulate_input("Catch falling beans");
+    app.update_in(cx, |app, window, cx| {
+        app.new_project_name_input
+            .update(cx, |input, cx| input.set_value("Coffee Catch", window, cx));
+        app.submit_new_project(window, cx);
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.state.active_page, NavPage::Organization);
+        assert_eq!(
+            app.org_work_input.read(cx).value().as_ref(),
+            "Catch falling beans"
+        );
+    });
+    assert!(parent.path().join("coffee-catch").is_dir());
+}

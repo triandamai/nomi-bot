@@ -283,7 +283,7 @@ fn choice(id: String, selected: bool, t: &NomiTokens) -> gpui::Stateful<Div> {
         .cursor_pointer()
 }
 
-fn field(label: &'static str, control: impl IntoElement, t: &NomiTokens) -> Div {
+pub fn field(label: &'static str, control: impl IntoElement, t: &NomiTokens) -> Div {
     div()
         .w_full()
         .flex()

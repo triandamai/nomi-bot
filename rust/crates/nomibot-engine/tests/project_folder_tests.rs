@@ -297,3 +297,41 @@ async fn a_paired_device_cannot_choose_folders_on_this_computer() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_typed_project_starts_with_the_right_crew_who_know_what_it_is_for() {
+    let provider = Arc::new(FakeLlmProvider::from_texts(["a", "b"]));
+    let h = Harness::with_provider(provider.clone()).await;
+    let new = |name: &str, kind: Option<ProjectKind>| Command::StartProject {
+        draft: ProjectDraft {
+            organization_id: h.organization_id.clone(),
+            department_id: None,
+            name: name.into(),
+            description: "Catch falling coffee beans.".into(),
+            kind,
+            folder: ProjectFolder::New { parent: None },
+        },
+    };
+    let roles = |id: &str| {
+        let mut roles: Vec<String> = h
+            .engine
+            .storage
+            .list_project_participants(id)
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.participant_kind == ParticipantKind::Agent)
+            .map(|p| p.role)
+            .collect();
+        roles.sort();
+        roles
+    };
+    let game = h.create(new("Game", Some(ProjectKind::Game))).await;
+    assert_eq!(roles(&game), ["engineer", "qa-engineer", "reviewer"]);
+    let deck = h.create(new("Deck", Some(ProjectKind::Presentation))).await;
+    assert!(roles(&deck).contains(&"creative-director".to_owned()));
+    let plain = h.create(new("Plain", None)).await;
+    assert!(roles(&plain).is_empty());
+
+    run_two_steps(&h, &game).await;
+    assert!(format!("{:?}", provider.requests()[0]).contains("Catch falling coffee beans."));
+}

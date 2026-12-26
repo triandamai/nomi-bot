@@ -53,7 +53,7 @@ impl NavPage {
     pub fn place(self) -> Place {
         match self {
             Self::Home => Place::Home,
-            Self::Organization => Place::Projects,
+            Self::Organization | Self::NewProject => Place::Projects,
             Self::Chats | Self::Channels | Self::NewCrew => Place::Crew,
             Self::Discover => Place::Discover,
             Self::WorkspaceHub
@@ -88,6 +88,12 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
             IconName::Folder,
             "Projects",
             "Your organization's work, crew, Studio & automations",
+        ),
+        (
+            NavPage::NewProject,
+            IconName::Plus,
+            "New Project",
+            "Make a game, app, website, video, or slides",
         ),
         (
             NavPage::Chats,

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted and implemented in the engine. The screens to choose a type and a folder come next (P10.6).
+Accepted and implemented.
 
 ## Context
 
@@ -12,6 +12,8 @@ A project was only a name and a description. Every crew member worked in their o
 
 - A new command, `StartProject`, creates a project with an optional type and one folder. `CreateProject` still works as before, so older clients are unaffected.
 - The folder is either new and named after the project, or one that is already on the computer. The type and folder are in their own table (schema v14).
+- A project with a type starts with a suitable crew: an engineer, a QA engineer, and a reviewer for code, or the Studio crew for creative work. Its description becomes the project context, so the crew knows what it is for.
+- In the desktop app, a New project page replaces the dialog that asked only for a name. New folders go in `~/Nomi` unless another place is chosen. A first project also creates an organization.
 - Project tasks run in the project's folder. Chats still use the crew member's own folder. Projects without a folder keep using each member's own.
 - A missing folder stops the task with a plain reason. It is never made again, because the files may be on a drive that is not connected.
 - Nomi refuses the whole disk, the home folder, hidden folders inside it, its own data, and a folder that overlaps another project's.

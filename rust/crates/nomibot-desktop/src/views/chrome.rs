@@ -26,6 +26,7 @@ impl NomiBotApp {
         let page_title = match self.state.active_page {
             NavPage::Home => "Home".to_owned(),
             NavPage::NewCrew => "New crew member".to_owned(),
+            NavPage::NewProject => "New project".to_owned(),
             NavPage::ShowcaseSession => "All Components Session".to_owned(),
             NavPage::Chats => self
                 .state

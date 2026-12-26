@@ -133,6 +133,13 @@ impl NomiBotEngine {
         self.install_crew(project_id, "studio", &STUDIO_CREW)
     }
 
+    pub(crate) fn install_reviewer(&self, project_id: &str) -> Result<(), CoreError> {
+        for template in STUDIO_CREW.iter().filter(|t| t.slug == "reviewer") {
+            self.install_crew(project_id, "studio", std::slice::from_ref(template))?;
+        }
+        Ok(())
+    }
+
     /// Project agents by role.
     pub(crate) fn project_crew(
         &self,

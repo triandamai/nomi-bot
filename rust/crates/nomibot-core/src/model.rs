@@ -743,6 +743,13 @@ impl ProjectKind {
             Self::Document => "document",
         }
     }
+
+    pub fn is_code(self) -> bool {
+        matches!(
+            self,
+            Self::Game | Self::App | Self::Website | Self::Software
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

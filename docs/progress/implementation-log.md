@@ -183,3 +183,10 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Bugs found on the way:** a link or `..` in a path could lead a confined agent's file tools outside its folder, and cutting long text in the middle of a non-English letter crashed the tool. Two tests in `plugins_tests.rs` failed first and now pass.
 - **Not verified:** a run with a real provider account in a real project folder, and Windows paths.
 - **Checks after the final edit:** `rust/`: 272 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## New project page
+
+- **Design:** ADR 0025, task P10.6. The page asks for Code or Creative, a type, what it should be, a name, and a folder. Afterwards Work or Studio opens with the description already filled in as the first request.
+- **Tests:** `new_project_tests.rs` (6 tests), one window test that types a project, and one engine test for the crew and context.
+- **Changed tests:** the name-only dialog is gone, so the Escape test opens the organization dialog instead; its checks are the same. Tests that need a plain project use a helper in `organization_tests.rs`.
+- **Not verified:** how the page looks, and the folder picker, which tests cannot press.
