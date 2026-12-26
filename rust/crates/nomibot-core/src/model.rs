@@ -698,6 +698,70 @@ pub struct Project {
     pub context_revision: u64,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    #[serde(default)]
+    pub kind: Option<ProjectKind>,
+    /// Where the whole crew works. Without one, each agent uses its own folder.
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectKind {
+    Game,
+    App,
+    Website,
+    Software,
+    Presentation,
+    Video,
+    Design,
+    Document,
+}
+
+impl ProjectKind {
+    pub const ALL: [Self; 8] = [
+        Self::Game,
+        Self::App,
+        Self::Website,
+        Self::Software,
+        Self::Presentation,
+        Self::Video,
+        Self::Design,
+        Self::Document,
+    ];
+
+    /// Used in sentences and in storage.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Game => "game",
+            Self::App => "app",
+            Self::Website => "website",
+            Self::Software => "software",
+            Self::Presentation => "presentation",
+            Self::Video => "video",
+            Self::Design => "design",
+            Self::Document => "document",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ProjectFolder {
+    /// Makes a folder named after the project. Without a parent, Nomi keeps it with its data.
+    New { parent: Option<String> },
+    /// Uses a folder that is already on this computer.
+    Existing { path: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDraft {
+    pub organization_id: String,
+    pub department_id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub kind: Option<ProjectKind>,
+    pub folder: ProjectFolder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -945,4 +1009,14 @@ pub struct ExecutionAttempt {
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub finished_at_ms: Option<u64>,
+}
+
+impl ProjectDraft {
+    /// The folder a person named on the computer that runs Nomi.
+    pub fn host_folder(&self) -> Option<&str> {
+        match &self.folder {
+            ProjectFolder::New { parent } => parent.as_deref(),
+            ProjectFolder::Existing { path } => Some(path),
+        }
+    }
 }

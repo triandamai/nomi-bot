@@ -2,6 +2,7 @@ use crate::database::Storage;
 use crate::repo::{append_event_to_connection, ensure_row_exists};
 use nomibot_core::*;
 use rusqlite::{params, OptionalExtension, Row};
+use std::path::Path;
 
 fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     let status: String = row.get(5)?;
@@ -18,7 +19,43 @@ fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         context_revision: row.get::<_, i64>(6)? as u64,
         created_at_ms: row.get::<_, i64>(7)? as u64,
         updated_at_ms: row.get::<_, i64>(8)? as u64,
+        kind: row
+            .get::<_, Option<String>>(9)?
+            .and_then(|kind| ProjectKind::ALL.into_iter().find(|k| k.label() == kind)),
+        folder: row.get(10)?,
     })
+}
+
+/// Two projects never share files, so their folders cannot overlap.
+fn save_project_folder(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    kind: Option<ProjectKind>,
+    folder: &str,
+) -> Result<(), CoreError> {
+    let used = conn
+        .prepare("SELECT folder FROM project_workspaces")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|e| CoreError::runtime(format!("Could not read project folders: {e}"), false))?;
+    let folder_path = Path::new(folder);
+    if used
+        .iter()
+        .any(|other| folder_path.starts_with(other) || Path::new(other).starts_with(folder_path))
+    {
+        return Err(CoreError::validation(
+            Some("folder"),
+            "Another project already uses that folder. Choose a different one.",
+        ));
+    }
+    conn.execute(
+        "INSERT INTO project_workspaces (project_id, kind, folder) VALUES (?1, ?2, ?3)",
+        params![project_id, kind.map(ProjectKind::label), folder],
+    )
+    .map_err(|e| CoreError::runtime(format!("Could not save the project folder: {e}"), false))?;
+    Ok(())
 }
 
 fn ensure_member_in_department(
@@ -312,6 +349,42 @@ impl Storage {
         description: &str,
         timestamp_ms: u64,
     ) -> Result<(Project, DomainEventEnvelope), CoreError> {
+        self.insert_project(
+            organization_id,
+            department_id,
+            name,
+            description,
+            None,
+            timestamp_ms,
+        )
+    }
+
+    /// Creates a project whose crew works in `folder`, which must be a real path without links.
+    pub fn start_project(
+        &self,
+        draft: &ProjectDraft,
+        folder: &str,
+        timestamp_ms: u64,
+    ) -> Result<(Project, DomainEventEnvelope), CoreError> {
+        self.insert_project(
+            &draft.organization_id,
+            draft.department_id.as_deref(),
+            &draft.name,
+            &draft.description,
+            Some((draft.kind, folder)),
+            timestamp_ms,
+        )
+    }
+
+    fn insert_project(
+        &self,
+        organization_id: &str,
+        department_id: Option<&str>,
+        name: &str,
+        description: &str,
+        workspace: Option<(Option<ProjectKind>, &str)>,
+        timestamp_ms: u64,
+    ) -> Result<(Project, DomainEventEnvelope), CoreError> {
         self.with_conn_mut(|conn| {
             let tx = conn
                 .transaction()
@@ -342,6 +415,8 @@ impl Storage {
                 context_revision: 0,
                 created_at_ms: timestamp_ms,
                 updated_at_ms: timestamp_ms,
+                kind: workspace.and_then(|(kind, _)| kind),
+                folder: workspace.map(|(_, folder)| folder.to_owned()),
             };
             let owner_member_id: String = tx
                 .query_row(
@@ -366,7 +441,16 @@ impl Storage {
                     timestamp_ms as i64
                 ],
             )
-            .map_err(|e| CoreError::runtime(format!("Could not create project: {e}"), false))?;
+            .map_err(|e| match e.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::ConstraintViolation) => CoreError::validation(
+                    Some("name"),
+                    "A project with that name already exists.",
+                ),
+                _ => CoreError::runtime(format!("Could not create project: {e}"), false),
+            })?;
+            if let Some((kind, folder)) = workspace {
+                save_project_folder(&tx, &project.id, kind, folder)?;
+            }
             tx.execute(
                 "INSERT INTO project_members (project_id, organization_id, member_id, role, joined_at_ms)
                  VALUES (?1, ?2, ?3, 'owner', ?4)",
@@ -393,8 +477,9 @@ impl Storage {
             let mut stmt = conn
                 .prepare(
                     "SELECT p.id, p.organization_id, p.department_id, p.name, p.description, p.status,
-                            COALESCE(c.revision, 0), p.created_at_ms, p.updated_at_ms
+                            COALESCE(c.revision, 0), p.created_at_ms, p.updated_at_ms, w.kind, w.folder
                      FROM projects p LEFT JOIN project_contexts c ON c.project_id = p.id
+                     LEFT JOIN project_workspaces w ON w.project_id = p.id
                      WHERE p.organization_id = ?1 ORDER BY p.updated_at_ms DESC, p.id",
                 )
                 .map_err(|e| CoreError::runtime(format!("Could not list projects: {e}"), false))?;
@@ -410,8 +495,9 @@ impl Storage {
         self.with_conn(|conn| {
             conn.query_row(
                 "SELECT p.id, p.organization_id, p.department_id, p.name, p.description, p.status,
-                        COALESCE(c.revision, 0), p.created_at_ms, p.updated_at_ms
-                 FROM projects p LEFT JOIN project_contexts c ON c.project_id = p.id WHERE p.id = ?1",
+                        COALESCE(c.revision, 0), p.created_at_ms, p.updated_at_ms, w.kind, w.folder
+                 FROM projects p LEFT JOIN project_contexts c ON c.project_id = p.id
+                     LEFT JOIN project_workspaces w ON w.project_id = p.id WHERE p.id = ?1",
                 params![project_id],
                 project_from_row,
             )
@@ -424,7 +510,8 @@ impl Storage {
         self.with_conn(|conn| {
             conn.query_row(
                 "SELECT p.id, COALESCE(c.revision, 0), COALESCE(c.content, ''), COALESCE(c.updated_at_ms, p.created_at_ms)
-                 FROM projects p LEFT JOIN project_contexts c ON c.project_id = p.id WHERE p.id = ?1",
+                 FROM projects p LEFT JOIN project_contexts c ON c.project_id = p.id
+                     LEFT JOIN project_workspaces w ON w.project_id = p.id WHERE p.id = ?1",
                 params![project_id],
                 |row| {
                     Ok(ProjectContext {

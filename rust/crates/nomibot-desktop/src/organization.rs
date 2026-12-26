@@ -273,11 +273,15 @@ impl DesktopAppState {
         let Some(organization_id) = self.organization.selected_id.clone() else {
             return self.refuse("Create an organization first.");
         };
-        let command = Command::CreateProject {
-            organization_id,
-            department_id: None,
-            name: name.trim().into(),
-            description: String::new(),
+        let command = Command::StartProject {
+            draft: ProjectDraft {
+                organization_id,
+                department_id: None,
+                name: name.trim().into(),
+                description: String::new(),
+                kind: None,
+                folder: ProjectFolder::New { parent: None },
+            },
         };
         let Some(id) = self.organization_command(command, "Project created") else {
             return false;

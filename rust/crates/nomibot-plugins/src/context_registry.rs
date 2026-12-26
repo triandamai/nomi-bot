@@ -1,3 +1,4 @@
+use crate::builtin_tools::{cut, resolve_safe_path};
 use async_trait::async_trait;
 use nomibot_core::ContextProviderView;
 use nomibot_storage::Storage;
@@ -156,10 +157,13 @@ impl ContextProvider for WorkspaceRulesProvider {
     }
     async fn resolve(&self, req: &ContextRequest) -> Option<ContextBlock> {
         for name in ["NOMIBOT.md", "AGENTS.md"] {
-            let p = req.workspace_dir.join(name);
+            // A link could point at a private file elsewhere.
+            let Ok(p) = resolve_safe_path(&req.workspace_dir, name, true) else {
+                continue;
+            };
             if let Ok(content) = tokio::fs::read_to_string(&p).await {
                 if !content.trim().is_empty() {
-                    let capped = if content.len() > 4_000 { format!("{}\n…", &content[..4_000]) } else { content };
+                    let capped = if content.len() > 4_000 { format!("{}\n…", cut(&content, 4_000)) } else { content };
                     return Some(ContextBlock {
                         provider_id: "workspace_rules".into(),
                         heading: format!("Workspace rules ({name})"),

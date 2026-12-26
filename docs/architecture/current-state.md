@@ -20,7 +20,7 @@ SQLite schema v9 persists task hierarchy, execution attempts, due times, approva
 
 ## Phases 4–9 local update
 
-This section is newer than the audit tables below and takes precedence over them. Versions: SQLite schema v13, command schema v5, event schema v7.
+This section is newer than the audit tables below and takes precedence over them. Versions: SQLite schema v14, command schema v5, event schema v7.
 
 | Area | What exists now | Not there yet |
 | --- | --- | --- |
@@ -30,6 +30,8 @@ This section is newer than the audit tables below and takes precedence over them
 | Automation | Interval, daily, event, and manual triggers with limits, approval, and catch-up; background workers in the desktop app and daemon (ADR 0019) | Local time zones for daily triggers |
 | Shared crews | Signed packages with preview, versions, and remix credit (ADR 0020) | A hosted registry |
 | Interface | Desktop app with five places (ADR 0024) | Visual review and mobile screens |
+
+A project can have a type and one folder that its whole crew works in (ADR 0025). The desktop app gives each new project a folder but has no screen yet to choose the type or folder.
 
 The desktop app has one Studio, in Projects. Chats from the earlier Studio list are listed under the crew member they were with (ADR 0024).
 

@@ -7,6 +7,7 @@ mod crew;
 mod overview;
 mod packages;
 mod production;
+mod projects;
 mod reference;
 mod studio;
 
@@ -504,7 +505,7 @@ impl NomiBotEngine {
                 "Execution tasks must be assigned to an agent.",
             ));
         }
-        let agent = self
+        let mut agent = self
             .storage
             .get_agent(&assignee.participant_id)?
             .ok_or_else(|| {
@@ -527,10 +528,12 @@ impl NomiBotEngine {
                 .join("\n");
             format!("\n\nDelegated task status:\n{summaries}")
         };
+        let folder = self.enter_project_folder(&task.project_id, &mut agent);
         let user_text = format!(
-            "Task: {}\n\n{}{}{}",
+            "Task: {}\n\n{}{}{}{}",
             task.title,
             task.description,
+            folder.as_deref().unwrap_or_default(),
             child_context,
             self.task_reference(&task, &agent.id)?
         );
@@ -560,7 +563,10 @@ impl NomiBotEngine {
             }),
             cancel_flag,
         };
-        let mut result = runtime.run_turn(input).await;
+        let mut result = match folder {
+            Ok(_) => runtime.run_turn(input).await,
+            Err(error) => Err(error),
+        };
         if let Ok(TurnOutcome::Reply { text, blocks, .. }) = &result {
             // Save the reply first so a failed production can be understood and retried.
             let message = make_assistant_message(
@@ -1264,6 +1270,16 @@ impl NomiBotEngine {
                     &description,
                     now,
                 )?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Created { id: project.id },
+                })
+            }
+            Command::StartProject { draft } => {
+                let (project, event) = self.start_project(&draft)?;
                 let committed_seq = event.seq;
                 self.publish_event(event);
                 Ok(CommandOutcome {
@@ -3176,6 +3192,11 @@ impl GatewayEnginePort for EngineGatewayAdapter {
     }
     async fn dispatch(&self, env: CommandEnvelope) -> Result<CommandOutcome, CoreError> {
         self.authorize(env.command.acting_participant())?;
+        if env.command.names_host_folder() {
+            return Err(CoreError::permission_denied(
+                "Choose the folder on the computer that runs Nomi.",
+            ));
+        }
         self.0.dispatch_command(env).await
     }
     async fn query(&self, query: SnapshotQuery) -> Result<SnapshotResponse, CoreError> {

@@ -318,3 +318,10 @@ fn automations_say_when_they_need_someone_on_any_page() {
         Some("Check the numbers is waiting for your approval.")
     );
 }
+
+#[test]
+fn a_new_project_has_a_folder_for_its_whole_crew() {
+    let app = app_with_project();
+    let folder = app.selected_project().unwrap().project.folder.clone();
+    assert!(std::path::Path::new(&folder.unwrap()).is_dir());
+}

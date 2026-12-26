@@ -1,0 +1,33 @@
+# ADR 0025: One folder for each project
+
+## Status
+
+Accepted and implemented in the engine. The screens to choose a type and a folder come next (P10.6).
+
+## Context
+
+A project was only a name and a description. Every crew member worked in their own folder, so one could not open a file another had written, and nobody could work on files a person already had.
+
+## Decision
+
+- A new command, `StartProject`, creates a project with an optional type and one folder. `CreateProject` still works as before, so older clients are unaffected.
+- The folder is either new and named after the project, or one that is already on the computer. The type and folder are in their own table (schema v14).
+- Project tasks run in the project's folder. Chats still use the crew member's own folder. Projects without a folder keep using each member's own.
+- A missing folder stops the task with a plain reason. It is never made again, because the files may be on a drive that is not connected.
+- Nomi refuses the whole disk, the home folder, hidden folders inside it, its own data, and a folder that overlaps another project's.
+- A paired device can ask for a new project, but only someone at the computer can choose where its files live.
+- Removing an organization never deletes project files.
+- A confined agent's file tools now follow links and refuse any that lead outside the folder. A rules file that links outside is not read.
+
+## Consequences
+
+- Two crew members can work in one folder at the same time and may change the same file. Plans avoid this by making one step wait for another.
+- Choosing a folder means trusting it: an `AGENTS.md` or skill inside it is given to the crew.
+- The limits on links cover Nomi's file tools. Shell commands, which need approval for confined agents, and command-line agents such as Claude Code follow their own limits.
+- "Always allow" for a tool also applies in the project folder.
+- Folders cannot be changed after a project is made, and older projects cannot be given one yet.
+
+## Alternatives considered
+
+- **Copy files between crew folders:** rejected because copies drift apart.
+- **Move older projects to a shared folder:** rejected because work in progress would lose its files.

@@ -1,0 +1,299 @@
+//! A project has a type and one folder that its whole crew works in.
+
+mod common;
+
+use common::{envelope, Harness};
+use nomibot_core::*;
+use nomibot_engine::EngineGatewayAdapter;
+use nomibot_host_gateway::GatewayEnginePort;
+use nomibot_llm::{FakeLlmProvider, LlmContentBlock, LlmResponse, StopReason};
+use serde_json::json;
+use std::path::Path;
+use std::sync::Arc;
+
+fn start(h: &Harness, name: &str, folder: ProjectFolder) -> Command {
+    Command::StartProject {
+        draft: ProjectDraft {
+            organization_id: h.organization_id.clone(),
+            department_id: None,
+            name: name.into(),
+            description: String::new(),
+            kind: Some(ProjectKind::Game),
+            folder,
+        },
+    }
+}
+
+fn existing(path: &Path) -> ProjectFolder {
+    ProjectFolder::Existing {
+        path: path.to_string_lossy().into_owned(),
+    }
+}
+
+fn project(h: &Harness, id: &str) -> Project {
+    h.engine.storage.get_project(id).unwrap().unwrap()
+}
+
+fn real(path: &Path) -> String {
+    path.canonicalize().unwrap().to_string_lossy().into_owned()
+}
+
+fn call(name: &str, input: serde_json::Value) -> LlmResponse {
+    LlmResponse {
+        content: vec![LlmContentBlock::ToolUse {
+            id: "call-1".into(),
+            name: name.into(),
+            input,
+        }],
+        stop_reason: StopReason::ToolUse,
+        input_tokens: 0,
+        output_tokens: 0,
+    }
+}
+
+fn say(text: &str) -> LlmResponse {
+    LlmResponse {
+        content: vec![LlmContentBlock::Text(text.into())],
+        stop_reason: StopReason::EndTurn,
+        input_tokens: 0,
+        output_tokens: 0,
+    }
+}
+
+/// Atlas does the first step and Forge the second.
+async fn run_two_steps(h: &Harness, project_id: &str) -> String {
+    for agent_id in ["atlas", "forge"] {
+        h.run(Command::AddProjectAgent {
+            project_id: project_id.into(),
+            agent_id: agent_id.into(),
+            role: agent_id.into(),
+        })
+        .await
+        .unwrap();
+    }
+    let step = |key: &str, agent: &str, depends_on: &[&str]| TaskPlanStep {
+        key: key.into(),
+        title: key.into(),
+        description: String::new(),
+        priority: TaskPriority::Normal,
+        assignee: Some(TaskAssignee {
+            participant_id: agent.into(),
+            participant_kind: ParticipantKind::Agent,
+        }),
+        depends_on: depends_on.iter().map(|s| s.to_string()).collect(),
+        deliverable: None,
+    };
+    let plan = h
+        .create(Command::CreateTaskPlan {
+            project_id: project_id.into(),
+            plan: TaskPlanDraft {
+                title: "Plan".into(),
+                description: String::new(),
+                steps: vec![
+                    step("write", "atlas", &[]),
+                    step("read", "forge", &["write"]),
+                ],
+            },
+            start: true,
+        })
+        .await;
+    h.drain().await;
+    plan
+}
+
+#[tokio::test]
+async fn a_new_project_gets_its_own_folder_and_keeps_its_type_after_a_restart() {
+    let h = Harness::on_disk(&[]).await;
+    let parent = tempfile::tempdir().unwrap();
+    let new = || ProjectFolder::New {
+        parent: Some(parent.path().join("Nomi").to_string_lossy().into_owned()),
+    };
+    let first = h.create(start(&h, "Coffee Catch!", new())).await;
+    let second = h.create(start(&h, "coffee catch", new())).await;
+    let hidden = h
+        .create(start(&h, "../..", ProjectFolder::New { parent: None }))
+        .await;
+
+    let h = h.restart(&[]);
+    let root = real(parent.path());
+    let saved = project(&h, &first);
+    assert_eq!(saved.kind, Some(ProjectKind::Game));
+    assert_eq!(saved.folder, Some(format!("{root}/Nomi/coffee-catch")));
+    assert_eq!(
+        project(&h, &second).folder,
+        Some(format!("{root}/Nomi/coffee-catch-2"))
+    );
+    let inside = project(&h, &hidden).folder.unwrap();
+    assert!(Path::new(&inside).is_dir());
+    assert!(inside.starts_with(&format!("{}/projects/", real(h._dir.path()))));
+    assert!(h
+        .engine
+        .storage
+        .list_projects(&h.organization_id)
+        .unwrap()
+        .contains(&saved));
+}
+
+#[tokio::test]
+async fn projects_made_before_folders_existed_still_work_in_each_agents_own_folder() {
+    let provider = Arc::new(FakeLlmProvider::new(vec![
+        call("write_file", json!({"path": "a.txt", "content": "own"})),
+        say("done"),
+        say("done"),
+    ]));
+    let h = Harness::with_provider(provider).await;
+    let id = h.create_project("Old").await;
+    let old = project(&h, &id);
+    assert_eq!((old.kind, old.folder), (None, None));
+    run_two_steps(&h, &id).await;
+    let atlas = h.engine.storage.get_agent("atlas").unwrap().unwrap();
+    assert!(Path::new(&atlas.workspace_dir).join("a.txt").is_file());
+}
+
+#[tokio::test]
+async fn the_whole_crew_works_in_the_chosen_folder() {
+    let provider = Arc::new(FakeLlmProvider::new(vec![
+        call(
+            "write_file",
+            json!({"path": "src/game.js", "content": "beans"}),
+        ),
+        say("written"),
+        call("read_file", json!({"path": "src/game.js"})),
+        say("read"),
+    ]));
+    let h = Harness::with_provider(provider.clone()).await;
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("keep.txt"), "mine").unwrap();
+    let id = h.create(start(&h, "Game", existing(folder.path()))).await;
+    run_two_steps(&h, &id).await;
+
+    assert_eq!(
+        std::fs::read_to_string(folder.path().join("src/game.js")).unwrap(),
+        "beans"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.path().join("keep.txt")).unwrap(),
+        "mine"
+    );
+    let requests = provider.requests();
+    assert!(format!("{:?}", requests[0]).contains("This is a game project."));
+    assert!(format!("{:?}", requests[3]).contains("beans"));
+    // Their own folder, used in chats, stays as it was.
+    let atlas = h.engine.storage.get_agent("atlas").unwrap().unwrap();
+    assert!(!Path::new(&atlas.workspace_dir).join("src").exists());
+}
+
+#[tokio::test]
+async fn work_stops_with_a_clear_reason_when_the_folder_is_gone() {
+    let provider = Arc::new(FakeLlmProvider::from_texts(["never", "used"]));
+    let h = Harness::with_provider(provider.clone()).await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_path_buf();
+    let id = h.create(start(&h, "Game", existing(&path))).await;
+    drop(folder);
+    let plan = run_two_steps(&h, &id).await;
+
+    assert!(provider.requests().is_empty());
+    assert!(!path.exists(), "a missing folder must not be made again");
+    let step = h.engine.storage.list_task_children(&plan).unwrap()[0].clone();
+    let messages = h
+        .engine
+        .storage
+        .list_messages(
+            &format!("task-{}", step.id),
+            &format!("task-thread-{}", step.id),
+            10,
+        )
+        .unwrap();
+    assert!(format!("{messages:?}").contains("project folder could not be found"));
+}
+
+#[tokio::test]
+async fn unsafe_or_shared_folders_are_refused_and_nothing_is_left_behind() {
+    let h = Harness::new(&[]).await;
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("inner")).unwrap();
+    std::fs::write(folder.path().join("file"), "").unwrap();
+    let before = h
+        .engine
+        .storage
+        .list_projects(&h.organization_id)
+        .unwrap()
+        .len();
+    for path in [
+        Path::new("/"),
+        Path::new("relative/folder"),
+        &folder.path().join("missing"),
+        &folder.path().join("file"),
+        h._dir.path(),
+        &h._dir.path().join("workspaces"),
+    ] {
+        let refused = h.run(start(&h, "Bad", existing(path))).await;
+        assert!(
+            matches!(refused, Err(CoreError::Validation { .. })),
+            "{path:?}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        h.engine
+            .storage
+            .list_projects(&h.organization_id)
+            .unwrap()
+            .len(),
+        before
+    );
+
+    h.create(start(&h, "One", existing(&folder.path().join("inner"))))
+        .await;
+    // Two projects never share files, not even through a folder inside another.
+    for path in [folder.path().join("inner"), folder.path().to_path_buf()] {
+        assert!(h.run(start(&h, "Two", existing(&path))).await.is_err());
+    }
+
+    let parent = tempfile::tempdir().unwrap();
+    let again = ProjectFolder::New {
+        parent: Some(parent.path().to_string_lossy().into_owned()),
+    };
+    let error = h.run(start(&h, "One", again)).await.unwrap_err();
+    assert!(error.user_message().contains("already"), "{error:?}");
+    assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn removing_an_organization_keeps_the_files() {
+    let h = Harness::new(&[]).await;
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("keep.txt"), "mine").unwrap();
+    h.create(start(&h, "Game", existing(folder.path()))).await;
+    h.run(Command::DeleteOrganization {
+        organization_id: h.organization_id.clone(),
+        remove_unused_crew: true,
+    })
+    .await
+    .unwrap();
+    assert!(folder.path().join("keep.txt").is_file());
+}
+
+#[tokio::test]
+async fn a_paired_device_cannot_choose_folders_on_this_computer() {
+    let h = Harness::new(&[]).await;
+    let gateway = EngineGatewayAdapter(h.engine.clone());
+    let folder = tempfile::tempdir().unwrap();
+    let parent = ProjectFolder::New {
+        parent: Some(folder.path().to_string_lossy().into_owned()),
+    };
+    for choice in [existing(folder.path()), parent] {
+        assert!(matches!(
+            gateway.dispatch(envelope(start(&h, "Game", choice))).await,
+            Err(CoreError::PermissionDenied { .. })
+        ));
+    }
+    gateway
+        .dispatch(envelope(start(
+            &h,
+            "Game",
+            ProjectFolder::New { parent: None },
+        )))
+        .await
+        .unwrap();
+}

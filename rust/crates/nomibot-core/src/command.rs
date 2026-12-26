@@ -184,6 +184,10 @@ pub enum Command {
         name: String,
         description: String,
     },
+    /// Creates a project with a type and a folder its whole crew works in.
+    StartProject {
+        draft: crate::model::ProjectDraft,
+    },
     CreateTask {
         project_id: String,
         title: String,
@@ -574,9 +578,15 @@ impl Command {
         }
     }
 
+    /// Whether this names a folder on the computer that runs Nomi.
+    pub fn names_host_folder(&self) -> bool {
+        matches!(self, Self::StartProject { draft } if draft.host_folder().is_some())
+    }
+
     fn minimum_schema_version(&self) -> u16 {
         match self {
             Self::CreateCrewMember { .. }
+            | Self::StartProject { .. }
             | Self::ExportArtifact { .. }
             | Self::InstallReferenceOrganization { .. }
             | Self::DeleteOrganization { .. }
@@ -674,13 +684,23 @@ impl Command {
                 department_id,
                 name,
                 description,
-            } => {
-                require_non_empty("organization_id", organization_id)?;
-                if let Some(department_id) = department_id {
-                    require_non_empty("department_id", department_id)?;
+            } => validate_project(organization_id, department_id.as_deref(), name, description),
+            Self::StartProject { draft } => {
+                validate_project(
+                    &draft.organization_id,
+                    draft.department_id.as_deref(),
+                    &draft.name,
+                    &draft.description,
+                )?;
+                match draft.host_folder() {
+                    Some(path) if !std::path::Path::new(path).is_absolute() => {
+                        Err(CoreError::validation(
+                            Some("folder"),
+                            "Choose the full path of a folder.",
+                        ))
+                    }
+                    _ => Ok(()),
                 }
-                validate_named_value("name", name, 120)?;
-                validate_text_limit("description", description, 2_000)
             }
             Self::CreateTask {
                 project_id,
@@ -1170,6 +1190,20 @@ fn validate_artifact_command_content(media_type: &str, content: &[u8]) -> Result
         ));
     }
     Ok(())
+}
+
+fn validate_project(
+    organization_id: &str,
+    department_id: Option<&str>,
+    name: &str,
+    description: &str,
+) -> Result<(), CoreError> {
+    require_non_empty("organization_id", organization_id)?;
+    if let Some(department_id) = department_id {
+        require_non_empty("department_id", department_id)?;
+    }
+    validate_named_value("name", name, 120)?;
+    validate_text_limit("description", description, 2_000)
 }
 
 fn validate_named_value(field: &str, value: &str, max_chars: usize) -> Result<(), CoreError> {

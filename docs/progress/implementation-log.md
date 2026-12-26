@@ -175,3 +175,11 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Changed tests:** `studio_projects_filter_create_and_open_session` protected the removed Studio list; its Settings checks stay as `settings_open_on_the_tab_that_was_asked_for`. The shortcut test follows the new order. One check in `home_tests.rs` read the removed list.
 - **Not verified:** how the side bar and pages look.
 - **Checks after the final edit:** `rust/`: 259 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Project type and shared folder
+
+- **Design:** ADR 0025. Schema v14. Tasks P10.1 to P10.5; P10.6 to P10.14 are not started.
+- **Tests:** `project_folder_tests.rs` (7 tests) covers new and chosen folders, a restart, two agents sharing files, a missing folder, unsafe and overlapping folders, removal, and paired devices. `projects.rs` (2 tests) covers folder rules and names. One storage test upgrades from schema v13, and one desktop test checks a new project's folder.
+- **Bugs found on the way:** a link or `..` in a path could lead a confined agent's file tools outside its folder, and cutting long text in the middle of a non-English letter crashed the tool. Two tests in `plugins_tests.rs` failed first and now pass.
+- **Not verified:** a run with a real provider account in a real project folder, and Windows paths.
+- **Checks after the final edit:** `rust/`: 272 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

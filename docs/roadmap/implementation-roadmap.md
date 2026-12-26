@@ -149,6 +149,38 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 **Exit criteria:** definitions can be safely shared/remixed while each receiving organization explicitly grants its own accounts and capabilities.
 
+## Phase 10 — Project workspace
+
+**Status: In progress.** Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
+
+Project type and shared folder (engine, ADR 0025):
+
+- [x] P10.1 Save a type (game, app, website, software, presentation, video, design, document) and one folder with each project. Projects made earlier keep working as before.
+- [x] P10.2 Make a new folder for a project, or use one already on the computer. Refuse unsafe folders and folders another project uses.
+- [x] P10.3 Run every project task in the project's folder, and stop with a clear reason when it is missing.
+- [x] P10.4 Keep confined agents inside the folder even when it contains links, and stop paired devices from choosing folders on the host.
+- [x] P10.5 Give projects made in the desktop app a shared folder.
+
+New project screens (desktop):
+
+- [ ] P10.6 Choose Code or Creative, then the type, name, and folder.
+- [ ] P10.7 Start a project from a Git repository.
+
+Project workspace (desktop):
+
+- [ ] P10.8 Show chat on the left, with a bar to resize it, and the result on the right.
+- [ ] P10.9 Show plans, progress, approvals, and problems as messages in that chat.
+- [ ] P10.10 Preview tab for documents, slides, images, and video.
+- [ ] P10.11 Code tab with a file list and a read-only viewer; a Files tab for creative projects.
+- [ ] P10.12 Run and preview code projects, with a console.
+
+Working with a plan:
+
+- [ ] P10.13 Change a plan before it starts.
+- [ ] P10.14 Try again, continue, or switch model after a step stops.
+
+**Exit criteria:** a person can create a code or creative project, choose where its files live, and take it from request to approved result without leaving the project screen.
+
 ## Per-milestone operating checklist
 
 For every task beyond Phase 0: inspect the implementation, identify reusable pieces, publish a concise design and acceptance criteria, write failing tests first, implement the smallest complete vertical slice, run relevant tests/static analysis after the final edit, update docs/roadmap/progress, demonstrate behavior, and list remaining limitations. A phase remains open when any acceptance condition is not verified.
