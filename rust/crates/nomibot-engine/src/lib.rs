@@ -14,7 +14,7 @@ mod reference;
 mod studio;
 
 pub use crew::base_name;
-pub use project_run::{ProjectRun, RunState, RunTarget};
+pub use project_run::{is_local_address, ProjectRun, RunState, RunTarget};
 
 use async_trait::async_trait;
 use nomibot_agent::{

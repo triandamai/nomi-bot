@@ -219,3 +219,11 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Tests:** `slides_tests.rs` (3 tests) and two desktop tests, all seen failing first except the check that other pages are not slides, plus a window test.
 - **Not verified:** how slides look, and opening a real video in a player.
 - **Checks after the final edit:** `rust/`: 315 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Sites and video inside the project
+
+- **Design:** ADR 0028, tasks P10.10c and P10.12b. macOS only; other systems open the browser or player.
+- **Tests:** `web_view_tests.rs` (3 tests) and three desktop tests, seen failing first, plus a window test. Test windows have no system window, so these do not open the real view.
+- **Tried once by hand-written probe on macOS, not kept:** the real view loaded a page and a local server, played a video, and refused a hidden file, a file outside the folder, and another site.
+- **Not verified:** how it looks in the project page, resizing the bar beside it, and the hiding under dialogs in the real app.
+- **Checks after the final edit:** `rust/`: 321 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

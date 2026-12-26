@@ -9,6 +9,7 @@ mod profile;
 mod shortcuts;
 mod state;
 mod views;
+mod web_view;
 mod workspace;
 
 use ds::assets::NomiAssets;
@@ -52,6 +53,8 @@ pub struct NomiBotApp {
     pub new_crew_scroll: ScrollHandle,
     pub new_project_scroll: ScrollHandle,
     pub workspace_scroll: ScrollHandle,
+    #[cfg(target_os = "macos")]
+    pub web_view: Option<(web_view::WebTarget, Entity<gpui_component::webview::WebView>)>,
     pub run_scroll: gpui::UniformListScrollHandle,
     pub organization_scroll: ScrollHandle,
     pub showcase_list: ListState,
@@ -303,6 +306,8 @@ impl NomiBotApp {
             new_crew_scroll: ScrollHandle::new(),
             new_project_scroll: ScrollHandle::new(),
             workspace_scroll: ScrollHandle::new(),
+            #[cfg(target_os = "macos")]
+            web_view: None,
             run_scroll: gpui::UniformListScrollHandle::new(),
             organization_scroll: ScrollHandle::new(),
             showcase_list: ListState::new(0, ListAlignment::Top, px(220.0)),
@@ -544,6 +549,9 @@ impl Render for NomiBotApp {
         if !self.state.agent_setup_completed {
             return self.render_agent_setup_screen(window, cx).into_any_element();
         }
+
+        #[cfg(target_os = "macos")]
+        self.sync_web_view(window, cx);
 
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let stage = match self.state.active_page {

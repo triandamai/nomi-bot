@@ -24,4 +24,4 @@ A person who asked for a game or an app had no way to try it without a terminal.
 - A crash of Nomi can leave a program running.
 - Programs that ask questions in the terminal do not work, because nothing can be typed.
 - Tools installed only through a shell setup file, such as `nvm`, may not be found when Nomi is opened from the desktop.
-- A running website opens in the person's browser, not inside Nomi.
+- A running website shows inside Nomi on macOS (ADR 0028). Elsewhere it opens in the person's browser.

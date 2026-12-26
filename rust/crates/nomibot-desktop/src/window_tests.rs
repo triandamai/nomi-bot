@@ -336,3 +336,24 @@ fn slides_and_videos_draw_in_the_project_preview(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn a_page_shown_inside_the_project_draws_with_a_way_back(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.state.open_organization(OrganizationTab::Overview);
+        assert!(app.state.create_organization("Acme"));
+        assert!(app.state.create_project("Launch"));
+        let id = app.state.selected_project().unwrap().project.id.clone();
+        app.open_project(&id, window, cx);
+        app.state.workspace.web = Some(crate::web_view::WebTarget::Page {
+            folder: "/nowhere".into(),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert!(app.state.web_is_on_top()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert!(app.state.workspace.web.is_none()));
+}

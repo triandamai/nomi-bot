@@ -3,6 +3,7 @@
 
 use crate::organization::snapshot;
 use crate::state::{DesktopAppState, NavPage};
+use crate::web_view::WebTarget;
 use nomibot_core::*;
 use nomibot_engine::{ProjectRun, RunTarget};
 
@@ -28,6 +29,10 @@ pub struct WorkspaceState {
     /// How a code project can be tried now.
     pub run_target: Option<RunTarget>,
     pub run: Option<ProjectRun>,
+    /// What a person chose to see inside the page.
+    pub web: Option<WebTarget>,
+    /// Which file is playing, and its version.
+    playing: Option<(String, u64)>,
     /// The newest result shown by itself, so choosing another one is respected.
     shown_result: Option<(String, u64)>,
 }
@@ -106,6 +111,7 @@ impl DesktopAppState {
         } else {
             None
         };
+        self.drop_stale_web();
         if self.workspace.tab == ResultTab::Files {
             self.load_project_files(&project_id);
         }
@@ -181,6 +187,65 @@ impl DesktopAppState {
         }
     }
 
+    /// Shows the running program, or the project's page, inside Nomi.
+    pub fn show_site(&mut self) {
+        let running = self.workspace.run.as_ref().and_then(|r| r.address.clone());
+        self.workspace.web = match (running, &self.workspace.run_target) {
+            (Some(address), _) => Some(WebTarget::Address(address)),
+            (None, Some(RunTarget::Page(page))) => page.parent().map(|folder| WebTarget::Page {
+                folder: folder.to_owned(),
+            }),
+            _ => None,
+        };
+    }
+
+    pub fn show_media(&mut self) {
+        let Some(file) = self.playable_file() else {
+            return;
+        };
+        let open = self.organization.artifact.as_ref();
+        self.workspace.playing =
+            open.map(|open| (open.artifact.id.clone(), open.artifact.current_version));
+        let video = open.is_some_and(|open| open.preview.media_type.starts_with("video/"));
+        self.workspace.web = Some(WebTarget::Media { file, video });
+    }
+
+    /// Closes what is shown when it stopped, was removed, or another file took its place.
+    fn drop_stale_web(&mut self) {
+        let current = match &self.workspace.web {
+            None => return,
+            Some(WebTarget::Address(address)) => {
+                let run = self.workspace.run.as_ref();
+                run.and_then(|run| run.address.as_ref()) == Some(address)
+            }
+            Some(WebTarget::Page { folder }) => matches!(
+                &self.workspace.run_target,
+                Some(RunTarget::Page(page)) if page.parent() == Some(folder)
+            ),
+            Some(WebTarget::Media { .. }) => {
+                let open = self.organization.artifact.as_ref();
+                self.workspace.playing
+                    == open.map(|open| (open.artifact.id.clone(), open.artifact.current_version))
+            }
+        };
+        if !current {
+            self.workspace.web = None;
+        }
+    }
+
+    /// The system draws the web view above everything else, so it hides for other layers.
+    pub fn web_is_on_top(&self) -> bool {
+        self.workspace.web.is_some()
+            && self.active_page == NavPage::Project
+            && self.workspace.tab == ResultTab::Preview
+            && self.organization.error.is_none()
+            && self.organization.dialog.is_none()
+            && !self.command_palette_open
+            && !self.model_picker_open
+            && !self.profile.editing
+            && self.profile.legal_modal.is_none()
+    }
+
     /// Loads new console lines of the open project. Says whether there were any.
     pub fn poll_project_run(&mut self) -> bool {
         let Some(project_id) = &self.organization.project_id else {
@@ -193,6 +258,7 @@ impl DesktopAppState {
             return false;
         }
         self.workspace.run = self.engine.project_run(project_id);
+        self.drop_stale_web();
         true
     }
 

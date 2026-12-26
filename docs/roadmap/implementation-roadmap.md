@@ -151,7 +151,7 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 ## Phase 10 — Project workspace
 
-**Status: In progress.** Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
+**Status: Implemented; a look at the pages and runs with real accounts remain.** Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
 
 Project type and shared folder (engine, ADR 0025):
 
@@ -172,10 +172,10 @@ Project workspace (desktop):
 - [x] P10.9 Show plans, progress, approvals, and problems as messages in that chat.
 - [x] P10.10 Preview tab for the newest result: text and images show inside the app.
 - [x] P10.10b Show slides one page at a time in the Preview tab, and play video and sound in the person's own player, also before approving them.
-- [ ] P10.10c Play video inside the Preview tab. The app has no video view yet.
+- [x] P10.10c Play video and sound inside the Preview tab on macOS. Windows and Linux open the person's own player.
 - [x] P10.11 Code tab with a file list and a read-only viewer; a Files tab for creative projects.
 - [x] P10.12 Run and stop code projects, with a console, and open them in the browser.
-- [ ] P10.12b Show a running website inside the Preview tab. This needs a browser view that the app does not have yet.
+- [x] P10.12b Show a running website or a plain page inside the Preview tab on macOS. Windows and Linux open the browser.
 
 Working with a plan:
 

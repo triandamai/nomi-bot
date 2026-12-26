@@ -23,4 +23,4 @@ Opening a project led to separate Work and Studio tabs. A person had to know whi
 - The chat shows the 20 newest requests. Older ones are in Projects, under Work.
 - The viewer is read-only. Changes go through the crew or the person's own editor.
 - Slides are read back from the stored deck and drawn by the app. Its HTML is never run, and other HTML files still show as source text.
-- Video and sound open in the person's own player, from one copy inside Nomi's data that the next one replaces. This works before approval, because a reviewer must see the file. "Save a copy" still waits for approval.
+- Video and sound play inside the project on macOS (ADR 0028), and otherwise in the person's own player, from one copy inside Nomi's data that the next one replaces. This works before approval, because a reviewer must see the file. "Save a copy" still waits for approval.

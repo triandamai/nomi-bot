@@ -170,7 +170,7 @@ fn a_code_project_can_be_run_and_stopped_from_its_page() {
     assert!(app.workspace.run_target.is_none() && !app.run_project());
     let folder = app.selected_project().unwrap().project.folder.clone();
     let main = std::path::PathBuf::from(folder.unwrap()).join("main.py");
-    std::fs::write(&main, "import time\nprint('hello')\ntime.sleep(60)").unwrap();
+    std::fs::write(&main, "import time\nprint('hello http://localhost:4100')\ntime.sleep(60)").unwrap();
     app.refresh_organization();
     assert!(matches!(
         &app.workspace.run_target,
@@ -187,7 +187,7 @@ fn a_code_project_can_be_run_and_stopped_from_its_page() {
         }
         panic!("never happened: {:?}", app.workspace.run);
     };
-    wait(&mut app, &|run| run.lines == ["hello"]);
+    wait(&mut app, &|run| run.lines == ["hello http://localhost:4100"]);
     // Nothing new, so nothing is drawn again.
     assert!(!app.poll_project_run());
 
@@ -197,8 +197,13 @@ fn a_code_project_can_be_run_and_stopped_from_its_page() {
     assert!(!app.poll_project_run());
     app.open_project(&id);
     assert_eq!(app.workspace.run.as_ref().unwrap().state, RunState::Running);
+    app.show_site();
+    let shown = WebTarget::Address("http://localhost:4100/".into());
+    assert_eq!(app.workspace.web, Some(shown));
     app.stop_project();
     wait(&mut app, &|run| run.state == RunState::Stopped);
+    // A stopped program has nothing to show.
+    assert!(app.workspace.web.is_none());
 
     // A changed way to start is shown before it can be used.
     std::fs::remove_file(&main).unwrap();
@@ -282,4 +287,56 @@ fn video_can_be_played_while_it_waits_for_review() {
     assert!(voice.exists() && !path.exists());
     add_file(&mut app, ArtifactKind::Other, "text/html", b"<script>");
     assert!(app.playable_file().is_none());
+}
+
+#[test]
+fn a_page_shows_inside_the_project_until_it_is_closed() {
+    let mut app = app_with(ProjectKind::Website, &[]);
+    app.show_site();
+    assert!(app.workspace.web.is_none());
+    let folder = app.selected_project().unwrap().project.folder.clone();
+    let folder = std::path::PathBuf::from(folder.unwrap());
+    std::fs::write(folder.join("index.html"), "<h1>Hi</h1>").unwrap();
+    app.refresh_organization();
+    // Nothing the crew made opens without a press.
+    assert!(app.workspace.web.is_none());
+    app.show_site();
+    assert_eq!(app.workspace.web, Some(WebTarget::Page { folder: folder.clone() }));
+    assert!(app.web_is_on_top());
+
+    // The system draws it above everything, so it steps aside.
+    app.command_palette_open = true;
+    assert!(!app.web_is_on_top());
+    app.command_palette_open = false;
+    app.model_picker_open = true;
+    assert!(!app.web_is_on_top());
+    app.model_picker_open = false;
+    app.organization.dialog = Some(OrganizationDialog::NewOrganization);
+    assert!(!app.web_is_on_top());
+    app.organization.dialog = None;
+    app.show_result_tab(ResultTab::Files);
+    assert!(!app.web_is_on_top() && app.workspace.web.is_some());
+    app.show_result_tab(ResultTab::Preview);
+    assert!(app.web_is_on_top());
+
+    assert!(app.close_top_layer());
+    assert!(app.workspace.web.is_none() && !app.web_is_on_top());
+    app.show_site();
+    std::fs::remove_file(folder.join("index.html")).unwrap();
+    app.refresh_organization();
+    assert!(app.workspace.web.is_none());
+}
+
+#[test]
+fn a_video_plays_inside_the_project_and_makes_way_for_the_next_file() {
+    let mut app = app_with(ProjectKind::Video, &[]);
+    app.show_media();
+    assert!(app.workspace.web.is_none());
+    add_file(&mut app, ArtifactKind::Video, "video/mp4", b"frames");
+    app.show_media();
+    assert!(matches!(&app.workspace.web, Some(WebTarget::Media { video: true, .. })));
+    app.refresh_organization();
+    assert!(app.workspace.web.is_some());
+    add_file(&mut app, ArtifactKind::Audio, "audio/mpeg", b"voice");
+    assert!(app.workspace.web.is_none());
 }

@@ -19,6 +19,7 @@ use crate::ds::tokens::{
 use crate::new_project::{home_folder, short_path};
 use crate::organization::OrganizationTab;
 use crate::state::DesktopAppState;
+use crate::web_view::{WebTarget, CAN_SHOW};
 use crate::workspace::{plan_action, plan_message, PlanAction, ResultTab};
 use crate::NomiBotApp;
 
@@ -51,6 +52,118 @@ impl NomiBotApp {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         cx.notify();
+    }
+
+    /// Opens, hides, or closes the system's web view to match the page.
+    #[cfg(target_os = "macos")]
+    pub fn sync_web_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.state.workspace.web.as_ref();
+        let wanted = wanted.filter(|_| self.state.active_page == crate::state::NavPage::Project);
+        if self.web_view.as_ref().map(|(target, _)| target) != wanted {
+            let wanted = wanted.cloned();
+            self.web_view = None;
+            // Test windows have no system window to put a view in.
+            if let Some(target) = wanted.filter(|_| !cfg!(test)) {
+                match crate::web_view::native::open(&target, window, cx) {
+                    Some(view) => self.web_view = Some((target, cx.new(|_| view))),
+                    None => {
+                        self.state.workspace.web = None;
+                        self.state.status_banner =
+                            Some("It could not be shown here. Open it in your browser.".into());
+                    }
+                }
+            }
+        }
+        let on_top = self.state.web_is_on_top();
+        if let Some((_, view)) = &self.web_view {
+            if view.read(cx).visible() != on_top {
+                view.update(cx, |view, _| if on_top { view.show() } else { view.hide() });
+            }
+        }
+    }
+
+    /// What is shown inside the page, with a way back.
+    fn workspace_web(&self, target: &WebTarget, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+        let title = match target {
+            WebTarget::Address(address) => address.clone(),
+            WebTarget::Page { .. } => "index.html".into(),
+            WebTarget::Media { file, .. } => file
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
+        let outside = match target {
+            WebTarget::Media { .. } => "Open in player",
+            _ => "Open in browser",
+        };
+        let opened = target.clone();
+        let bar = div()
+            .flex_shrink_0()
+            .w_full()
+            .px(px(16.0))
+            .py(px(8.0))
+            .border_b_1()
+            .border_color(t.border)
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(TEXT_CONTROL))
+                    .text_color(t.text_2)
+                    .child(title),
+            )
+            .child(
+                button("ws-web-reload", "Reload", NvButtonVariant::Ghost, None, t).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        // Made again on the next draw.
+                        #[cfg(target_os = "macos")]
+                        {
+                            this.web_view = None;
+                        }
+                        let _ = this;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                button("ws-web-outside", outside, NvButtonVariant::Ghost, None, t).on_click(
+                    cx.listener(move |_, _, _, cx| match &opened {
+                        WebTarget::Address(address) => cx.open_url(address),
+                        WebTarget::Page { folder } => {
+                            cx.open_with_system(&folder.join("index.html"))
+                        }
+                        WebTarget::Media { file, .. } => cx.open_with_system(file),
+                    }),
+                ),
+            )
+            .child(
+                button("ws-web-close", "Close", NvButtonVariant::Secondary, None, t).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.state.workspace.web = None;
+                        cx.notify();
+                    }),
+                ),
+            );
+        let space = div().flex_1().min_h_0().w_full();
+        #[cfg(target_os = "macos")]
+        let space = space.children(
+            self.web_view
+                .as_ref()
+                .filter(|_| self.state.web_is_on_top())
+                .map(|(_, view)| view.clone()),
+        );
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(bar)
+            .child(space)
     }
 
     pub fn render_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -437,8 +550,12 @@ impl NomiBotApp {
                 )),
             );
         }
-        let content = match tab {
-            ResultTab::Preview => nv_scroll_y_stretch(
+        let web = self.state.workspace.web.as_ref();
+        let content = match (tab, web) {
+            (ResultTab::Preview, Some(target)) => {
+                self.workspace_web(target, t, cx).into_any_element()
+            }
+            (ResultTab::Preview, None) => nv_scroll_y_stretch(
                 "workspace-preview",
                 &self.organization_scroll,
                 div()
@@ -451,7 +568,7 @@ impl NomiBotApp {
                     .child(self.workspace_preview(code, t, cx)),
             )
             .into_any_element(),
-            ResultTab::Files => self.workspace_files(t, cx),
+            (ResultTab::Files, _) => self.workspace_files(t, cx),
         };
         div()
             .size_full()
@@ -521,6 +638,24 @@ impl NomiBotApp {
             return None;
         }
         let mut buttons = actions().flex_wrap();
+        let can_show = CAN_SHOW
+            && (run.is_some_and(|run| run.address.is_some())
+                || (!running && matches!(workspace.run_target, Some(RunTarget::Page(_)))));
+        if can_show {
+            buttons = buttons.child(
+                button("ws-show", "Show here", NvButtonVariant::Primary, None, t).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.state.show_site();
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        let outside = if can_show {
+            NvButtonVariant::Secondary
+        } else {
+            NvButtonVariant::Primary
+        };
         let (title, detail, command, script) = match &workspace.run_target {
             _ if running => ("Running", None, run.map(|r| r.command.clone()), None),
             Some(RunTarget::Command { command, script }) => (
@@ -529,13 +664,13 @@ impl NomiBotApp {
                 Some(command.clone()),
                 script.clone(),
             ),
-            Some(RunTarget::Page(_)) => ("Try it", Some("This page opens in your browser."), None, None),
+            Some(RunTarget::Page(_)) => ("Try it", Some("Your crew's page is ready to open."), None, None),
             None => ("Try it", Some("There is nothing to run right now."), None, None),
         };
         if running {
             if let Some(address) = run.and_then(|run| run.address.clone()) {
                 buttons = buttons.child(
-                    button("ws-open-address", "Open in browser", NvButtonVariant::Primary, None, t)
+                    button("ws-open-address", "Open in browser", outside, None, t)
                         .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&address))),
                 );
             }
@@ -549,7 +684,7 @@ impl NomiBotApp {
             );
         } else if let Some(RunTarget::Page(page)) = workspace.run_target.clone() {
             buttons = buttons.child(
-                button("ws-open-page", "Open in browser", NvButtonVariant::Primary, None, t)
+                button("ws-open-page", "Open in browser", outside, None, t)
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&page))),
             );
         } else if workspace.run_target.is_some() {

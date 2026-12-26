@@ -24,6 +24,8 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"
+# The web view uses the system's own browser engine. Linux would need extra system packages.
+gpui-component = { workspace = true, features = ["webview"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

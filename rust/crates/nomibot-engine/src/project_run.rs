@@ -158,20 +158,30 @@ fn clean_line(raw: &str) -> String {
     mask_secrets_in_text(&text)
 }
 
+/// Reads an address only when it is on this computer.
+fn local_url(address: &str) -> Option<reqwest::Url> {
+    let mut url = reqwest::Url::parse(address).ok()?;
+    let host = url.host_str()?.to_owned();
+    if host == "0.0.0.0" || host == "[::]" {
+        url.set_host(Some("localhost")).ok()?;
+    } else if !matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
+        return None;
+    }
+    let plain = url.username().is_empty() && url.password().is_none();
+    (plain && matches!(url.scheme(), "http" | "https")).then_some(url)
+}
+
+/// Whether a page is served by this computer.
+pub fn is_local_address(address: &str) -> bool {
+    local_url(address).is_some()
+}
+
 /// The first web address in a line that is on this computer. Others are never offered.
 fn local_address(line: &str) -> Option<String> {
     line.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')'))
         .filter(|word| word.starts_with("http://") || word.starts_with("https://"))
-        .filter_map(|word| reqwest::Url::parse(word.trim_end_matches(['.', ',', ';'])).ok())
-        .find_map(|mut url| {
-            let host = url.host_str()?.to_owned();
-            if host == "0.0.0.0" || host == "[::]" {
-                url.set_host(Some("localhost")).ok()?;
-            } else if !matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
-                return None;
-            }
-            (url.username().is_empty() && url.password().is_none()).then(|| url.to_string())
-        })
+        .find_map(|word| local_url(word.trim_end_matches(['.', ',', ';'])))
+        .map(|url| url.to_string())
 }
 
 /// A real file or folder, not a link that could lead elsewhere.

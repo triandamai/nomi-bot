@@ -943,14 +943,24 @@ impl NomiBotApp {
             Self::slide_view(slide, open.slide, open.slides.len(), t, cx)
         } else if open.is_playable() {
             let video = open.artifact.kind == ArtifactKind::Video;
+            let here = crate::web_view::CAN_SHOW && self.state.active_page == NavPage::Project;
             nv_state_banner(
                 NvStateKind::Empty,
                 if video { "Your video is ready" } else { "Your recording is ready" },
-                Some("It opens in the player on this computer.".into()),
+                Some(
+                    if here {
+                        "Play it here to check it."
+                    } else {
+                        "It opens in the player on this computer."
+                    }
+                    .into(),
+                ),
                 Some(
                     button("org-file-play", "Play", NvButtonVariant::Primary, None, t)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(path) = this.state.playable_file() {
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if here {
+                                this.state.show_media();
+                            } else if let Some(path) = this.state.playable_file() {
                                 cx.open_with_system(&path);
                             }
                             cx.notify();
