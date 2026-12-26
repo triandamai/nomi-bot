@@ -40,6 +40,18 @@ pub struct OpenArtifact {
     pub artifact: Artifact,
     pub preview: ArtifactPreview,
     pub image: Option<Arc<Image>>,
+    /// Filled for a presentation.
+    pub slides: Vec<Vec<SlidePart>>,
+    pub slide: usize,
+}
+
+impl OpenArtifact {
+    pub fn is_playable(&self) -> bool {
+        matches!(
+            self.preview.media_type.as_str(),
+            "video/mp4" | "audio/mpeg" | "audio/wav"
+        )
+    }
 }
 
 pub struct CrewFilePreview {
@@ -424,7 +436,7 @@ impl DesktopAppState {
         Some(format!("{} {what}", automation.name))
     }
 
-    fn owner_id(&self) -> String {
+    pub(crate) fn owner_id(&self) -> String {
         self.engine
             .storage
             .local_actor_id()
@@ -533,27 +545,83 @@ impl DesktopAppState {
             },
             ArtifactPreview
         )?;
-        let image = image_format(&preview.media_type).and_then(|format| {
-            let content = self
-                .engine
-                .storage
-                .read_artifact_version_content(
-                    artifact_id,
-                    artifact.current_version,
-                    &participant_id,
-                    participant_kind,
-                )
-                .ok()?;
-            Some(Arc::new(Image::from_bytes(format, content)))
-        });
+        let format = image_format(&preview.media_type);
+        let is_deck = artifact.kind == ArtifactKind::Presentation;
+        let content = if format.is_some() || is_deck {
+            self.artifact_content(artifact_id, artifact.current_version)
+        } else {
+            None
+        };
+        let slides = content
+            .as_deref()
+            .filter(|_| is_deck)
+            .and_then(|content| slides_from_html(&String::from_utf8_lossy(content)))
+            .unwrap_or_default();
+        // The same file opened again after news stays on its slide.
+        let slide = self
+            .organization
+            .artifact
+            .as_ref()
+            .filter(|open| {
+                open.artifact.id == artifact.id
+                    && open.artifact.current_version == artifact.current_version
+            })
+            .map_or(0, |open| open.slide);
+        let image = format
+            .zip(content)
+            .map(|(format, content)| Arc::new(Image::from_bytes(format, content)));
         Ok(OpenArtifact {
             artifact,
             preview,
             image,
+            slide: slide.min(slides.len().saturating_sub(1)),
+            slides,
         })
     }
 
     /// The open file's name and content, for saving a copy.
+    /// What a person may read, also while it waits for their review.
+    fn artifact_content(&self, artifact_id: &str, version: u64) -> Option<Vec<u8>> {
+        self.engine
+            .storage
+            .read_artifact_version_content(
+                artifact_id,
+                version,
+                &self.owner_id(),
+                ParticipantKind::OrganizationMember,
+            )
+            .ok()
+    }
+
+    pub fn turn_slide(&mut self, by: isize) {
+        if let Some(open) = &mut self.organization.artifact {
+            let last = open.slides.len().saturating_sub(1);
+            open.slide = open.slide.saturating_add_signed(by).min(last);
+        }
+    }
+
+    /// Puts the open video or sound where the person's own player can read it. The copy is
+    /// inside Nomi's data and replaces the one before. Nothing that could run is copied.
+    pub fn playable_file(&mut self) -> Option<std::path::PathBuf> {
+        let open = self.organization.artifact.as_ref()?;
+        if !open.is_playable() {
+            return None;
+        }
+        let name = export_file_name(&open.artifact.title, &open.preview.media_type);
+        let content = self.artifact_content(&open.artifact.id, open.artifact.current_version);
+        let folder = self.engine.storage.data_dir().join("playing");
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.join(name);
+        let written = content.is_some_and(|content| {
+            std::fs::create_dir_all(&folder).is_ok() && std::fs::write(&path, content).is_ok()
+        });
+        if !written {
+            self.status_banner = Some("This file could not be opened.".into());
+            return None;
+        }
+        Some(path)
+    }
+
     pub fn export_open_artifact(&mut self) -> Option<(String, Vec<u8>)> {
         let artifact = &self.organization.artifact.as_ref()?.artifact;
         let command = Command::ExportArtifact {

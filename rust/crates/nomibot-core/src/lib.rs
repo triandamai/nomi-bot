@@ -38,7 +38,7 @@ pub use content_blocks::{
 pub use crew_package::*;
 pub use deliverable::{
     escape_html, export_file_name, markdown_to_html, preview_excerpt, preview_kind, render_export,
-    role_allows, slides_to_html, split_slides, ArtifactAction, ArtifactExport,
+    role_allows, slides_from_html, slides_to_html, split_slides, SlidePart, ArtifactAction, ArtifactExport,
     ArtifactExportFormat, ArtifactPreview, ArtifactPreviewKind, MAX_PREVIEW_CHARS,
 };
 pub use error::CoreError;

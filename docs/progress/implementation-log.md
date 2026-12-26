@@ -211,3 +211,11 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Tests:** `project_run_tests.rs` (5 tests, seen failing first) covers finding the command, links, output, stopping a program with its helper, limits, and a changed command. Three unit tests cover addresses, console text, and keys. Two desktop tests and a window test cover the page.
 - **Not verified:** how the card looks, a real `npm`, Cargo, or Go project, Windows, and opening the browser.
 - **Checks after the final edit:** `rust/`: 309 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Slides and video in the preview
+
+- **Design:** ADR 0026, task P10.10b. P10.10c (video inside the app) is not done.
+- **Bug fixed:** a presentation showed its HTML source instead of its slides, in projects and in Studio.
+- **Tests:** `slides_tests.rs` (3 tests) and two desktop tests, all seen failing first except the check that other pages are not slides, plus a window test.
+- **Not verified:** how slides look, and opening a real video in a player.
+- **Checks after the final edit:** `rust/`: 315 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

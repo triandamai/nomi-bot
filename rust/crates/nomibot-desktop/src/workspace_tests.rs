@@ -214,3 +214,72 @@ fn creative_projects_have_nothing_to_run() {
     app.refresh_organization();
     assert!(app.workspace.run_target.is_none());
 }
+
+fn add_file(app: &mut DesktopAppState, kind: ArtifactKind, media_type: &str, content: &[u8]) {
+    let project_id = app.organization.project_id.clone().unwrap();
+    let participant_id = app.owner_id();
+    app.dispatch(Command::CreateArtifact {
+        project_id,
+        participant_id,
+        participant_kind: ParticipantKind::OrganizationMember,
+        title: "Latte launch".into(),
+        kind,
+        media_type: media_type.into(),
+        content: content.to_vec(),
+        provenance: ArtifactProvenance {
+            execution_id: None,
+            agent_id: None,
+            capability: CapabilityId::DocumentCreate,
+        },
+        input_artifacts: Vec::new(),
+    })
+    .unwrap();
+    app.refresh_organization();
+}
+
+#[test]
+fn a_presentation_shows_one_slide_at_a_time() {
+    let mut app = app_with(ProjectKind::Presentation, &[]);
+    let html = slides_to_html("Latte launch", "# One\n---\n# Two");
+    add_file(&mut app, ArtifactKind::Presentation, "text/html", html.as_bytes());
+    let shown = |app: &DesktopAppState| {
+        let open = app.organization.artifact.as_ref().unwrap();
+        (open.slide, open.slides.len())
+    };
+    assert_eq!(shown(&app), (0, 2));
+    app.turn_slide(-1);
+    assert_eq!(shown(&app), (0, 2));
+    app.turn_slide(1);
+    app.turn_slide(1);
+    // News from the crew does not turn the page back.
+    app.refresh_organization();
+    assert_eq!(shown(&app), (1, 2));
+}
+
+#[test]
+fn video_can_be_played_while_it_waits_for_review() {
+    let mut app = app_with(ProjectKind::Video, &[]);
+    assert!(app.playable_file().is_none());
+    add_file(&mut app, ArtifactKind::Video, "video/mp4", b"frames");
+    let artifact = app.organization.artifact.as_ref().unwrap().artifact.clone();
+    let requester_id = app.owner_id();
+    app.dispatch(Command::RequestArtifactApproval {
+        artifact_id: artifact.id,
+        version: artifact.current_version,
+        requester_id,
+        requester_kind: ParticipantKind::OrganizationMember,
+    })
+    .unwrap();
+    assert!(app.export_open_artifact().is_none());
+    let path = app.playable_file().unwrap();
+    assert_eq!(path.file_name().unwrap(), "latte-launch.mp4");
+    assert!(path.starts_with(app.engine.storage.data_dir()));
+    assert_eq!(std::fs::read(&path).unwrap(), b"frames");
+
+    // Only the newest copy is kept, and pages are never opened this way.
+    add_file(&mut app, ArtifactKind::Audio, "audio/mpeg", b"voice");
+    let voice = app.playable_file().unwrap();
+    assert!(voice.exists() && !path.exists());
+    add_file(&mut app, ArtifactKind::Other, "text/html", b"<script>");
+    assert!(app.playable_file().is_none());
+}

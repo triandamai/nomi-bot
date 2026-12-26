@@ -171,7 +171,8 @@ Project workspace (desktop):
 - [x] P10.8 Show chat on the left, with a bar to resize it, and the result on the right.
 - [x] P10.9 Show plans, progress, approvals, and problems as messages in that chat.
 - [x] P10.10 Preview tab for the newest result: text and images show inside the app.
-- [ ] P10.10b Show slides as pages and play video in the Preview tab. Until then, "Save a copy" opens them in another app.
+- [x] P10.10b Show slides one page at a time in the Preview tab, and play video and sound in the person's own player, also before approving them.
+- [ ] P10.10c Play video inside the Preview tab. The app has no video view yet.
 - [x] P10.11 Code tab with a file list and a read-only viewer; a Files tab for creative projects.
 - [x] P10.12 Run and stop code projects, with a console, and open them in the browser.
 - [ ] P10.12b Show a running website inside the Preview tab. This needs a browser view that the app does not have yet.

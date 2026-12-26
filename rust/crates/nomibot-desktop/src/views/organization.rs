@@ -9,7 +9,7 @@ use gpui_component::switch::Switch;
 use gpui_component::IconName;
 use nomibot_core::{
     ArtifactKind, DecisionKind, ExecutionAttemptStatus, PendingDecision, ProjectProgress,
-    TaskStatus,
+    SlidePart, TaskStatus,
 };
 
 use crate::ds::blocks::{nv_mascot, nv_setting_row, nv_state_banner, NvStateKind};
@@ -19,7 +19,7 @@ use crate::ds::primitives::{
     NvButtonVariant, NvCardElevation, NvCardPadding,
 };
 use crate::ds::shells::{nv_scroll_y, nv_top_bar};
-use crate::ds::tokens::{CrewId, NomiTokens, TEXT_CONTROL, TEXT_META, TEXT_TITLE};
+use crate::ds::tokens::{CrewId, NomiTokens, R_MD, TEXT_CONTROL, TEXT_META, TEXT_TITLE};
 use crate::home::HomeDecision;
 use crate::organization::{
     ago, artifact_kind_label, capability_label, run_status_label, task_status_label, trigger_label,
@@ -48,13 +48,13 @@ pub fn button(
     nv_button(id, label, variant, NvButtonSize::Sm, icon, None, t)
 }
 
-pub fn section(label: &'static str, t: &NomiTokens) -> Div {
+pub fn section(label: impl Into<SharedString>, t: &NomiTokens) -> Div {
     div()
         .flex_shrink_0()
         .text_size(px(TEXT_META))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.text_3)
-        .child(label)
+        .child(label.into())
 }
 
 pub fn list_card(t: &NomiTokens) -> Div {
@@ -939,7 +939,28 @@ impl NomiBotApp {
         }
 
         page = page.child(section(artifact_kind_label(open.artifact.kind), t));
-        let preview = if let Some(image) = &open.image {
+        let preview = if let Some(slide) = open.slides.get(open.slide) {
+            Self::slide_view(slide, open.slide, open.slides.len(), t, cx)
+        } else if open.is_playable() {
+            let video = open.artifact.kind == ArtifactKind::Video;
+            nv_state_banner(
+                NvStateKind::Empty,
+                if video { "Your video is ready" } else { "Your recording is ready" },
+                Some("It opens in the player on this computer.".into()),
+                Some(
+                    button("org-file-play", "Play", NvButtonVariant::Primary, None, t)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(path) = this.state.playable_file() {
+                                cx.open_with_system(&path);
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+                t,
+            )
+            .into_any_element()
+        } else if let Some(image) = &open.image {
             nv_card(NvCardElevation::Flat, NvCardPadding::Sm, t)
                 .w_full()
                 .child(
@@ -962,13 +983,95 @@ impl NomiBotApp {
             .into_any_element()
         };
         page = page.child(preview);
-        if open.preview.truncated {
+        if open.preview.truncated && open.slides.is_empty() {
             page = page.child(section(
                 "This is the beginning. Save a copy to read all of it.",
                 t,
             ));
         }
         page.into_any_element()
+    }
+
+    fn slide_view(
+        parts: &[SlidePart],
+        index: usize,
+        count: usize,
+        t: &NomiTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut slide = nv_card(NvCardElevation::Flat, NvCardPadding::Md, t)
+            .w_full()
+            .min_h(px(360.0))
+            .p(px(40.0))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(14.0));
+        for part in parts {
+            let words = |text: &str, size: f32| {
+                div()
+                    .w_full()
+                    .text_size(px(size))
+                    .line_height(relative(1.4))
+                    .text_color(t.text)
+                    .child(text.to_owned())
+            };
+            slide = slide.child(match part {
+                SlidePart::Heading(level, text) => {
+                    words(text, if *level == 1 { 32.0 } else { 24.0 })
+                        .font_weight(FontWeight::SEMIBOLD)
+                }
+                SlidePart::Text(text) => words(text, 18.0),
+                SlidePart::Item(mark, text) => div()
+                    .w_full()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(18.0))
+                            .line_height(relative(1.4))
+                            .text_color(t.text_2)
+                            .child(mark.clone()),
+                    )
+                    .child(words(text, 18.0).flex_1().min_w_0()),
+                SlidePart::Quote(text) => words(text, 18.0)
+                    .pl(px(14.0))
+                    .border_l_2()
+                    .border_color(t.border)
+                    .text_color(t.text_2),
+                SlidePart::Code(text) => words(text, 14.0)
+                    .p(px(12.0))
+                    .rounded(px(R_MD))
+                    .bg(t.surface_2)
+                    .font_family("monospace"),
+            });
+        }
+        let turn = |id: &'static str, label: &'static str, by: isize, cx: &mut Context<Self>| {
+            button(id, label, NvButtonVariant::Secondary, None, t).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.state.turn_slide(by);
+                    cx.notify();
+                },
+            ))
+        };
+        let mut controls = actions().w_full().justify_center();
+        if index > 0 {
+            controls = controls.child(turn("slide-back", "Back", -1, cx));
+        }
+        controls = controls.child(section(format!("Slide {} of {count}", index + 1), t));
+        if index + 1 < count {
+            controls = controls.child(turn("slide-next", "Next", 1, cx));
+        }
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(slide)
+            .child(controls)
+            .into_any_element()
     }
 
     fn organization_crew(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {

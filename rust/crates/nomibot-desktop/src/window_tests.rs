@@ -283,3 +283,56 @@ fn a_code_project_draws_its_run_card_and_console(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn slides_and_videos_draw_in_the_project_preview(cx: &mut TestAppContext) {
+    use nomibot_core::*;
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.state.open_organization(OrganizationTab::Overview);
+        assert!(app.state.create_organization("Acme"));
+        assert!(app.state.create_project("Launch"));
+        let id = app.state.selected_project().unwrap().project.id.clone();
+        app.open_project(&id, window, cx);
+    });
+    let deck = slides_to_html("Deck", "# One\nHi\n- a\n> b\n```\nc\n```\n---\n## Two\n1. d");
+    for (kind, media_type, content) in [
+        (ArtifactKind::Presentation, "text/html", deck.as_bytes()),
+        (ArtifactKind::Video, "video/mp4", b"frames".as_slice()),
+    ] {
+        for step in 0..2 {
+            app.update(cx, |app, cx| {
+                if step == 0 {
+                    let project_id = app.state.organization.project_id.clone().unwrap();
+                    let participant_id = app.state.owner_id();
+                    app.state
+                        .dispatch(Command::CreateArtifact {
+                            project_id,
+                            participant_id,
+                            participant_kind: ParticipantKind::OrganizationMember,
+                            title: "Launch".into(),
+                            kind,
+                            media_type: media_type.into(),
+                            content: content.to_vec(),
+                            provenance: ArtifactProvenance {
+                                execution_id: None,
+                                agent_id: None,
+                                capability: CapabilityId::DocumentCreate,
+                            },
+                            input_artifacts: Vec::new(),
+                        })
+                        .unwrap();
+                    app.state.refresh_organization();
+                } else {
+                    app.state.turn_slide(1);
+                }
+                let open = app.state.organization.artifact.as_ref().unwrap();
+                assert_eq!(open.artifact.kind, kind);
+                assert_eq!(open.slides.len(), if open.is_playable() { 0 } else { 2 });
+                app.state.dark_mode = step == 0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    }
+}
