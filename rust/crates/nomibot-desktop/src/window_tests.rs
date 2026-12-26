@@ -3,7 +3,8 @@
 use super::*;
 use crate::organization::OrganizationTab;
 use crate::state::WorkspaceHubTab;
-use gpui::{TestAppContext, VisualTestContext};
+use crate::workspace::PlanAction;
+use gpui::{MouseButton, TestAppContext, VisualTestContext};
 
 fn open(cx: &mut TestAppContext) -> (Entity<NomiBotApp>, &mut VisualTestContext) {
     cx.executor().allow_parking();
@@ -356,4 +357,117 @@ fn a_page_shown_inside_the_project_draws_with_a_way_back(cx: &mut TestAppContext
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     app.read_with(cx, |app, _| assert!(app.state.workspace.web.is_none()));
+}
+
+#[gpui::test]
+fn a_long_request_is_readable_and_leaves_room_for_the_plan(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.state.open_organization(OrganizationTab::Overview);
+        assert!(app.state.create_organization("Acme"));
+        assert!(app.state.create_project("Build a product"));
+        assert!(app.state.install_studio_crew());
+        let id = app.state.selected_project().unwrap().project.id.clone();
+        app.open_project(&id, window, cx);
+        assert!(app.state.ask_project(
+            "A small website where a shop can make an invoice, send it, and see who has paid, with a simple list."
+        ));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let request = cx.debug_bounds("request").unwrap();
+    assert!(request.size.width > px(240.0), "{request:?}");
+    assert!(request.size.height < px(160.0), "{request:?}");
+}
+
+/// Opens a project with a finished deck that waits for approval.
+fn open_review(cx: &mut TestAppContext) -> (Entity<NomiBotApp>, &mut VisualTestContext) {
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        let deck = "# Coffee\nFresh\n---\n# Price";
+        app.state = DesktopAppState::boot_for_test_with_replies(&["Go", deck, "Good", deck]);
+        assert!(app.state.profile.save("Sari", 1));
+        app.state.complete_permissions_onboarding();
+        app.state.skip_agent_setup();
+        app.state.open_new_project();
+        app.state.new_project.parent = None;
+        app.state.new_project.kind = nomibot_core::ProjectKind::Presentation;
+        let job = app.state.start_new_project("Coffee", "").unwrap();
+        let done = app.state.runtime.block_on(job).unwrap();
+        assert!(app.state.finish_new_project(done));
+        let id = app.state.organization.project_id.clone().unwrap();
+        app.open_project(&id, window, cx);
+        assert!(app.state.ask_project("Three slides about coffee"));
+        let plan = app.state.open_draft().unwrap().plan.id.clone();
+        assert!(app.state.act_on_plan(&plan, PlanAction::Start));
+        let engine = app.state.engine.clone();
+        app.state.runtime.block_on(async move {
+            while engine.run_next_execution("w", 60_000).await.unwrap().is_some() {}
+        });
+        app.state.drain_streams();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (app, cx)
+}
+
+#[gpui::test]
+fn approval_is_asked_once_and_changes_are_typed_in_the_chat(cx: &mut TestAppContext) {
+    let (app, cx) = open_review(cx);
+    let card = cx.debug_bounds("decision").unwrap();
+    assert!(card.size.width > px(300.0) && card.size.height < px(220.0), "{card:?}");
+    assert!(cx.debug_bounds("file-decision").is_none());
+
+    app.update_in(cx, |app, window, cx| {
+        let id = app.state.organization.artifact.as_ref().unwrap().artifact.id.clone();
+        app.start_changes(&id, window, cx);
+    });
+    cx.run_until_parked();
+    // The question gives way to the form that answers it.
+    app.read_with(cx, |app, _| assert!(app.state.open_questions().is_empty()));
+    cx.simulate_input("Shorter");
+    app.update_in(cx, |app, window, cx| app.submit_changes(window, cx));
+    cx.run_until_parked();
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.state.workspace.plans.len(), 2);
+        assert_eq!(app.changes_input.read(cx).value(), "");
+    });
+}
+
+#[gpui::test]
+fn the_chat_resizes_with_the_mouse_and_the_arrow_keys(cx: &mut TestAppContext) {
+    let (app, cx) = open_review(cx);
+    let width = |cx: &mut VisualTestContext| cx.debug_bounds("chat").unwrap().size.width;
+    assert_eq!(width(cx), px(400.0));
+    let bar = cx.debug_bounds("split").unwrap().center();
+    cx.simulate_mouse_down(bar, MouseButton::Left, Default::default());
+    let there = bar + gpui::point(px(60.0), px(0.0));
+    cx.simulate_mouse_move(there, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(there, MouseButton::Left, Default::default());
+    assert_eq!(width(cx), px(460.0));
+    cx.simulate_mouse_move(bar, None, Default::default());
+    assert_eq!(width(cx), px(460.0));
+
+    app.update_in(cx, |app, window, _| app.split_focus.focus(window));
+    cx.simulate_keystrokes("left left");
+    assert_eq!(width(cx), px(412.0));
+    for _ in 0..20 {
+        cx.simulate_keystrokes("left");
+    }
+    assert_eq!(width(cx), px(320.0));
+}
+
+#[gpui::test]
+fn enter_in_the_message_box_asks_for_work(cx: &mut TestAppContext) {
+    let (app, cx) = open_review(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.project_input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.simulate_input("Add a slide");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, cx| {
+        let last = app.state.workspace.plans.last().unwrap();
+        assert_eq!(last.plan.description, "Add a slide");
+        assert_eq!(app.project_input.read(cx).value(), "");
+    });
 }

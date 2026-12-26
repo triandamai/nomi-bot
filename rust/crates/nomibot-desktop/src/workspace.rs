@@ -31,6 +31,12 @@ pub struct WorkspaceState {
     pub run: Option<ProjectRun>,
     /// What a person chose to see inside the page.
     pub web: Option<WebTarget>,
+    /// The file a person is asking to change, while they write what.
+    pub changing: Option<String>,
+    /// Long answers a person opened, by step.
+    pub opened_answers: std::collections::HashSet<String>,
+    /// A plan before the first change to it.
+    original_plan: Option<(String, TaskPlanDraft)>,
     /// Which file is playing, and its version.
     playing: Option<(String, u64)>,
     /// The newest result shown by itself, so choosing another one is respected.
@@ -54,14 +60,46 @@ pub fn plan_action(status: TaskStatus) -> Option<PlanAction> {
     }
 }
 
+/// What a person should know about the newest work, next to the result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultStatus {
+    WaitingForYou,
+    Working,
+    Paused,
+    Stopped,
+    Done,
+}
+
+/// A step's state in one word, and the state that gives its color.
+pub fn step_label(step: &PlanStepView) -> (&'static str, TaskStatus) {
+    match step.task.status {
+        TaskStatus::Succeeded => ("Done", TaskStatus::Succeeded),
+        TaskStatus::InProgress => ("Working", TaskStatus::InProgress),
+        TaskStatus::Failed => ("Stopped", TaskStatus::Failed),
+        TaskStatus::Cancelled if !step.attempts.is_empty() => ("Stopped", TaskStatus::Cancelled),
+        // Stopping a plan also cancels the steps nobody had begun.
+        TaskStatus::Cancelled | TaskStatus::Pending => ("Next", TaskStatus::Pending),
+    }
+}
+
+/// The beginning of an answer that is too long for the chat, or nothing when it fits.
+pub fn short_answer(text: &str) -> Option<String> {
+    const MAX_CHARS: usize = 600;
+    const MAX_LINES: usize = 12;
+    let text = text.trim();
+    let lines: Vec<&str> = text.lines().take(MAX_LINES).collect();
+    let short: String = lines.join("\n").chars().take(MAX_CHARS).collect();
+    (short.len() < text.len()).then(|| format!("{}…", short.trim_end()))
+}
+
 /// What Nomi says about a plan.
 pub fn plan_message(plan: &PlanDetail) -> &'static str {
     match plan.plan.status {
-        TaskStatus::Pending => "Here is my plan. Change anything, then press Start.",
-        TaskStatus::InProgress => "Your crew is on it. You can close this and come back.",
-        TaskStatus::Succeeded => "Done. Look at the result on the right, or ask for a change.",
-        TaskStatus::Failed => "This stopped before it was finished. What is done is kept.",
-        TaskStatus::Cancelled => "Stopped. Nobody is working on this now, and what is done is kept.",
+        TaskStatus::Pending => "Here’s my plan. Change anything, then press Start.",
+        TaskStatus::InProgress => "Your crew is on it. You can close this. I’ll tell you when you’re needed.",
+        TaskStatus::Succeeded => "All steps are done.",
+        TaskStatus::Failed => "What was finished is safe. What should we do?",
+        TaskStatus::Cancelled => "Stopped. Nobody is working on this now, and what was finished is kept.",
     }
 }
 
@@ -314,12 +352,111 @@ impl DesktopAppState {
         let Some(plan) = self.workspace.plans.iter().find(|p| p.plan.id == plan_id) else {
             return false;
         };
-        let plan = change(plan.repeat_draft());
+        let before = plan.repeat_draft();
+        let plan = change(before.clone());
+        let changed = self.update_plan(plan_id, plan);
+        if changed && !self.can_undo_plan(plan_id) {
+            self.workspace.original_plan = Some((plan_id.to_owned(), before));
+        }
+        changed
+    }
+
+    fn update_plan(&mut self, plan_id: &str, plan: TaskPlanDraft) -> bool {
         self.dispatch(Command::UpdateTaskPlan {
             task_id: plan_id.to_owned(),
             plan,
         })
         .is_ok()
+    }
+
+    pub fn can_undo_plan(&self, plan_id: &str) -> bool {
+        matches!(&self.workspace.original_plan, Some((id, _)) if id == plan_id)
+    }
+
+    pub fn undo_plan_changes(&mut self, plan_id: &str) -> bool {
+        let Some((id, plan)) = self.workspace.original_plan.clone() else {
+            return false;
+        };
+        let undone = id == plan_id && self.update_plan(plan_id, plan);
+        if undone {
+            self.workspace.original_plan = None;
+        }
+        undone
+    }
+
+    /// Makes the same plan again and waits, so it can be changed or simply repeated.
+    pub fn copy_plan(&mut self, plan_id: &str) -> bool {
+        let Some(project_id) = self.organization.project_id.clone() else {
+            return false;
+        };
+        let Some(plan) = self.workspace.plans.iter().find(|p| p.plan.id == plan_id) else {
+            return false;
+        };
+        let plan = plan.repeat_draft();
+        self.dispatch(Command::CreateTaskPlan {
+            project_id,
+            plan,
+            start: false,
+        })
+        .is_ok()
+    }
+
+    /// Everything in the open project that waits for an answer.
+    pub fn project_decisions(&self) -> Vec<PendingDecision> {
+        let project_id = self.organization.project_id.as_ref();
+        let overview = self.organization.overview.iter();
+        overview
+            .flat_map(|o| &o.decisions)
+            .filter(|d| Some(&d.project_id) == project_id)
+            .cloned()
+            .collect()
+    }
+
+    /// The same, without the one whose changes are being written right now.
+    pub fn open_questions(&self) -> Vec<PendingDecision> {
+        let changing = self.workspace.changing.as_ref();
+        let mut open = self.project_decisions();
+        open.retain(|decision| {
+            !matches!(&decision.kind, DecisionKind::Artifact { artifact_id, .. }
+                if changing == Some(artifact_id))
+        });
+        open
+    }
+
+    pub fn result_status(&self) -> Option<ResultStatus> {
+        if !self.project_decisions().is_empty() {
+            return Some(ResultStatus::WaitingForYou);
+        }
+        // A new plan that waits does not change what the last work came to.
+        let mut started = self.workspace.plans.iter().rev().map(|p| p.plan.status);
+        match started.find(|status| *status != TaskStatus::Pending)? {
+            TaskStatus::InProgress => Some(ResultStatus::Working),
+            TaskStatus::Failed => Some(ResultStatus::Paused),
+            TaskStatus::Cancelled => Some(ResultStatus::Stopped),
+            TaskStatus::Succeeded => Some(ResultStatus::Done),
+            TaskStatus::Pending => None,
+        }
+    }
+
+    /// Sends what should change to the crew. The version it replaces is kept but declined.
+    pub fn send_changes(&mut self, text: &str) -> bool {
+        let Some(artifact_id) = self.workspace.changing.clone() else {
+            return false;
+        };
+        if text.trim().is_empty() {
+            return false;
+        }
+        let review = self.project_decisions().into_iter().find(|decision| {
+            matches!(&decision.kind, DecisionKind::Artifact { artifact_id: id, .. } if *id == artifact_id)
+        });
+        if !self.request_changes(&artifact_id, text) {
+            return false;
+        }
+        self.workspace.changing = None;
+        if let Some(review) = review {
+            self.decide(&review, false);
+        }
+        true
     }
 
     /// The crew member whose step stopped, so a person can give them another model.
@@ -331,6 +468,21 @@ impl DesktopAppState {
         let assignee = step.task.assignee.as_ref()?;
         (assignee.participant_kind == ParticipantKind::Agent)
             .then_some(assignee.participant_id.as_str())
+    }
+}
+
+/// The role next to a name, when it says more than the name does.
+pub fn role_tag(name: &str, title: &str) -> Option<String> {
+    let title = title.trim();
+    (!title.is_empty() && title != name).then(|| title.to_owned())
+}
+
+/// A plan of one step often has the request itself as its title, which is already in the chat.
+pub fn step_title<'a>(plan: &PlanDetail, step: &'a PlanStepView) -> &'a str {
+    if plan.steps.len() == 1 && step.task.title == plan.plan.title {
+        "Do what you asked for"
+    } else {
+        &step.task.title
     }
 }
 

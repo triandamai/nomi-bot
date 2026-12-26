@@ -639,7 +639,7 @@ impl DesktopAppState {
         }
     }
 
-    fn request_changes(&mut self, artifact_id: &str, feedback: &str) -> bool {
+    pub(crate) fn request_changes(&mut self, artifact_id: &str, feedback: &str) -> bool {
         let command = Command::RequestArtifactRevision {
             artifact_id: artifact_id.into(),
             participant_id: self.owner_id(),

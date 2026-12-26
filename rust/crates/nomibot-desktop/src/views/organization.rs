@@ -19,7 +19,7 @@ use crate::ds::primitives::{
     NvButtonVariant, NvCardElevation, NvCardPadding,
 };
 use crate::ds::shells::{nv_scroll_y, nv_top_bar};
-use crate::ds::tokens::{CrewId, NomiTokens, R_MD, TEXT_CONTROL, TEXT_META, TEXT_TITLE};
+use crate::ds::tokens::{FONT_CODE, CrewId, NomiTokens, R_MD, TEXT_CONTROL, TEXT_META, TEXT_TITLE};
 use crate::home::HomeDecision;
 use crate::organization::{
     ago, artifact_kind_label, capability_label, run_status_label, task_status_label, trigger_label,
@@ -713,8 +713,8 @@ impl NomiBotApp {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_size(px(TEXT_TITLE))
+                    .line_height(relative(1.3))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.text)
                     .child(title),
@@ -881,8 +881,21 @@ impl NomiBotApp {
             this.state.organization.artifact = None;
             cx.notify();
         }));
-        let trailing = actions()
-            .child(
+        let decision = self
+            .state
+            .organization
+            .overview
+            .iter()
+            .flat_map(|o| &o.decisions)
+            .find(|d| {
+                matches!(&d.kind, DecisionKind::Artifact { artifact_id, .. }
+                    if artifact_id == &open.artifact.id)
+            });
+        // On the project page the chat asks for approval, so it is not asked again here.
+        let in_chat = self.state.active_page == NavPage::Project;
+        let mut trailing = actions();
+        if !in_chat || (decision.is_none() && self.state.workspace.changing.is_none()) {
+            trailing = trailing.child(
                 button(
                     "org-file-change",
                     "Request changes",
@@ -891,6 +904,10 @@ impl NomiBotApp {
                     t,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    if in_chat {
+                        this.start_changes(&artifact_id, window, cx);
+                        return;
+                    }
                     this.open_organization_dialog(
                         OrganizationDialog::RequestChanges {
                             artifact_id: artifact_id.clone(),
@@ -899,8 +916,9 @@ impl NomiBotApp {
                         cx,
                     );
                 })),
-            )
-            .child(
+            );
+        }
+        let trailing = trailing.child(
                 button(
                     "org-file-save",
                     "Save a copy",
@@ -918,18 +936,8 @@ impl NomiBotApp {
         let mut page =
             Self::page().child(self.detail_header(open.artifact.title.clone(), back, trailing, t));
 
-        let decision = self
-            .state
-            .organization
-            .overview
-            .iter()
-            .flat_map(|o| &o.decisions)
-            .find(|d| {
-                matches!(&d.kind, DecisionKind::Artifact { artifact_id, .. }
-                    if artifact_id == &open.artifact.id)
-            });
-        if let Some(decision) = decision {
-            page = page.child(list_card(t).child(self.decision_row(
+        if let Some(decision) = decision.filter(|_| !in_chat) {
+            page = page.child(list_card(t).debug_selector(|| "file-decision".into()).child(self.decision_row(
                 &self.with_project(decision),
                 0,
                 true,
@@ -1054,7 +1062,7 @@ impl NomiBotApp {
                     .p(px(12.0))
                     .rounded(px(R_MD))
                     .bg(t.surface_2)
-                    .font_family("monospace"),
+                    .font_family(FONT_CODE),
             });
         }
         let turn = |id: &'static str, label: &'static str, by: isize, cx: &mut Context<Self>| {

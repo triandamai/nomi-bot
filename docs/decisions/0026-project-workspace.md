@@ -24,3 +24,14 @@ Opening a project led to separate Work and Studio tabs. A person had to know whi
 - The viewer is read-only. Changes go through the crew or the person's own editor.
 - Slides are read back from the stored deck and drawn by the app. Its HTML is never run, and other HTML files still show as source text.
 - Video and sound play inside the project on macOS (ADR 0028), and otherwise in the person's own player, from one copy inside Nomi's data that the next one replaces. This works before approval, because a reviewer must see the file. "Save a copy" still waits for approval.
+
+## Update: the page follows the design
+
+The first version of the page passed its tests but was not readable: a long request shrank to a strip one letter wide. The tests only checked that the page draws.
+
+- The page is two panels on the window's background, not one frame. The chat is 320 to 640 pixels wide, and the result keeps at least 520. Drag the bar, or focus it and press the arrow keys.
+- Approval is asked in the chat only. "Ask for changes" is written there too; sending it asks for a new version and declines the old one, which is kept.
+- A finished file is announced in the chat and shown on the right, so its text is not repeated. Other long answers are shortened, with "Show all".
+- "Undo changes" goes back to the plan as Nomi first wrote it. "Change the plan" and "Do this again" copy a plan into a new draft, so the old one stays as a record.
+- A role is shown next to a name only when it is known.
+- "Stop this work" after a failure and "Continue without pictures" are in the design but not in the engine, so they are left out.

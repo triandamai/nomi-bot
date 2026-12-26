@@ -227,3 +227,12 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Tried once by hand-written probe on macOS, not kept:** the real view loaded a page and a local server, played a video, and refused a hidden file, a file outside the folder, and another site.
 - **Not verified:** how it looks in the project page, resizing the bar beside it, and the hiding under dialogs in the real app.
 - **Checks after the final edit:** `rust/`: 321 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Project page follows the design
+
+- **Design:** ADR 0026 (update), task P10.15. P10.16 to P10.19 are not done.
+- **Bug fixed:** a long request in the project chat was squeezed into a narrow strip that nobody could read. Code and console text also used an ordinary font on macOS.
+- **Tests:** a window test measures the request and was seen failing first (28 by 2120 pixels). New tests cover approval and changes in the chat, typing and Enter, and resizing with the mouse and keys. Seven new state tests; five were written together with the code, not before it.
+- **Looked at:** 13 states of the page in the dark and light themes, and the slides in the smallest window, photographed from the real app with sample data by a temporary harness that is not kept.
+- **Not verified:** Windows and Linux, a run with a real provider account, and a site or video inside the new layout.
+- **Checks after the final edit:** `rust/`: 332 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

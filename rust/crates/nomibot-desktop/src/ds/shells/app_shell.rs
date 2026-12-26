@@ -7,6 +7,8 @@ pub fn nv_app_shell(
     rail: Option<AnyElement>,
     stage: AnyElement,
     inspector: Option<AnyElement>,
+    // A stage that brings its own panels is not put in another one.
+    framed: bool,
     t: &NomiTokens,
 ) -> Div {
     let has_rail = rail.is_some();
@@ -66,12 +68,14 @@ pub fn nv_app_shell(
                         .min_w_0()
                         .min_h_0()
                         .h_full()
-                        .rounded(px(R_LG))
-                        .bg(t.bg)
-                        .border_1()
-                        .border_color(t.border)
-                        .shadow_sm()
-                        .overflow_hidden()
+                        .when(framed, |d| {
+                            d.rounded(px(R_LG))
+                                .bg(t.bg)
+                                .border_1()
+                                .border_color(t.border)
+                                .shadow_sm()
+                                .overflow_hidden()
+                        })
                         .flex()
                         .flex_col()
                         .child(stage),

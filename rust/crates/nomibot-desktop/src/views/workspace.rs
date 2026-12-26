@@ -1,27 +1,39 @@
 use gpui::{
     div, prelude::*, px, relative, uniform_list, AnyElement, Context, Div, FontWeight, IntoElement,
-    SharedString, Window,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString, Window,
 };
 use gpui_component::input::Input;
-use gpui_component::resizable::{h_resizable, resizable_panel};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, IconName};
-use nomibot_core::{PlanDetail, ProjectKind, TaskStatus};
+use nomibot_core::{
+    DecisionKind, PendingDecision, PlanDetail, PlanStepView, ProjectKind, SlidePart, TaskStatus,
+};
 use nomibot_engine::{RunState, RunTarget};
 
-use super::organization::{actions, button, list_card, section, status_badge};
+use super::organization::{actions, button, list_card, section};
 use crate::ds::blocks::{nv_mascot, nv_state_banner, NvStateKind};
 use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
 use crate::ds::primitives::{nv_button, NvButtonSize, NvButtonVariant};
-use crate::ds::shells::{nv_scroll_y_stretch, nv_top_bar};
+use crate::ds::shells::nv_scroll_y_stretch;
 use crate::ds::tokens::{
-    CrewId, NomiTokens, R_LG, R_MD, R_SM, TEXT_BODY, TEXT_CONTROL, TEXT_META,
+    FONT_CODE, CrewId, NomiTokens, R_LG, R_PILL, R_SM, R_XS, TEXT_BODY, TEXT_CONTROL, TEXT_META, TEXT_TITLE,
 };
 use crate::new_project::{home_folder, short_path};
 use crate::organization::OrganizationTab;
 use crate::state::DesktopAppState;
 use crate::web_view::{WebTarget, CAN_SHOW};
-use crate::workspace::{plan_action, plan_message, PlanAction, ResultTab};
+use crate::workspace::{
+    plan_action, plan_message, role_tag, short_answer, step_label, step_title, ResultStatus, ResultTab,
+};
 use crate::NomiBotApp;
+
+/// The chat can be this wide, as long as the result keeps its own room.
+const MIN_CHAT: f32 = 320.0;
+const MAX_CHAT: f32 = 640.0;
+const MIN_RESULT: f32 = 520.0;
+const SPLIT_WIDTH: f32 = 14.0;
+/// Below this the slide itself needs the width more than the list of slides.
+const ROOM_FOR_SLIDE_LIST: f32 = 780.0;
 
 impl NomiBotApp {
     pub fn open_project(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -166,64 +178,138 @@ impl NomiBotApp {
             .child(space)
     }
 
-    pub fn render_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = NomiTokens::for_mode(self.state.dark_mode);
-        let body = if let Some(error) = self.state.organization.error.clone() {
-            div()
-                .p(px(28.0))
-                .child(nv_state_banner(
-                    NvStateKind::Error,
-                    "This project could not load",
-                    Some(error.into()),
-                    Some(
-                        button("ws-retry", "Try again", NvButtonVariant::Secondary, None, &t)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.refresh_organization();
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    ),
-                    &t,
-                ))
-                .into_any_element()
-        } else {
-            h_resizable("project-split")
-                .child(
-                    resizable_panel()
-                        .size(px(400.0))
-                        .size_range(px(320.0)..px(640.0))
-                        .child(self.workspace_chat(&t, cx)),
-                )
-                .child(
-                    resizable_panel()
-                        .size_range(px(320.0)..px(4000.0))
-                        .child(self.workspace_result(&t, cx)),
-                )
-                .into_any_element()
-        };
-        div()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .h_full()
-            .bg(t.bg)
-            .child(body)
+    pub fn submit_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.changes_input.read(cx).value().to_string();
+        if self.state.send_changes(&text) {
+            self.changes_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.workspace_scroll.scroll_to_bottom();
+        }
+        cx.notify();
     }
 
-    fn workspace_chat(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+    pub fn start_changes(&mut self, artifact_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.workspace.changing = Some(artifact_id.to_owned());
+        self.changes_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        self.workspace_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Keeps both sides usable at any window size.
+    fn set_chat_width(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) {
+        let widest = (f32::from(window.viewport_size().width) - MIN_RESULT).min(MAX_CHAT);
+        self.chat_width = width.clamp(MIN_CHAT, widest.max(MIN_CHAT));
+        cx.notify();
+    }
+
+    pub fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = NomiTokens::for_mode(self.state.dark_mode);
+        if let Some(error) = self.state.organization.error.clone() {
+            return panel(&t).flex_1().p(px(28.0)).child(nv_state_banner(
+                NvStateKind::Error,
+                "This project could not load",
+                Some(error.into()),
+                Some(
+                    button("ws-retry", "Try again", NvButtonVariant::Secondary, None, &t)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.refresh_organization();
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+                &t,
+            ));
+        }
+        let widest = (f32::from(window.viewport_size().width) - MIN_RESULT).max(MIN_CHAT);
+        let width = self.chat_width.min(widest);
+        let room = f32::from(window.viewport_size().width) - width;
+        let active = self.chat_drag.is_some() || self.split_focus.is_focused(window);
+        let bar = div()
+            .id("ws-split")
+            .debug_selector(|| "split".into())
+            .track_focus(&self.split_focus)
+            .tab_index(0)
+            .w(px(SPLIT_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_col_resize()
+            .group("split")
+            .child(
+                div()
+                    .w(px(4.0))
+                    .h(px(44.0))
+                    .rounded(px(R_PILL))
+                    .bg(if active { t.accent } else { t.border_strong })
+                    .group_hover("split", |s| s.bg(t.accent)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.chat_drag = Some((f32::from(event.position.x), this.chat_width));
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let step = match event.keystroke.key.as_str() {
+                    "left" => -24.0,
+                    "right" => 24.0,
+                    _ => return,
+                };
+                this.set_chat_width(this.chat_width + step, window, cx);
+                cx.stop_propagation();
+            }));
+        div()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                let Some((from, width)) = this.chat_drag else {
+                    return;
+                };
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.set_chat_width(width + f32::from(event.position.x) - from, window, cx);
+                } else {
+                    this.chat_drag = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.chat_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                panel(&t)
+                    .debug_selector(|| "chat".into())
+                    .w(px(width))
+                    .flex_shrink_0()
+                    .child(self.workspace_header(&t, cx))
+                    .child(nv_scroll_y_stretch(
+                        "workspace-chat",
+                        &self.workspace_scroll,
+                        self.workspace_thread(&t, cx),
+                    ))
+                    .child(self.workspace_composer(&t, cx)),
+            )
+            .child(bar)
+            .child(
+                panel(&t)
+                    .debug_selector(|| "result".into())
+                    .flex_1()
+                    .children(self.workspace_result(room >= ROOM_FOR_SLIDE_LIST, &t, cx)),
+            )
+    }
+
+    fn workspace_header(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
         let project = self.state.selected_project().map(|p| &p.project);
-        let back = button(
-            "ws-back",
-            "",
-            NvButtonVariant::Ghost,
-            Some(IconName::ArrowLeft),
-            t,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.state.close_organization_details();
-            this.state.open_organization(OrganizationTab::Overview);
-            cx.notify();
-        }));
         let mut about: Vec<String> = Vec::new();
         if let Some(project) = project {
             about.extend(project.kind.map(kind_title).map(str::to_owned));
@@ -231,111 +317,130 @@ impl NomiBotApp {
             let folder = project.folder.as_deref();
             about.extend(folder.map(|path| short_path(path, home.as_deref())));
         }
-        let heading = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(TEXT_CONTROL))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text)
-                    .child(project.map(|p| p.name.clone()).unwrap_or_default()),
-            )
-            .child(
-                div()
-                    .truncate()
+        let mut heading = div().flex_1().min_w_0().flex().flex_col().child(
+            one_line()
+                .text_size(px(TEXT_TITLE))
+                .font_weight(FontWeight::BOLD)
+                .text_color(t.text)
+                .child(project.map(|p| p.name.clone()).unwrap_or_default()),
+        );
+        if !about.is_empty() {
+            heading = heading.child(
+                one_line()
                     .text_size(px(TEXT_META))
                     .text_color(t.text_2)
                     .child(about.join(" · ")),
             );
+        }
+        panel_header(t)
+            .child(
+                button("ws-back", "", NvButtonVariant::Ghost, Some(IconName::ArrowLeft), t)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.close_organization_details();
+                        this.state.open_organization(OrganizationTab::Overview);
+                        cx.notify();
+                    })),
+            )
+            .child(heading)
+    }
 
+    fn workspace_thread(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+        let workspace = &self.state.workspace;
         let mut thread = div()
             .w_full()
-            .p(px(16.0))
+            .px(px(16.0))
+            .py(px(18.0))
             .flex()
             .flex_col()
-            .gap(px(16.0));
-        if self.state.workspace.plans.is_empty() {
-            thread = thread.child(nv_state_banner(
-                NvStateKind::Empty,
-                "What should we make first?",
-                Some("Say it in your own words. You see the plan before anything starts. Mention someone with @ to ask just them.".into()),
-                None,
+            .gap(px(18.0));
+        if workspace.plans.is_empty() {
+            thread = thread.child(self.says_nomi(
+                "What should we make first? Say it in your own words. You see the plan before anything starts.",
                 t,
             ));
         }
         let draft = self.state.open_draft().map(|p| p.plan.id.clone());
-        for plan in &self.state.workspace.plans {
+        let last = workspace.plans.len().saturating_sub(1);
+        for (index, plan) in workspace.plans.iter().enumerate() {
             let editable = draft.as_ref() == Some(&plan.plan.id);
-            thread = thread.child(self.workspace_exchange(plan, editable, t, cx));
+            thread = thread.child(self.workspace_exchange(plan, editable, index == last, t, cx));
         }
-        let decisions: Vec<_> = self
-            .state
-            .organization
-            .overview
-            .iter()
-            .flat_map(|o| &o.decisions)
-            .filter(|d| Some(&d.project_id) == self.state.organization.project_id.as_ref())
-            .collect();
-        if !decisions.is_empty() {
-            let mut card = list_card(t);
-            let last = decisions.len() - 1;
-            for (index, decision) in decisions.into_iter().enumerate() {
-                card = card.child(self.decision_row(
-                    &self.with_project(decision),
-                    index,
-                    index == last,
-                    t,
-                    cx,
-                ));
-            }
-            thread = thread.child(speech("Nomi", CrewId::Nomi, "This needs you.", t).child(card));
+        for (index, decision) in self.state.open_questions().into_iter().enumerate() {
+            thread = thread.child(self.workspace_decision(index, decision, t, cx));
         }
+        if workspace.changing.is_some() {
+            thread = thread.child(
+                self.says_nomi("What should change? This version is kept.", t)
+                    .child(
+                        div()
+                            .w_full()
+                            .child(Input::new(&self.changes_input)),
+                    )
+                    .child(
+                        actions()
+                            .child(
+                                button("ws-send-changes", "Send to the crew", NvButtonVariant::Primary, None, t)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_changes(window, cx);
+                                    })),
+                            )
+                            .child(
+                                button("ws-cancel-changes", "Cancel", NvButtonVariant::Ghost, None, t)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.workspace.changing = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
+        thread
+    }
 
+    fn workspace_composer(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
         div()
-            .size_full()
-            .min_h_0()
+            .debug_selector(|| "composer".into())
+            .flex_shrink_0()
+            .mx(px(12.0))
+            .mb(px(12.0))
+            .p(px(10.0))
+            .rounded(px(R_LG))
+            .border_1()
+            .border_color(t.border_strong)
+            .bg(t.surface)
             .flex()
             .flex_col()
-            .child(nv_top_bar(
-                actions()
-                    .w_full()
-                    .min_w_0()
-                    .child(back)
-                    .child(heading)
-                    .into_any_element(),
-                div().into_any_element(),
-                true,
-                t,
-            ))
-            .child(nv_scroll_y_stretch(
-                "workspace-chat",
-                &self.workspace_scroll,
-                thread,
-            ))
+            .gap(px(6.0))
+            // Enter sends. The field would add a line instead.
+            .capture_action(cx.listener(|this, _: &gpui_component::input::Enter, window, cx| {
+                this.submit_project_request(window, cx);
+                cx.stop_propagation();
+            }))
+            .child(Input::new(&self.project_input).appearance(false))
             .child(
                 div()
-                    .flex_shrink_0()
-                    .p(px(12.0))
+                    .w_full()
                     .flex()
-                    .items_end()
+                    .items_center()
+                    .justify_between()
                     .gap(px(8.0))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.project_input)),
+                            .truncate()
+                            .pl(px(12.0))
+                            .text_size(px(TEXT_META))
+                            .text_color(t.text_2)
+                            .child("Nomi makes a plan first."),
                     )
                     .child(
                         nv_button(
                             "ws-send",
-                            "Send",
+                            "",
                             NvButtonVariant::Primary,
-                            NvButtonSize::Md,
-                            None,
+                            NvButtonSize::Lg,
+                            Some(IconName::ArrowUp),
                             None,
                             t,
                         )
@@ -346,11 +451,124 @@ impl NomiBotApp {
             )
     }
 
+    /// Something that waits for the person, asked by whoever needs it.
+    fn workspace_decision(
+        &self,
+        index: usize,
+        decision: PendingDecision,
+        t: &NomiTokens,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (question, detail, yes, no) = match &decision.kind {
+            DecisionKind::Artifact { version, .. } => (
+                "Is this ready to use?".to_owned(),
+                format!("Version {version} · {}", decision.title),
+                "Approve",
+                "Ask for changes",
+            ),
+            DecisionKind::Tool { tool_name, .. } => (
+                format!("May I use {}?", tool_name.replace('_', " ")),
+                decision.title.clone(),
+                "Allow",
+                "No",
+            ),
+            DecisionKind::AutomationRun { .. } => (
+                "May this run now?".to_owned(),
+                decision.title.clone(),
+                "Run",
+                "No",
+            ),
+        };
+        let artifact = match &decision.kind {
+            DecisionKind::Artifact { artifact_id, .. } => Some(artifact_id.clone()),
+            _ => None,
+        };
+        let agree = decision.clone();
+        let mut row = actions().flex_wrap().child(
+            button(
+                SharedString::from(format!("ws-yes-{index}")),
+                yes,
+                NvButtonVariant::Primary,
+                None,
+                t,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.decide(&agree, true);
+                cx.notify();
+            })),
+        );
+        let to_change = artifact.clone();
+        row = row.child(
+            button(
+                SharedString::from(format!("ws-no-{index}")),
+                no,
+                NvButtonVariant::Secondary,
+                None,
+                t,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(artifact_id) = &to_change {
+                    this.start_changes(artifact_id, window, cx);
+                } else {
+                    this.state.decide(&decision, false);
+                    cx.notify();
+                }
+            })),
+        );
+        // Only offered when another file is open.
+        let shown = self.state.organization.artifact.as_ref();
+        if let Some(id) = artifact.filter(|id| shown.map(|open| &open.artifact.id) != Some(id)) {
+            row = row.child(
+                button(
+                    SharedString::from(format!("ws-look-{index}")),
+                    "Show it",
+                    NvButtonVariant::Ghost,
+                    None,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.open_artifact(&id);
+                    this.state.show_result_tab(ResultTab::Preview);
+                    cx.notify();
+                })),
+            );
+        }
+        div()
+            .debug_selector(|| "decision".into())
+            .w_full()
+            .flex_shrink_0()
+            .p(px(14.0))
+            .rounded(px(R_LG))
+            .border_1()
+            .border_color(t.accent)
+            .bg(t.surface)
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(TEXT_BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .child(question),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(TEXT_CONTROL))
+                    .text_color(t.text_2)
+                    .child(detail),
+            )
+            .child(row)
+    }
+
     /// One request with its plan and everyone's answers.
     fn workspace_exchange(
         &self,
         plan: &PlanDetail,
         editable: bool,
+        newest: bool,
         t: &NomiTokens,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -359,32 +577,101 @@ impl NomiBotApp {
         } else {
             &plan.plan.description
         };
+        let status = plan.plan.status;
+        let mut exchange = div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .child(
+                // A column, because words in a row shrink to one letter a line.
+                div()
+                    .w_full()
+                    .pl(relative(0.12))
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .child(
+                        div()
+                            .debug_selector(|| "request".into())
+                            .max_w_full()
+                            .px(px(14.0))
+                            .py(px(11.0))
+                            .rounded(px(R_LG))
+                            .bg(t.surface_2)
+                            .border_1()
+                            .border_color(t.border)
+                            .text_size(px(TEXT_BODY))
+                            .line_height(relative(1.5))
+                            .text_color(t.text)
+                            .child(asked.clone()),
+                    ),
+            );
+
+        let steps = self.workspace_steps(plan, editable, t, cx);
+        if status == TaskStatus::Failed {
+            // The one who stopped says why. Then Nomi asks what to do.
+            let stopped = plan.steps.iter().find(|s| s.problem.is_some());
+            let speaker = match stopped {
+                Some(step) => {
+                    let why = step.problem.as_deref().unwrap_or_default();
+                    self.says_step(step, &format!("I had to stop. {why}"), t)
+                }
+                None => self.says_nomi("The work had to stop.", t),
+            };
+            exchange = exchange.child(speaker.child(steps));
+        } else {
+            exchange = exchange.child(self.says_nomi(plan_message(plan), t).child(steps));
+        }
+        for step in &plan.steps {
+            if let Some(answer) = self.workspace_answer(step, t, cx) {
+                exchange = exchange.child(answer);
+            }
+        }
+        if let Some(choices) = self.workspace_choices(plan, newest, t, cx) {
+            exchange = exchange.child(choices);
+        }
+        exchange
+    }
+
+    fn workspace_steps(
+        &self,
+        plan: &PlanDetail,
+        editable: bool,
+        t: &NomiTokens,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let id = plan.plan.id.clone();
-        let mut steps = list_card(t);
+        let mut card = list_card(t);
         for (index, step) in plan.steps.iter().enumerate() {
-            let (name, crew) = self.step_owner(step);
+            let (name, _, crew) = self.step_owner(step);
             let mut row = div()
                 .w_full()
-                .min_h(px(44.0))
-                .px(px(12.0))
-                .py(px(8.0))
+                .min_h(px(48.0))
+                .pl(px(12.0))
+                .pr(px(8.0))
+                .py(px(6.0))
                 .when(index > 0, |d| d.border_t_1().border_color(t.border))
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(nv_mascot(crew, 22.0))
+                .child(nv_mascot(crew, 24.0))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(TEXT_CONTROL))
+                                .w_full()
+                                .text_size(px(TEXT_BODY))
                                 .text_color(t.text)
-                                .child(step.task.title.clone()),
+                                .child(step_title(plan, step).to_owned()),
                         )
                         .child(
                             div()
+                                .w_full()
+                                .truncate()
                                 .text_size(px(TEXT_META))
                                 .text_color(t.text_2)
                                 .child(name),
@@ -396,11 +683,12 @@ impl NomiBotApp {
                     row = row.child(
                         button(
                             SharedString::from(format!("ws-remove-{id}-{index}")),
-                            "Remove",
+                            "",
                             NvButtonVariant::Ghost,
-                            None,
+                            Some(IconName::Close),
                             t,
                         )
+                        .tooltip(|window, cx| Tooltip::new("Remove this step").build(window, cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.state.remove_plan_step(&id, index);
                             cx.notify();
@@ -408,12 +696,13 @@ impl NomiBotApp {
                     );
                 }
             } else {
-                row = row.child(status_badge(step.task.status, t));
+                let (label, tone) = step_label(step);
+                row = row.child(step_chip(label, tone, t));
             }
-            steps = steps.child(row);
+            card = card.child(row);
         }
         if editable {
-            steps = steps.child(
+            card = card.child(
                 div()
                     .w_full()
                     .p(px(10.0))
@@ -435,82 +724,219 @@ impl NomiBotApp {
                     ),
             );
         }
-
-        let mut exchange = div()
-            .w_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(
-                div().w_full().flex().justify_end().child(
+        let mut block = div().w_full().flex().flex_col().gap(px(10.0));
+        if plan.plan.status != TaskStatus::Pending {
+            let mut bar = div().w_full().flex().gap(px(6.0));
+            for step in &plan.steps {
+                let done = step.task.status == TaskStatus::Succeeded;
+                bar = bar.child(
                     div()
-                        .max_w(relative(0.88))
-                        .px(px(14.0))
-                        .py(px(10.0))
-                        .rounded(px(R_LG))
-                        .bg(t.surface_2)
-                        .text_size(px(TEXT_BODY))
-                        .line_height(relative(1.5))
-                        .text_color(t.text)
-                        .child(asked.clone()),
-                ),
-            );
-        for step in &plan.steps {
-            let (name, crew) = self.step_owner(step);
-            if let Some(problem) = &step.problem {
-                exchange = exchange.child(speech(&name, crew, problem, t));
-            } else if let Some(result) = &step.result {
-                exchange = exchange.child(speech(&name, crew, result, t));
+                        .flex_1()
+                        .h(px(6.0))
+                        .rounded(px(R_PILL))
+                        .bg(if done { t.accent } else { t.surface_2 }),
+                );
             }
+            block = block.child(bar);
         }
-        let mut row = actions().flex_wrap();
-        if let Some(action) = plan_action(plan.plan.status) {
-            let (label, variant) = match action {
-                PlanAction::Start => ("Start", NvButtonVariant::Primary),
-                PlanAction::Stop => ("Stop", NvButtonVariant::Secondary),
-                PlanAction::Continue => ("Continue", NvButtonVariant::Primary),
-            };
-            let id = id.clone();
-            row = row.child(
+        block.child(card)
+    }
+
+    fn workspace_answer(
+        &self,
+        step: &PlanStepView,
+        t: &NomiTokens,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let result = step.result.as_deref()?.trim();
+        // The file itself is on the right, so its text is not repeated here.
+        let made = step.deliverable.as_ref().and_then(|d| d.artifact_id.clone());
+        if let Some(artifact_id) = made {
+            let id = SharedString::from(format!("ws-made-{}", step.task.id));
+            return Some(
+                self.says_step(step, "It’s ready. Have a look at it on the right.", t)
+                    .child(actions().child(
+                        button(id, "Show it", NvButtonVariant::Secondary, None, t).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.state.open_artifact(&artifact_id);
+                                this.state.show_result_tab(ResultTab::Preview);
+                                cx.notify();
+                            }),
+                        ),
+                    )),
+            );
+        }
+        if result.is_empty() {
+            return None;
+        }
+        let short = short_answer(result);
+        let opened = self.state.workspace.opened_answers.contains(&step.task.id);
+        let text = short.as_deref().filter(|_| !opened).unwrap_or(result);
+        let mut answer = self.says_step(step, text, t);
+        if short.is_some() {
+            let id = step.task.id.clone();
+            answer = answer.child(actions().child(
                 button(
-                    SharedString::from(format!("ws-act-{id}")),
-                    label,
-                    variant,
+                    SharedString::from(format!("ws-more-{id}")),
+                    if opened { "Show less" } else { "Show all" },
+                    NvButtonVariant::Ghost,
                     None,
                     t,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.act_on_plan(&id, action);
+                    let open = &mut this.state.workspace.opened_answers;
+                    if !open.remove(&id) {
+                        open.insert(id.clone());
+                    }
                     cx.notify();
                 })),
-            );
+            ));
         }
-        if plan.plan.status == TaskStatus::Failed {
-            if let Some(agent_id) = DesktopAppState::stuck_agent(plan).map(str::to_owned) {
-                row = row.child(
-                    button(
-                        SharedString::from(format!("ws-model-{id}")),
-                        "Use another model",
-                        NvButtonVariant::Secondary,
-                        None,
-                        t,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.selected_agent_id = agent_id.clone();
-                        this.open_model_picker_dialog(cx);
-                    })),
-                );
-            }
-        }
-        exchange.child(
-            speech("Nomi", CrewId::Nomi, plan_message(plan), t)
-                .child(steps)
-                .child(row),
-        )
+        Some(answer)
     }
 
-    fn step_owner(&self, step: &nomibot_core::PlanStepView) -> (String, CrewId) {
+    /// What the person can do next with a plan.
+    fn workspace_choices(
+        &self,
+        plan: &PlanDetail,
+        newest: bool,
+        t: &NomiTokens,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let id = plan.plan.id.clone();
+        let next = plan_action(plan.plan.status);
+        let act = |label: &'static str, variant, cx: &mut Context<Self>| {
+            let plan_id = id.clone();
+            nv_button(
+                SharedString::from(format!("ws-act-{id}")),
+                label,
+                variant,
+                NvButtonSize::Lg,
+                None,
+                None,
+                t,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(action) = next {
+                    this.state.act_on_plan(&plan_id, action);
+                }
+                cx.notify();
+            }))
+        };
+        let copy = |label: &'static str, cx: &mut Context<Self>| {
+            let plan_id = id.clone();
+            nv_button(
+                SharedString::from(format!("ws-copy-{id}")),
+                label,
+                NvButtonVariant::Secondary,
+                NvButtonSize::Lg,
+                None,
+                None,
+                t,
+            )
+            .w_full()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.state.copy_plan(&plan_id) {
+                    this.workspace_scroll.scroll_to_bottom();
+                }
+                cx.notify();
+            }))
+        };
+        let list = || div().w_full().flex().flex_col().gap(px(8.0));
+        match plan.plan.status {
+            TaskStatus::Pending => {
+                let mut row =
+                    actions().child(act("Start", NvButtonVariant::Primary, cx));
+                if self.state.can_undo_plan(&id) {
+                    let plan_id = id.clone();
+                    row = row.child(
+                        nv_button(
+                            "ws-undo",
+                            "Undo changes",
+                            NvButtonVariant::Ghost,
+                            NvButtonSize::Lg,
+                            None,
+                            None,
+                            t,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.undo_plan_changes(&plan_id);
+                            cx.notify();
+                        })),
+                    );
+                }
+                Some(row)
+            }
+            TaskStatus::InProgress => Some(actions().child(act(
+                "Stop",
+                NvButtonVariant::Secondary,
+                cx,
+            ))),
+            TaskStatus::Failed => {
+                let mut choices = list().child(
+                    act("Try again", NvButtonVariant::Primary, cx).w_full(),
+                );
+                if let Some(agent_id) = DesktopAppState::stuck_agent(plan).map(str::to_owned) {
+                    choices = choices.child(
+                        nv_button(
+                            SharedString::from(format!("ws-model-{id}")),
+                            "Use another model",
+                            NvButtonVariant::Secondary,
+                            NvButtonSize::Lg,
+                            None,
+                            None,
+                            t,
+                        )
+                        .w_full()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.selected_agent_id = agent_id.clone();
+                            this.open_model_picker_dialog(cx);
+                        })),
+                    );
+                }
+                Some(
+                    self.says_nomi(plan_message(plan), t)
+                        .child(choices.child(copy("Change the plan", cx))),
+                )
+            }
+            TaskStatus::Cancelled => Some(
+                list()
+                    .child(
+                        act(
+                            "Continue where we left off",
+                            NvButtonVariant::Primary,
+                            cx,
+                        )
+                        .w_full(),
+                    )
+                    .child(copy("Change the plan", cx)),
+            ),
+            TaskStatus::Succeeded if newest && self.state.project_decisions().is_empty() => Some(
+                self.says_nomi("What next? Ask for a change below, or pick one.", t)
+                    .child(
+                        list().child(copy("Do this again", cx)).child(
+                            nv_button(
+                                "ws-new-project",
+                                "Start a different project",
+                                NvButtonVariant::Secondary,
+                                NvButtonSize::Lg,
+                                None,
+                                None,
+                                t,
+                            )
+                            .w_full()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_new_project(window, cx);
+                            })),
+                        ),
+                    ),
+            ),
+            TaskStatus::Succeeded => None,
+        }
+    }
+
+    /// Name, role, and look of whoever does a step.
+    fn step_owner(&self, step: &PlanStepView) -> (String, Option<String>, CrewId) {
         let crew = self
             .state
             .organization
@@ -521,28 +947,44 @@ impl NomiBotApp {
             .assignee
             .as_ref()
             .and_then(|a| crew.iter().find(|c| c.agent_id == a.participant_id))
-            .map(|c| (c.name.clone(), CrewId::from_agent(&c.agent_id, &c.name)))
-            .unwrap_or_else(|| ("Nobody yet".into(), CrewId::Nomi))
+            .map(|c| {
+                let look = CrewId::from_agent(&c.agent_id, &c.name);
+                (c.name.clone(), role_tag(&c.name, &c.title), look)
+            })
+            .unwrap_or_else(|| ("Nobody yet".into(), None, CrewId::Nomi))
     }
 
-    fn workspace_result(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+    fn says_nomi(&self, text: &str, t: &NomiTokens) -> Div {
+        speech(
+            "Nomi",
+            Some(CrewId::Nomi.role_hint().to_owned()),
+            CrewId::Nomi,
+            text,
+            t,
+        )
+    }
+
+    fn says_step(&self, step: &PlanStepView, text: &str, t: &NomiTokens) -> Div {
+        let (name, role, crew) = self.step_owner(step);
+        speech(&name, role, crew, text, t)
+    }
+
+    fn workspace_result(&self, roomy: bool, t: &NomiTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tab = self.state.workspace.tab;
-        let code = self
-            .state
-            .selected_project()
-            .and_then(|p| p.project.kind)
-            .is_some_and(ProjectKind::is_code);
+        let kind = self.state.selected_project().and_then(|p| p.project.kind);
+        let code = kind.is_some_and(ProjectKind::is_code);
         let mut tabs = nv_segmented_track(t);
-        for (id, label, value) in [
-            ("ws-preview", "Preview", ResultTab::Preview),
+        for (id, label, icon, value) in [
+            ("ws-preview", "Preview", IconName::Eye, ResultTab::Preview),
             (
                 "ws-files",
                 if code { "Code" } else { "Files" },
+                if code { IconName::SquareTerminal } else { IconName::File },
                 ResultTab::Files,
             ),
         ] {
             tabs = tabs.child(
-                nv_segmented_option(id, label, None, tab == value, t).on_click(cx.listener(
+                nv_segmented_option(id, label, Some(icon), tab == value, t).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.state.show_result_tab(value);
                         cx.notify();
@@ -550,10 +992,35 @@ impl NomiBotApp {
                 )),
             );
         }
+        let status = self.state.result_status().map(|status| match status {
+            ResultStatus::WaitingForYou => step_chip("Waiting for you", TaskStatus::InProgress, t),
+            ResultStatus::Working => step_chip("Updates as it’s made", TaskStatus::InProgress, t),
+            ResultStatus::Paused => step_chip("Paused", TaskStatus::Failed, t),
+            ResultStatus::Stopped => step_chip("Stopped", TaskStatus::Pending, t),
+            ResultStatus::Done => step_chip("Done", TaskStatus::Succeeded, t),
+        });
+        let header = panel_header(t)
+            .justify_between()
+            .child(div().flex_shrink_0().child(tabs))
+            .children(status);
         let web = self.state.workspace.web.as_ref();
+        let slides = self
+            .state
+            .organization
+            .artifact
+            .as_ref()
+            .filter(|open| !open.slides.is_empty());
         let content = match (tab, web) {
+            (ResultTab::Files, _) => self.workspace_files(code, t, cx),
             (ResultTab::Preview, Some(target)) => {
                 self.workspace_web(target, t, cx).into_any_element()
+            }
+            (ResultTab::Preview, None) if roomy && slides.is_some() => {
+                self.workspace_slides(t, cx).into_any_element()
+            }
+            (ResultTab::Preview, None) if self.has_nothing_to_show() => {
+                let (title, text) = coming(kind, self.state.result_status());
+                nothing_yet(title, text, t).into_any_element()
             }
             (ResultTab::Preview, None) => nv_scroll_y_stretch(
                 "workspace-preview",
@@ -565,60 +1032,121 @@ impl NomiBotApp {
                     .flex_col()
                     .gap(px(20.0))
                     .children(self.workspace_run(t, cx))
-                    .child(self.workspace_preview(code, t, cx)),
+                    .children(self.workspace_preview(t, cx)),
             )
             .into_any_element(),
-            (ResultTab::Files, _) => self.workspace_files(t, cx),
         };
-        div()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .border_l_1()
-            .border_color(t.border)
-            .flex()
-            .flex_col()
-            .child(nv_top_bar(
-                tabs.into_any_element(),
-                div().into_any_element(),
-                true,
-                t,
-            ))
-            .child(content)
+        vec![header.into_any_element(), content]
     }
 
-    fn workspace_preview(&self, code: bool, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
+    fn has_project_artifacts(&self) -> bool {
         let org = &self.state.organization;
-        if org.artifact.is_some() {
-            return self.organization_artifact(t, cx);
-        }
-        let has_files = org
-            .overview
+        org.overview
             .iter()
             .flat_map(|o| &o.artifacts)
-            .any(|a| Some(&a.project_id) == org.project_id.as_ref());
-        if has_files {
-            return self.file_list(org.project_id.as_deref(), 30, t, cx);
+            .any(|a| Some(&a.project_id) == org.project_id.as_ref())
+    }
+
+    fn has_nothing_to_show(&self) -> bool {
+        let workspace = &self.state.workspace;
+        self.state.organization.artifact.is_none()
+            && workspace.run_target.is_none()
+            && workspace.run.is_none()
+            && !self.has_project_artifacts()
+    }
+
+    fn workspace_preview(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let org = &self.state.organization;
+        if org.artifact.is_some() {
+            return Some(self.organization_artifact(t, cx));
         }
-        // The project itself is the result.
-        if self.state.workspace.run_target.is_some() || self.state.workspace.run.is_some() {
-            return div().into_any_element();
+        self.has_project_artifacts()
+            .then(|| self.file_list(org.project_id.as_deref(), 30, t, cx))
+    }
+
+    /// Every slide by name, and the chosen one.
+    fn workspace_slides(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+        let Some(open) = &self.state.organization.artifact else {
+            return div();
+        };
+        let mut names = div().w_full().p(px(10.0)).flex().flex_col().gap(px(4.0)).child(
+            div().px(px(8.0)).pb(px(4.0)).child(section("Slides", t)),
+        );
+        for (index, slide) in open.slides.iter().enumerate() {
+            let title = slide.iter().find_map(|part| match part {
+                SlidePart::Heading(_, text) | SlidePart::Text(text) => Some(text.clone()),
+                _ => None,
+            });
+            let chosen = index == open.slide;
+            names = names.child(
+                div()
+                    .id(("ws-slide", index))
+                    .w_full()
+                    .flex_shrink_0()
+                    .min_h(px(40.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(R_SM))
+                    .when(chosen, |d| d.bg(t.surface_2))
+                    .hover(|s| s.bg(t.surface_hover))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w(px(18.0))
+                            .flex_shrink_0()
+                            .text_size(px(TEXT_META))
+                            .text_color(t.text_2)
+                            .child((index + 1).to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(TEXT_CONTROL))
+                            .line_height(relative(1.35))
+                            .text_color(t.text)
+                            .child(title.unwrap_or_else(|| "Slide".into())),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(open) = &mut this.state.organization.artifact {
+                            open.slide = index;
+                        }
+                        cx.notify();
+                    })),
+            );
         }
-        nv_state_banner(
-            NvStateKind::Empty,
-            "Nothing to show yet",
-            Some(
-                if code {
-                    "Your crew's files are in the Code tab. When there is something to run, you can start it here."
-                } else {
-                    "The result shows here as soon as your crew has made it."
-                }
-                .into(),
-            ),
-            None,
-            t,
-        )
-        .into_any_element()
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .child(
+                div()
+                    .w(px(176.0))
+                    .h_full()
+                    .min_h_0()
+                    .flex_shrink_0()
+                    .border_r_1()
+                    .border_color(t.border)
+                    .flex()
+                    .flex_col()
+                    .child(nv_scroll_y_stretch("workspace-slides", &self.slides_scroll, names)),
+            )
+            .child(
+                div().flex_1().min_w_0().h_full().min_h_0().flex().flex_col().child(
+                    nv_scroll_y_stretch(
+                        "workspace-slide",
+                        &self.organization_scroll,
+                        div()
+                            .w_full()
+                            .p(px(24.0))
+                            .child(self.organization_artifact(t, cx)),
+                    ),
+                ),
+            )
     }
 
     pub fn scroll_console(&self) {
@@ -726,7 +1254,7 @@ impl NomiBotApp {
                         .py(px(8.0))
                         .rounded(px(R_SM))
                         .bg(t.surface_2)
-                        .font_family("monospace")
+                        .font_family(FONT_CODE)
                         .text_size(px(TEXT_META))
                         .text_color(t.text)
                         .child(command)
@@ -766,7 +1294,7 @@ impl NomiBotApp {
                 .track_scroll(self.run_scroll.clone())
                 .w_full()
                 .h(px(260.0))
-                .font_family("monospace")
+                .font_family(FONT_CODE)
                 .text_size(px(TEXT_META))
                 .into_any_element()
             };
@@ -786,7 +1314,7 @@ impl NomiBotApp {
         Some(div().w_full().flex_shrink_0().child(card))
     }
 
-    fn workspace_files(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
+    fn workspace_files(&self, code: bool, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
         let workspace = &self.state.workspace;
         let banner = |kind, title: &'static str, detail: String| {
             div()
@@ -806,15 +1334,26 @@ impl NomiBotApp {
                 .state
                 .selected_project()
                 .is_some_and(|p| p.project.folder.is_some());
-            return banner(
-                NvStateKind::Empty,
-                "No files yet",
-                if has_folder {
-                    "Files show up here as your crew makes them.".into()
-                } else {
-                    "This project was made before projects had their own folder.".into()
-                },
-            );
+            if !code && self.has_project_artifacts() {
+                return nv_scroll_y_stretch(
+                    "workspace-made",
+                    &self.organization_scroll,
+                    div()
+                        .w_full()
+                        .p(px(24.0))
+                        .child(self.file_list(self.state.organization.project_id.as_deref(), 60, t, cx)),
+                )
+                .into_any_element();
+            }
+            let (title, text) = match (has_folder, code) {
+                (true, true) => ("No code yet", "Files show up here as your crew writes them."),
+                (true, false) => ("Nothing here yet", "Files show up here as your crew makes them."),
+                (false, _) => (
+                    "This project has no folder",
+                    "It was made before projects had one. New projects get their own folder.",
+                ),
+            };
+            return nothing_yet(title, text, t).into_any_element();
         }
         let list = uniform_list(
             "workspace-file-list",
@@ -992,7 +1531,7 @@ impl NomiBotApp {
                 .flex_1()
                 .min_h_0()
                 .py(px(10.0))
-                .font_family("monospace")
+                .font_family(FONT_CODE)
                 .text_size(px(TEXT_META)),
             )
             .when(file.truncated, |d| {
@@ -1016,32 +1555,172 @@ fn kind_title(kind: ProjectKind) -> &'static str {
     }
 }
 
+/// What the preview will hold, before there is anything in it.
+fn coming(
+    kind: Option<ProjectKind>,
+    status: Option<ResultStatus>,
+) -> (&'static str, &'static str) {
+    let (title, before) = coming_first(kind);
+    let text = match status {
+        None => before,
+        Some(ResultStatus::Working) => "Your crew is working on it. The chat shows how far they are.",
+        Some(ResultStatus::Done) => "There is nothing to show yet. The chat says what was done.",
+        Some(_) => "There is nothing to show yet. The chat has what you can do next.",
+    };
+    (title, text)
+}
+
+fn coming_first(kind: Option<ProjectKind>) -> (&'static str, &'static str) {
+    match kind {
+        Some(ProjectKind::Game) => (
+            "Your game will run here",
+            "Ask in the chat, then press Start. You can play it as soon as the first part works.",
+        ),
+        Some(ProjectKind::App | ProjectKind::Website | ProjectKind::Software) => (
+            "You can try it here",
+            "Ask in the chat, then press Start. Run shows up here as soon as something works.",
+        ),
+        Some(ProjectKind::Presentation) => (
+            "Your slides will show here",
+            "Ask in the chat, then press Start.",
+        ),
+        Some(ProjectKind::Video) => (
+            "Your video will play here",
+            "Ask in the chat, then press Start.",
+        ),
+        _ => (
+            "Your result will show here",
+            "Ask in the chat, then press Start.",
+        ),
+    }
+}
+
+fn nothing_yet(title: &'static str, text: &'static str, t: &NomiTokens) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .p(px(24.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(14.0))
+        .child(nv_mascot(CrewId::Nomi, 60.0))
+        .child(
+            div()
+                .text_size(px(20.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(t.text)
+                .child(title),
+        )
+        .child(
+            div()
+                .w(px(360.0))
+                .max_w_full()
+                .text_center()
+                .text_size(px(TEXT_BODY))
+                .line_height(relative(1.5))
+                .text_color(t.text_2)
+                .child(text),
+        )
+}
+
+/// Text that ends in dots when it does not fit. `truncate` cuts it off without them, because gpui
+/// keeps the first size it measured for text that never wraps. Only for a column
+/// outside a scroll area: elsewhere it shrinks to a few letters, so let the text wrap there.
+fn one_line() -> Div {
+    div().w_full().overflow_hidden().text_ellipsis().line_clamp(1)
+}
+
+/// One of the two sides of the page.
+fn panel(t: &NomiTokens) -> Div {
+    div()
+        .h_full()
+        .min_w_0()
+        .min_h_0()
+        .rounded(px(R_LG))
+        .bg(t.bg)
+        .border_1()
+        .border_color(t.border)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+}
+
+fn panel_header(t: &NomiTokens) -> Div {
+    div()
+        .h(px(60.0))
+        .w_full()
+        .flex_shrink_0()
+        .px(px(14.0))
+        .border_b_1()
+        .border_color(t.border)
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+}
+
+fn step_chip(label: &'static str, tone: TaskStatus, t: &NomiTokens) -> Div {
+    let (bg, ink) = match tone {
+        TaskStatus::Succeeded => (t.accent_soft, t.accent_text),
+        TaskStatus::InProgress => (t.warn_soft, t.warn),
+        TaskStatus::Failed => (t.danger_soft, t.danger),
+        TaskStatus::Pending | TaskStatus::Cancelled => (t.surface_2, t.text_2),
+    };
+    div()
+        .flex_shrink_0()
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(px(R_PILL))
+        .bg(bg)
+        .text_size(px(TEXT_META))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink)
+        .whitespace_nowrap()
+        .child(label)
+}
+
 /// Something a crew member says, with room for a card below it.
-fn speech(name: &str, crew: CrewId, text: &str, t: &NomiTokens) -> Div {
+fn speech(name: &str, role: Option<String>, crew: CrewId, text: &str, t: &NomiTokens) -> Div {
     div()
         .w_full()
         .flex_shrink_0()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(
             div()
+                .w_full()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(nv_mascot(crew, 22.0))
+                .child(nv_mascot(crew, 24.0))
                 .child(
                     div()
-                        .text_size(px(TEXT_CONTROL))
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text)
                         .child(name.to_owned()),
-                ),
+                )
+                .children(role.map(|role| {
+                    div()
+                        .flex_shrink_0()
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(R_XS))
+                        .bg(t.surface_2)
+                        .text_size(px(TEXT_META))
+                        .text_color(t.text_2)
+                        .whitespace_nowrap()
+                        .child(role)
+                })),
         )
         .child(
             div()
                 .w_full()
-                .rounded(px(R_MD))
                 .text_size(px(TEXT_BODY))
                 .line_height(relative(1.5))
                 .text_color(t.text)

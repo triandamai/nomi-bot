@@ -304,7 +304,9 @@ impl DesktopAppState {
                     || self.organization.plan.take().is_some()
             }
             NavPage::Discover => self.organization.crew_preview.take().is_some(),
-            NavPage::Project => self.workspace.web.take().is_some(),
+            NavPage::Project => {
+                self.workspace.changing.take().is_some() || self.workspace.web.take().is_some()
+            }
             _ => false,
         }
     }

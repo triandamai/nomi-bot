@@ -53,6 +53,13 @@ pub struct NomiBotApp {
     pub new_crew_scroll: ScrollHandle,
     pub new_project_scroll: ScrollHandle,
     pub workspace_scroll: ScrollHandle,
+    pub slides_scroll: ScrollHandle,
+    pub changes_input: Entity<InputState>,
+    /// Kept when another project opens.
+    pub chat_width: f32,
+    /// Where a drag of the bar began, and the width then.
+    pub chat_drag: Option<(f32, f32)>,
+    pub split_focus: gpui::FocusHandle,
     #[cfg(target_os = "macos")]
     pub web_view: Option<(web_view::WebTarget, Entity<gpui_component::webview::WebView>)>,
     pub run_scroll: gpui::UniformListScrollHandle,
@@ -98,7 +105,14 @@ impl NomiBotApp {
         let new_project_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Coffee Catch"));
         let project_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Ask for something, or a change")
+            InputState::new(window, cx)
+                .auto_grow(2, 6)
+                .placeholder("Ask for a change or a new idea")
+        });
+        let changes_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .auto_grow(3, 8)
+                .placeholder("Say what should be different")
         });
         let plan_step_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a step"));
         let new_project_repository_input = cx.new(|cx| {
@@ -237,12 +251,6 @@ impl NomiBotApp {
                 }
             },
         );
-        let sub_project =
-            cx.subscribe_in(&project_input, window, |this, _, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { secondary: false } = ev {
-                    this.submit_project_request(window, cx);
-                }
-            });
         let sub_plan_step =
             cx.subscribe_in(&plan_step_input, window, |this, _, ev: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { secondary: false } = ev {
@@ -306,6 +314,11 @@ impl NomiBotApp {
             new_crew_scroll: ScrollHandle::new(),
             new_project_scroll: ScrollHandle::new(),
             workspace_scroll: ScrollHandle::new(),
+            slides_scroll: ScrollHandle::new(),
+            changes_input,
+            chat_width: 400.0,
+            chat_drag: None,
+            split_focus: cx.focus_handle(),
             #[cfg(target_os = "macos")]
             web_view: None,
             run_scroll: gpui::UniformListScrollHandle::new(),
@@ -330,7 +343,6 @@ impl NomiBotApp {
                 sub_new_project,
                 sub_new_project_about,
                 sub_new_project_repository,
-                sub_project,
                 sub_plan_step,
             ]
             .into_iter()
@@ -558,7 +570,7 @@ impl Render for NomiBotApp {
             NavPage::Home => self.render_home_stage(cx).into_any_element(),
             NavPage::NewCrew => self.render_new_crew(cx).into_any_element(),
             NavPage::NewProject => self.render_new_project(cx).into_any_element(),
-            NavPage::Project => self.render_workspace(cx).into_any_element(),
+            NavPage::Project => self.render_workspace(window, cx).into_any_element(),
             NavPage::ShowcaseSession => self.render_showcase_session(cx).into_any_element(),
             NavPage::Chats | NavPage::Channels => {
                 self.render_chat_stage(window, cx).into_any_element()
@@ -593,6 +605,7 @@ impl Render for NomiBotApp {
                 rail,
                 stage,
                 right_panel,
+                self.state.active_page != NavPage::Project,
                 &t,
             ));
 

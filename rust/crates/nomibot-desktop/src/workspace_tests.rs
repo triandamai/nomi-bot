@@ -340,3 +340,118 @@ fn a_video_plays_inside_the_project_and_makes_way_for_the_next_file() {
     add_file(&mut app, ArtifactKind::Audio, "audio/mpeg", b"voice");
     assert!(app.workspace.web.is_none());
 }
+
+/// A document whose first version waits for a review.
+fn waiting_for_review() -> DesktopAppState {
+    let mut app = app_with(
+        ProjectKind::Document,
+        &["direction", "# Draft", "review", "# Final", "# Shorter"],
+    );
+    assert!(app.ask_project("Announce the latte"));
+    let id = app.open_draft().unwrap().plan.id.clone();
+    app.act_on_plan(&id, PlanAction::Start);
+    work(&mut app);
+    app
+}
+
+#[test]
+fn a_finished_result_is_approved_in_the_chat() {
+    let mut app = waiting_for_review();
+    assert_eq!(app.result_status(), Some(ResultStatus::WaitingForYou));
+    let decisions = app.project_decisions();
+    assert_eq!(decisions.len(), 1);
+    assert!(app.decide(&decisions[0], true));
+    assert!(app.project_decisions().is_empty());
+    assert_eq!(app.result_status(), Some(ResultStatus::Done));
+    assert_eq!(app.active_page, NavPage::Project);
+}
+
+#[test]
+fn asking_for_changes_happens_in_the_chat_and_settles_the_review() {
+    let mut app = waiting_for_review();
+    let artifact = app.organization.artifact.as_ref().unwrap().artifact.id.clone();
+    app.workspace.changing = Some(artifact);
+    assert!(!app.send_changes("  "));
+    assert!(app.workspace.changing.is_some());
+    assert!(app.send_changes("Make it shorter"));
+    assert!(app.workspace.changing.is_none());
+    // The version it replaces no longer asks for an answer.
+    assert!(app.project_decisions().is_empty());
+    assert_eq!(app.active_page, NavPage::Project);
+    assert_eq!(app.result_status(), Some(ResultStatus::Working));
+    // Escape leaves the form before it leaves anything else.
+    app.workspace.changing = Some("x".into());
+    assert!(app.close_top_layer());
+    assert!(app.workspace.changing.is_none());
+}
+
+#[test]
+fn changes_to_a_plan_can_be_undone() {
+    let mut app = app_with(ProjectKind::Game, &[]);
+    app.ask_project("A game");
+    let id = app.open_draft().unwrap().plan.id.clone();
+    assert!(!app.can_undo_plan(&id));
+    app.remove_plan_step(&id, 0);
+    app.add_plan_step(&id, "Draw a logo");
+    assert!(app.can_undo_plan(&id));
+    assert!(app.undo_plan_changes(&id));
+    let titles: Vec<_> = app
+        .open_draft()
+        .unwrap()
+        .steps
+        .iter()
+        .map(|s| s.task.title.clone())
+        .collect();
+    assert_eq!(titles, ["Build it", "Test it", "Check it"]);
+    assert!(!app.can_undo_plan(&id));
+}
+
+#[test]
+fn a_stopped_plan_says_which_steps_never_began_and_can_be_changed() {
+    let mut app = app_with(ProjectKind::Game, &["Built."]);
+    app.ask_project("A game");
+    let id = app.open_draft().unwrap().plan.id.clone();
+    app.act_on_plan(&id, PlanAction::Start);
+    assert_eq!(app.result_status(), Some(ResultStatus::Working));
+    app.act_on_plan(&id, PlanAction::Stop);
+    let labels = |app: &DesktopAppState| -> Vec<_> {
+        let plan = app.workspace.plans.last().unwrap();
+        plan.steps.iter().map(|s| step_label(s).0).collect()
+    };
+    assert_eq!(labels(&app), ["Stopped", "Next", "Next"]);
+    assert_eq!(app.result_status(), Some(ResultStatus::Stopped));
+
+    // A started plan stays as it was, so changing it makes a new one that waits.
+    assert!(app.copy_plan(&id));
+    assert_eq!(app.workspace.plans.len(), 2);
+    assert_eq!(app.open_draft().unwrap().steps.len(), 3);
+    assert_eq!(app.open_draft().unwrap().plan.description, "A game");
+}
+
+#[test]
+fn long_answers_are_shortened_until_asked_for() {
+    let long = "kopi ".repeat(400);
+    assert_eq!(short_answer("Built."), None);
+    let short = short_answer(&long).unwrap();
+    assert!(short.ends_with('…') && short.chars().count() < 700);
+    let lines = short_answer(&"a\n".repeat(40)).unwrap();
+    assert!(lines.lines().count() <= 13);
+}
+
+#[test]
+fn a_member_is_only_given_a_role_that_is_known() {
+    assert_eq!(role_tag("Engineer", "Engineer"), None);
+    assert_eq!(role_tag("Engineer", " "), None);
+    assert_eq!(role_tag("Mika", "Engineer").as_deref(), Some("Engineer"));
+}
+
+#[test]
+fn a_plan_of_one_step_does_not_repeat_the_request() {
+    let mut app = app_with(ProjectKind::Game, &[]);
+    app.ask_project("A game about beans");
+    let mut plan = app.open_draft().unwrap().clone();
+    assert_eq!(step_title(&plan, &plan.steps[0]), "Build it");
+    plan.steps.truncate(1);
+    plan.steps[0].task.title = plan.plan.title.clone();
+    assert_eq!(step_title(&plan, &plan.steps[0]), "Do what you asked for");
+}
