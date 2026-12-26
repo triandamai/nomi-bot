@@ -16,4 +16,5 @@ pub mod scout;
 pub mod showcase_session;
 pub mod welcome;
 pub mod workflows;
+pub mod workspace;
 pub mod workspace_hub;

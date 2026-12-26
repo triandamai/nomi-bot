@@ -38,7 +38,6 @@ impl NomiBotApp {
         let about = self.new_project_about_input.read(cx).value().to_string();
         self.state.new_project.repository =
             self.new_project_repository_input.read(cx).value().to_string();
-        let code = self.state.new_project.kind.is_code();
         if let Some(job) = self.state.start_new_project(&name, &about) {
             cx.spawn_in(window, async move |this, cx| {
                 let result = job.await.unwrap_or_else(|_| {
@@ -50,12 +49,7 @@ impl NomiBotApp {
                 let _ = this.update_in(cx, |app, window, cx| {
                     if app.state.finish_new_project(result) {
                         // What they already wrote is the first thing to ask the crew for.
-                        let first_request = if code {
-                            &app.org_work_input
-                        } else {
-                            &app.org_brief_input
-                        };
-                        first_request.update(cx, |input, cx| {
+                        app.project_input.update(cx, |input, cx| {
                             input.set_value(about.trim().replace('\n', " "), window, cx);
                             input.focus(window, cx);
                         });

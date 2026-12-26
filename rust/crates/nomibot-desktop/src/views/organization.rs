@@ -85,7 +85,7 @@ fn status_tone(status: TaskStatus) -> NvBadgeTone {
     }
 }
 
-fn status_badge(status: TaskStatus, t: &NomiTokens) -> Div {
+pub fn status_badge(status: TaskStatus, t: &NomiTokens) -> Div {
     nv_badge(
         task_status_label(status),
         status_tone(status),
@@ -348,10 +348,8 @@ impl NomiBotApp {
                                 t,
                             )
                             .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.state.select_project(&id);
-                                    this.state.open_organization(OrganizationTab::Work);
-                                    cx.notify();
+                                move |this, _, window, cx| {
+                                    this.open_project(&id, window, cx);
                                 },
                             )),
                         )
@@ -432,7 +430,7 @@ impl NomiBotApp {
     }
 
     /// A decision in the organization on screen.
-    fn with_project(&self, decision: &PendingDecision) -> HomeDecision {
+    pub fn with_project(&self, decision: &PendingDecision) -> HomeDecision {
         HomeDecision {
             organization_id: self
                 .state
@@ -566,7 +564,7 @@ impl NomiBotApp {
             .child(action)
     }
 
-    fn file_list(
+    pub fn file_list(
         &self,
         project_id: Option<&str>,
         limit: usize,
@@ -867,7 +865,7 @@ impl NomiBotApp {
         page.into_any_element()
     }
 
-    fn organization_artifact(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
+    pub fn organization_artifact(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
         let Some(open) = &self.state.organization.artifact else {
             return div().into_any_element();
         };

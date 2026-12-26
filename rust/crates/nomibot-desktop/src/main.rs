@@ -9,6 +9,7 @@ mod profile;
 mod shortcuts;
 mod state;
 mod views;
+mod workspace;
 
 use ds::assets::NomiAssets;
 use ds::shells::nv_app_shell;
@@ -36,6 +37,8 @@ pub struct NomiBotApp {
     pub new_project_name_input: Entity<InputState>,
     pub new_project_about_input: Entity<InputState>,
     pub new_project_repository_input: Entity<InputState>,
+    pub project_input: Entity<InputState>,
+    pub plan_step_input: Entity<InputState>,
     pub tool_name_input: Entity<InputState>,
     pub tool_url_input: Entity<InputState>,
     pub memory_input: Entity<InputState>,
@@ -48,6 +51,7 @@ pub struct NomiBotApp {
     pub home_scroll: ScrollHandle,
     pub new_crew_scroll: ScrollHandle,
     pub new_project_scroll: ScrollHandle,
+    pub workspace_scroll: ScrollHandle,
     pub organization_scroll: ScrollHandle,
     pub showcase_list: ListState,
     pub chat_list: ListState,
@@ -89,6 +93,10 @@ impl NomiBotApp {
         });
         let new_project_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Coffee Catch"));
+        let project_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Ask for something, or a change")
+        });
+        let plan_step_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a step"));
         let new_project_repository_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://github.com/name/project")
         });
@@ -225,6 +233,18 @@ impl NomiBotApp {
                 }
             },
         );
+        let sub_project =
+            cx.subscribe_in(&project_input, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_project_request(window, cx);
+                }
+            });
+        let sub_plan_step =
+            cx.subscribe_in(&plan_step_input, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_plan_step(window, cx);
+                }
+            });
         let sub_new_project_about = cx.subscribe_in(
             &new_project_about_input,
             window,
@@ -263,6 +283,8 @@ impl NomiBotApp {
             new_project_name_input,
             new_project_about_input,
             new_project_repository_input,
+            project_input,
+            plan_step_input,
             tool_name_input,
             tool_url_input,
             memory_input,
@@ -275,6 +297,7 @@ impl NomiBotApp {
             home_scroll: ScrollHandle::new(),
             new_crew_scroll: ScrollHandle::new(),
             new_project_scroll: ScrollHandle::new(),
+            workspace_scroll: ScrollHandle::new(),
             organization_scroll: ScrollHandle::new(),
             showcase_list: ListState::new(0, ListAlignment::Top, px(220.0)),
             chat_list: ListState::new(0, ListAlignment::Bottom, px(220.0)),
@@ -296,6 +319,8 @@ impl NomiBotApp {
                 sub_new_project,
                 sub_new_project_about,
                 sub_new_project_repository,
+                sub_project,
+                sub_plan_step,
             ]
             .into_iter()
             .chain(org_subscriptions)
@@ -519,6 +544,7 @@ impl Render for NomiBotApp {
             NavPage::Home => self.render_home_stage(cx).into_any_element(),
             NavPage::NewCrew => self.render_new_crew(cx).into_any_element(),
             NavPage::NewProject => self.render_new_project(cx).into_any_element(),
+            NavPage::Project => self.render_workspace(cx).into_any_element(),
             NavPage::ShowcaseSession => self.render_showcase_session(cx).into_any_element(),
             NavPage::Chats | NavPage::Channels => {
                 self.render_chat_stage(window, cx).into_any_element()

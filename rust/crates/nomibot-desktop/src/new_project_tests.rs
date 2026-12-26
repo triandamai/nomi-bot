@@ -33,15 +33,14 @@ fn a_code_project_opens_ready_for_work_with_its_crew_and_folder() {
     assert_eq!(project.description, "A page for my cafe");
     assert_eq!(project.kind, Some(ProjectKind::Website));
     assert!(parent.path().join("warung-kopi").is_dir());
-    assert_eq!(app.active_page, NavPage::Organization);
-    assert_eq!(app.organization.tab, OrganizationTab::Work);
+    assert_eq!(app.active_page, NavPage::Project);
     assert_eq!(app.toast_message.as_deref(), Some("Project created"));
     // The next form starts clean.
     assert_eq!(app.new_project.kind, NewProjectState::default().kind);
 }
 
 #[test]
-fn a_creative_project_opens_studio_on_the_same_kind_of_file() {
+fn a_creative_project_plans_the_same_kind_of_file_and_studio_agrees() {
     let parent = tempfile::tempdir().unwrap();
     for (kind, file) in [
         (ProjectKind::Presentation, ArtifactKind::Presentation),
@@ -52,6 +51,24 @@ fn a_creative_project_opens_studio_on_the_same_kind_of_file() {
         let mut app = app_with_form(parent.path());
         app.new_project.kind = kind;
         assert!(app.submit_new_project(kind.label(), ""));
+        assert_eq!(app.active_page, NavPage::Project);
+        let asked = app.ask_project("Announce the latte");
+        if matches!(kind, ProjectKind::Video | ProjectKind::Design) {
+            // These need an account that can make them, and say so before any work starts.
+            assert!(!asked);
+            let reason = app.status_banner.clone().unwrap();
+            assert_eq!(reason, "Add an API key for OpenAI first.");
+        } else {
+            assert!(asked, "{:?}", app.status_banner);
+            let made: Vec<_> = app.workspace.plans[0]
+                .steps
+                .iter()
+                .filter_map(|s| s.deliverable.as_ref().map(|d| d.spec.kind))
+                .collect();
+            assert!(!made.is_empty() && made.iter().all(|k| *k == file));
+        }
+
+        app.open_organization(OrganizationTab::Studio);
         assert_eq!(app.organization.tab, OrganizationTab::Studio);
         assert_eq!(app.organization.studio_kind, Some(file));
         assert!(app.organization.has_studio_crew);

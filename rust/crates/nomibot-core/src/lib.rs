@@ -59,7 +59,7 @@ pub use reducer::{
     promises_work, rank_scout_today, should_retrieve_memories, ToolPermissionOutcome,
 };
 pub use snapshot::{
-    AgentListSnapshot, AgentStatusSummary, ArtifactApprovalListSnapshot, ArtifactDetailSnapshot, ArtifactExportListSnapshot, ArtifactListSnapshot, ArtifactVersionSnapshot, ChannelListSnapshot, ConversationSnapshot, DepartmentDetailSnapshot, DepartmentListSnapshot, ExecutionAttemptDetailSnapshot, ExecutionAttemptView, HostStatusSnapshot, InstalledPluginView, MemoryExplorerSnapshot, OrganizationListSnapshot, PluginsStudioSnapshot, ProjectDetailSnapshot, ProjectListSnapshot, RoutineRunView, ScoutDashboardSnapshot, SnapshotData, SnapshotQuery, SnapshotResponse, TaskDetailSnapshot, TaskExecutionHistorySnapshot, TaskListSnapshot, WorkflowListSnapshot, WorkflowRunView, WorkspaceOverviewSnapshot,
+    AgentListSnapshot, AgentStatusSummary, ArtifactApprovalListSnapshot, ArtifactDetailSnapshot, ArtifactExportListSnapshot, ArtifactListSnapshot, ArtifactVersionSnapshot, ChannelListSnapshot, ConversationSnapshot, DepartmentDetailSnapshot, DepartmentListSnapshot, ExecutionAttemptDetailSnapshot, ExecutionAttemptView, HostStatusSnapshot, InstalledPluginView, MemoryExplorerSnapshot, OrganizationListSnapshot, PluginsStudioSnapshot, ProjectDetailSnapshot, ProjectFileSnapshot, ProjectFilesSnapshot, ProjectListSnapshot, RoutineRunView, ScoutDashboardSnapshot, SnapshotData, SnapshotQuery, SnapshotResponse, TaskDetailSnapshot, TaskExecutionHistorySnapshot, TaskListSnapshot, WorkflowListSnapshot, WorkflowRunView, WorkspaceOverviewSnapshot, MAX_PROJECT_FILES, MAX_PROJECT_FILE_CHARS,
 };
 pub use workflow_graph::{
     validate_workflow_graph, WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowNodeKind,

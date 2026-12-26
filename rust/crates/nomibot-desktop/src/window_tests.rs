@@ -165,11 +165,71 @@ fn a_project_is_made_from_what_is_typed(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(10));
     }
     app.read_with(cx, |app, cx| {
-        assert_eq!(app.state.active_page, NavPage::Organization);
+        assert_eq!(app.state.active_page, NavPage::Project);
         assert_eq!(
-            app.org_work_input.read(cx).value().as_ref(),
+            app.project_input.read(cx).value().as_ref(),
             "Catch falling beans"
         );
     });
     assert!(parent.path().join("coffee-catch").is_dir());
+}
+
+#[gpui::test]
+fn an_open_project_draws_its_chat_preview_and_code(cx: &mut TestAppContext) {
+    use crate::workspace::{PlanAction, ResultTab};
+    let (app, cx) = open_ready(cx);
+    let id = app.update_in(cx, |app, window, cx| {
+        app.state.open_organization(OrganizationTab::Overview);
+        assert!(app.state.create_organization("Acme"));
+        assert!(app.state.create_project("Launch"));
+        assert!(app.state.install_studio_crew());
+        let project = app.state.selected_project().unwrap().project.clone();
+        let folder = std::path::PathBuf::from(project.folder.unwrap());
+        std::fs::write(folder.join("game.js"), "const a = 1;\n\tb();").unwrap();
+        app.open_project(&project.id, window, cx);
+        project.id
+    });
+    cx.simulate_input("Check the numbers");
+    app.update_in(cx, |app, window, cx| app.submit_project_request(window, cx));
+    cx.run_until_parked();
+    let plan = app.read_with(cx, |app, cx| {
+        assert_eq!(app.project_input.read(cx).value().as_ref(), "");
+        app.state.open_draft().unwrap().plan.id.clone()
+    });
+    app.update_in(cx, |app, window, cx| {
+        app.plan_step_input
+            .update(cx, |input, cx| input.set_value("Write it down", window, cx));
+        app.submit_plan_step(window, cx);
+        assert_eq!(app.state.open_draft().unwrap().steps.len(), 2);
+    });
+    for (tab, action) in [
+        (ResultTab::Preview, None),
+        (ResultTab::Files, Some(PlanAction::Start)),
+        (ResultTab::Files, Some(PlanAction::Stop)),
+        (ResultTab::Preview, Some(PlanAction::Continue)),
+    ] {
+        for dark in [true, false] {
+            app.update(cx, |app, cx| {
+                app.state.dark_mode = dark;
+                app.state.show_result_tab(tab);
+                if tab == ResultTab::Files {
+                    app.state.open_project_file("game.js");
+                    assert!(app.state.workspace.file.is_some());
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        if let Some(action) = action {
+            app.update(cx, |app, cx| {
+                assert!(app.state.act_on_plan(&plan, action));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    }
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.organization.project_id.as_ref(), Some(&id));
+        assert_eq!(app.state.active_page, NavPage::Project);
+    });
 }

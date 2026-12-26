@@ -81,6 +81,8 @@ macro_rules! snapshot {
     };
 }
 
+pub(crate) use snapshot;
+
 impl DesktopAppState {
     pub fn open_organization(&mut self, tab: OrganizationTab) {
         self.active_page = NavPage::Organization;
@@ -94,7 +96,10 @@ impl DesktopAppState {
     pub fn refresh_organization(&mut self) {
         if !matches!(
             self.active_page,
-            NavPage::Organization | NavPage::NewProject | NavPage::Discover
+            NavPage::Organization
+                | NavPage::Project
+                | NavPage::NewProject
+                | NavPage::Discover
         ) {
             return;
         }
@@ -164,6 +169,9 @@ impl DesktopAppState {
                 };
             }
             _ => {}
+        }
+        if self.active_page == NavPage::Project {
+            self.load_workspace()?;
         }
         Ok(())
     }

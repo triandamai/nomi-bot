@@ -309,6 +309,20 @@ pub enum Command {
         project_id: String,
         instruction: String,
     },
+    /// Plans work from a plain request, and waits for a person to start it.
+    ProposeWork {
+        project_id: String,
+        instruction: String,
+    },
+    /// Replaces the steps of a plan that has not started.
+    UpdateTaskPlan {
+        task_id: String,
+        plan: TaskPlanDraft,
+    },
+    /// Carries on with a plan that failed or was stopped. Finished steps stay finished.
+    ResumeTaskPlan {
+        task_id: String,
+    },
 
     // Studio
     InstallStudioCrew {
@@ -599,6 +613,9 @@ impl Command {
             | Self::StartStudioProduction { .. }
             | Self::UpdateStudioSettings { .. }
             | Self::AssignWork { .. }
+            | Self::ProposeWork { .. }
+            | Self::UpdateTaskPlan { .. }
+            | Self::ResumeTaskPlan { .. }
             | Self::PublishCrew { .. }
             | Self::ImportCrewPackage { .. }
             | Self::InstallCrewPackage { .. }
@@ -773,7 +790,16 @@ impl Command {
                 require_non_empty("project_id", project_id)?;
                 plan.validate()
             }
+            Self::UpdateTaskPlan { task_id, plan } => {
+                require_non_empty("task_id", task_id)?;
+                plan.validate()
+            }
+            Self::ResumeTaskPlan { task_id } => require_non_empty("task_id", task_id),
             Self::AssignWork {
+                project_id,
+                instruction,
+            }
+            | Self::ProposeWork {
                 project_id,
                 instruction,
             } => {

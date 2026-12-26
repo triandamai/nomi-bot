@@ -1,6 +1,5 @@
 //! Making a project: what kind it is, what it should be, and where its files live.
 
-use crate::organization::OrganizationTab;
 use crate::new_crew::Creation;
 use crate::state::{DesktopAppState, NavPage};
 use nomibot_core::*;
@@ -166,22 +165,16 @@ impl DesktopAppState {
         let Ok(Some(project)) = self.engine.storage.get_project(&id) else {
             return false;
         };
-        let kind = project.kind.unwrap_or(ProjectKind::Software);
         self.organization.selected_id = Some(project.organization_id);
-        self.organization.project_id = Some(id);
-        self.organization.studio_kind = match kind {
-            ProjectKind::Presentation => Some(ArtifactKind::Presentation),
-            ProjectKind::Video => Some(ArtifactKind::Video),
-            ProjectKind::Design => Some(ArtifactKind::Image),
-            ProjectKind::Document => Some(ArtifactKind::Document),
+        // Studio, when opened later, starts on the same kind of file.
+        self.organization.studio_kind = match project.kind {
+            Some(ProjectKind::Presentation) => Some(ArtifactKind::Presentation),
+            Some(ProjectKind::Video) => Some(ArtifactKind::Video),
+            Some(ProjectKind::Design) => Some(ArtifactKind::Image),
+            Some(ProjectKind::Document) => Some(ArtifactKind::Document),
             _ => None,
         };
-        self.close_organization_details();
-        self.open_organization(if kind.is_code() {
-            OrganizationTab::Work
-        } else {
-            OrganizationTab::Studio
-        });
+        self.open_project(&id);
         true
     }
 }

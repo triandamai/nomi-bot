@@ -220,8 +220,64 @@ impl NomiBotEngine {
         Ok(PlanDetail { plan, steps })
     }
 
+    /// The usual steps for a project's type: build, test, and check for code, or a first file for
+    /// a creative project that has none yet.
+    fn kind_plan(
+        &self,
+        project_id: &str,
+        title: &str,
+        instruction: &str,
+    ) -> Result<Option<TaskPlanDraft>, CoreError> {
+        let Some(kind) = self.storage.get_project(project_id)?.and_then(|p| p.kind) else {
+            return Ok(None);
+        };
+        let crew = self.project_crew(project_id)?;
+        let file = match kind {
+            ProjectKind::Presentation => ArtifactKind::Presentation,
+            ProjectKind::Video => ArtifactKind::Video,
+            ProjectKind::Design => ArtifactKind::Image,
+            ProjectKind::Document => ArtifactKind::Document,
+            _ => {
+                let mut plan = TaskPlanDraft {
+                    title: title.into(),
+                    description: instruction.into(),
+                    steps: Vec::new(),
+                };
+                for (role, step, how) in [
+                    ("engineer", "Build it", "Make the change in the project folder. Say in plain words what you made and how to try it."),
+                    ("qa-engineer", "Test it", "Try what was built and run its tests. Fix small problems, and list anything that still fails."),
+                    ("reviewer", "Check it", "Read the changes. Say whether they do what was asked and what still needs a person."),
+                ] {
+                    let Some(agent_id) = crew.get(role) else {
+                        continue;
+                    };
+                    plan.steps.push(TaskPlanStep {
+                        key: role.into(),
+                        title: step.into(),
+                        description: format!("{instruction}\n\n{how}"),
+                        priority: TaskPriority::Normal,
+                        assignee: Some(TaskAssignee {
+                            participant_id: agent_id.clone(),
+                            participant_kind: ParticipantKind::Agent,
+                        }),
+                        depends_on: plan.steps.last().map(|s| s.key.clone()).into_iter().collect(),
+                        deliverable: None,
+                    });
+                }
+                return Ok((!plan.steps.is_empty()).then_some(plan));
+            }
+        };
+        let is_first = self.storage.list_tasks(project_id)?.is_empty();
+        if is_first && crew.contains_key("creative-director") {
+            return self
+                .studio_plan(project_id, file, title, instruction)
+                .map(Some);
+        }
+        Ok(None)
+    }
+
     /// Turns a plain request into a plan: a named agent first, then a Studio production,
-    /// then the project's main agent.
+    /// then the usual steps for the project's type, then the project's main agent.
     pub(crate) fn assignment_plan(
         &self,
         project_id: &str,
@@ -258,6 +314,9 @@ impl NomiBotEngine {
                 if has_studio {
                     return self.studio_plan(project_id, kind, &title, instruction);
                 }
+            }
+            if let Some(plan) = self.kind_plan(project_id, &title, instruction)? {
+                return Ok(plan);
             }
         }
         let (_, agent) = named

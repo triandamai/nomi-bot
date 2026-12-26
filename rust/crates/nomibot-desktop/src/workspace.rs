@@ -1,0 +1,222 @@
+//! One open project: chat on the left, its result on the right. The chat is the project's plans:
+//! each request, who does what, and what they answered.
+
+use crate::organization::snapshot;
+use crate::state::{DesktopAppState, NavPage};
+use nomibot_core::*;
+
+/// Older requests stay in Projects, under Work.
+pub const SHOWN_PLANS: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResultTab {
+    #[default]
+    Preview,
+    Files,
+}
+
+#[derive(Default)]
+pub struct WorkspaceState {
+    pub tab: ResultTab,
+    /// Oldest first, like a chat.
+    pub plans: Vec<PlanDetail>,
+    pub files: ProjectFilesSnapshot,
+    pub file: Option<ProjectFileSnapshot>,
+    /// Why the files could not be shown.
+    pub files_error: Option<String>,
+    /// The newest result shown by itself, so choosing another one is respected.
+    shown_result: Option<(String, u64)>,
+}
+
+/// What a person can do with a plan now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanAction {
+    Start,
+    Stop,
+    Continue,
+}
+
+pub fn plan_action(status: TaskStatus) -> Option<PlanAction> {
+    match status {
+        TaskStatus::Pending => Some(PlanAction::Start),
+        TaskStatus::InProgress => Some(PlanAction::Stop),
+        TaskStatus::Failed | TaskStatus::Cancelled => Some(PlanAction::Continue),
+        TaskStatus::Succeeded => None,
+    }
+}
+
+/// What Nomi says about a plan.
+pub fn plan_message(plan: &PlanDetail) -> &'static str {
+    match plan.plan.status {
+        TaskStatus::Pending => "Here is my plan. Change anything, then press Start.",
+        TaskStatus::InProgress => "Your crew is on it. You can close this and come back.",
+        TaskStatus::Succeeded => "Done. Look at the result on the right, or ask for a change.",
+        TaskStatus::Failed => "This stopped before it was finished. What is done is kept.",
+        TaskStatus::Cancelled => "Stopped. Nobody is working on this now, and what is done is kept.",
+    }
+}
+
+impl DesktopAppState {
+    pub fn open_project(&mut self, project_id: &str) {
+        self.workspace = WorkspaceState::default();
+        self.close_organization_details();
+        self.organization.project_id = Some(project_id.to_owned());
+        self.go_to(NavPage::Project);
+    }
+
+    pub(crate) fn load_workspace(&mut self) -> Result<(), CoreError> {
+        let Some(progress) = self.selected_project() else {
+            self.workspace.plans.clear();
+            return Ok(());
+        };
+        let project_id = progress.project.id.clone();
+        let mut ids: Vec<String> = progress
+            .plans
+            .iter()
+            .take(SHOWN_PLANS)
+            .map(|plan| plan.id.clone())
+            .collect();
+        ids.reverse();
+        self.workspace.plans = ids
+            .into_iter()
+            .map(|task_id| snapshot!(self, SnapshotQuery::PlanDetail { task_id }, PlanDetail))
+            .collect::<Result<_, _>>()?;
+
+        let newest = self
+            .organization
+            .overview
+            .iter()
+            .flat_map(|o| &o.artifacts)
+            .find(|a| a.project_id == project_id)
+            .map(|a| (a.id.clone(), a.current_version));
+        if newest.is_some() && newest != self.workspace.shown_result {
+            if let Some((id, _)) = &newest {
+                self.open_artifact(id);
+            }
+            self.workspace.shown_result = newest;
+        }
+        if self.workspace.tab == ResultTab::Files {
+            self.load_project_files(&project_id);
+        }
+        Ok(())
+    }
+
+    fn load_project_files(&mut self, project_id: &str) {
+        let project_id = project_id.to_owned();
+        let query = SnapshotQuery::ProjectFiles {
+            project_id: project_id.clone(),
+        };
+        match snapshot!(self, query, ProjectFiles) {
+            Ok(files) => {
+                self.workspace.files = files;
+                self.workspace.files_error = None;
+            }
+            Err(error) => {
+                self.workspace.files = ProjectFilesSnapshot::default();
+                self.workspace.files_error = Some(error.user_message().to_owned());
+            }
+        }
+        // Shows what the crew just changed in the open file.
+        if let Some(open) = self.workspace.file.take() {
+            let query = SnapshotQuery::ProjectFile {
+                project_id,
+                path: open.path,
+            };
+            self.workspace.file = snapshot!(self, query, ProjectFile).ok();
+        }
+    }
+
+    pub fn show_result_tab(&mut self, tab: ResultTab) {
+        self.workspace.tab = tab;
+        self.refresh_organization();
+    }
+
+    pub fn open_project_file(&mut self, path: &str) {
+        let Some(project_id) = self.organization.project_id.clone() else {
+            return;
+        };
+        let query = SnapshotQuery::ProjectFile {
+            project_id,
+            path: path.to_owned(),
+        };
+        match snapshot!(self, query, ProjectFile) {
+            Ok(file) => self.workspace.file = Some(file),
+            Err(error) => self.status_banner = Some(error.user_message().to_owned()),
+        }
+    }
+
+    /// Asks for something in the open project. Nothing runs until the plan is started.
+    pub fn ask_project(&mut self, text: &str) -> bool {
+        let Some(project_id) = self.organization.project_id.clone() else {
+            return false;
+        };
+        if text.trim().is_empty() {
+            return false;
+        }
+        self.dispatch(Command::ProposeWork {
+            project_id,
+            instruction: text.trim().into(),
+        })
+        .is_ok()
+    }
+
+    pub fn act_on_plan(&mut self, plan_id: &str, action: PlanAction) -> bool {
+        let task_id = plan_id.to_owned();
+        self.dispatch(match action {
+            PlanAction::Start => Command::StartTaskPlan { task_id },
+            PlanAction::Stop => Command::SetTaskStatus {
+                task_id,
+                status: TaskStatus::Cancelled,
+            },
+            PlanAction::Continue => Command::ResumeTaskPlan { task_id },
+        })
+        .is_ok()
+    }
+
+    /// The plan whose steps can still change.
+    pub fn open_draft(&self) -> Option<&PlanDetail> {
+        let is_draft = |plan: &&PlanDetail| plan.plan.status == TaskStatus::Pending;
+        self.workspace.plans.iter().rev().find(is_draft)
+    }
+
+    pub fn remove_plan_step(&mut self, plan_id: &str, step: usize) -> bool {
+        self.change_plan(plan_id, |plan| {
+            plan.without_step(&format!("step-{}", step + 1))
+        })
+    }
+
+    pub fn add_plan_step(&mut self, plan_id: &str, title: &str) -> bool {
+        !title.trim().is_empty() && self.change_plan(plan_id, |plan| plan.with_step(title))
+    }
+
+    fn change_plan(
+        &mut self,
+        plan_id: &str,
+        change: impl FnOnce(TaskPlanDraft) -> TaskPlanDraft,
+    ) -> bool {
+        let Some(plan) = self.workspace.plans.iter().find(|p| p.plan.id == plan_id) else {
+            return false;
+        };
+        let plan = change(plan.repeat_draft());
+        self.dispatch(Command::UpdateTaskPlan {
+            task_id: plan_id.to_owned(),
+            plan,
+        })
+        .is_ok()
+    }
+
+    /// The crew member whose step stopped, so a person can give them another model.
+    pub fn stuck_agent(plan: &PlanDetail) -> Option<&str> {
+        let step = plan
+            .steps
+            .iter()
+            .find(|s| s.task.status == TaskStatus::Failed)?;
+        let assignee = step.task.assignee.as_ref()?;
+        (assignee.participant_kind == ParticipantKind::Agent)
+            .then_some(assignee.participant_id.as_str())
+    }
+}
+
+#[cfg(test)]
+#[path = "workspace_tests.rs"]
+mod tests;

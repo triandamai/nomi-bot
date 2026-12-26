@@ -225,6 +225,23 @@ impl NomiBotEngine {
         }
     }
 
+    /// Where a project's crew works. Older projects have none.
+    pub(crate) fn project_folder(&self, project_id: &str) -> Result<Option<PathBuf>, CoreError> {
+        let project = self.storage.get_project(project_id)?;
+        let Some(folder) = project.and_then(|project| project.folder) else {
+            return Ok(None);
+        };
+        let folder = PathBuf::from(folder);
+        // Compared again in case the folder was replaced with a link since.
+        if !folder.is_dir() || folder.canonicalize().ok().as_ref() != Some(&folder) {
+            return Err(CoreError::runtime(
+                "The project folder could not be found. Put it back where it was, then try again.",
+                false,
+            ));
+        }
+        Ok(Some(folder))
+    }
+
     /// Puts the agent in the project's folder and says what kind of project it is.
     /// Projects without a folder keep using each agent's own.
     pub(crate) fn enter_project_folder(
@@ -232,23 +249,13 @@ impl NomiBotEngine {
         project_id: &str,
         agent: &mut AgentProfile,
     ) -> Result<String, CoreError> {
-        let Some(project) = self.storage.get_project(project_id)? else {
+        let Some(folder) = self.project_folder(project_id)? else {
             return Ok(String::new());
         };
-        let Some(folder) = project.folder else {
-            return Ok(String::new());
-        };
-        let path = Path::new(&folder);
-        // Compared again in case the folder was replaced with a link since.
-        if !path.is_dir() || path.canonicalize().ok().as_deref() != Some(path) {
-            return Err(CoreError::runtime(
-                "The project folder could not be found. Put it back where it was, then try again.",
-                false,
-            ));
-        }
-        agent.workspace_dir = folder;
+        agent.workspace_dir = folder.to_string_lossy().into_owned();
+        let project = self.storage.get_project(project_id)?;
         let kind = project
-            .kind
+            .and_then(|project| project.kind)
             .map(|kind| format!("This is a {} project. ", kind.label()))
             .unwrap_or_default();
         Ok(format!(

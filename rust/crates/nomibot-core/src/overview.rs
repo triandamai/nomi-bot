@@ -98,7 +98,7 @@ pub struct PlanDetail {
 }
 
 impl PlanDetail {
-    /// The same plan, ready to run again from the start.
+    /// The same plan with steps named `step-1`, `step-2`, and so on, ready to change or run again.
     pub fn repeat_draft(&self) -> TaskPlanDraft {
         let key = |task_id: &str| {
             self.steps

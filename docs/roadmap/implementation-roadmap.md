@@ -168,16 +168,17 @@ New project screens (desktop):
 
 Project workspace (desktop):
 
-- [ ] P10.8 Show chat on the left, with a bar to resize it, and the result on the right.
-- [ ] P10.9 Show plans, progress, approvals, and problems as messages in that chat.
-- [ ] P10.10 Preview tab for documents, slides, images, and video.
-- [ ] P10.11 Code tab with a file list and a read-only viewer; a Files tab for creative projects.
+- [x] P10.8 Show chat on the left, with a bar to resize it, and the result on the right.
+- [x] P10.9 Show plans, progress, approvals, and problems as messages in that chat.
+- [x] P10.10 Preview tab for the newest result: text and images show inside the app.
+- [ ] P10.10b Show slides as pages and play video in the Preview tab. Until then, "Save a copy" opens them in another app.
+- [x] P10.11 Code tab with a file list and a read-only viewer; a Files tab for creative projects.
 - [ ] P10.12 Run and preview code projects, with a console.
 
 Working with a plan:
 
-- [ ] P10.13 Change a plan before it starts.
-- [ ] P10.14 Try again, continue, or switch model after a step stops.
+- [x] P10.13 Change a plan before it starts.
+- [x] P10.14 Try again, continue, or switch model after a step stops.
 
 **Exit criteria:** a person can create a code or creative project, choose where its files live, and take it from request to approved result without leaving the project screen.
 

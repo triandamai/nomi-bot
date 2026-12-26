@@ -357,3 +357,94 @@ async fn a_repository_that_cannot_be_copied_leaves_nothing_behind() {
         Err(CoreError::PermissionDenied { .. })
     ));
 }
+
+fn files(h: &Harness, id: &str) -> ProjectFilesSnapshot {
+    let query = SnapshotQuery::ProjectFiles {
+        project_id: id.into(),
+    };
+    match h.engine.query_snapshot(query).unwrap().data {
+        SnapshotData::ProjectFiles(files) => files,
+        _ => panic!("wrong snapshot"),
+    }
+}
+
+fn file(h: &Harness, id: &str, path: &str) -> Result<ProjectFileSnapshot, CoreError> {
+    let query = SnapshotQuery::ProjectFile {
+        project_id: id.into(),
+        path: path.into(),
+    };
+    Ok(match h.engine.query_snapshot(query)?.data {
+        SnapshotData::ProjectFile(file) => file,
+        _ => panic!("wrong snapshot"),
+    })
+}
+
+#[tokio::test]
+async fn project_files_can_be_listed_and_read_but_nothing_outside_the_folder() {
+    let h = Harness::new(&[]).await;
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    for path in ["src", ".git", "node_modules/left-pad"] {
+        std::fs::create_dir_all(root.join(path)).unwrap();
+    }
+    for (path, text) in [
+        ("src/game.js", "beans"),
+        ("README.md", "# Game"),
+        (".env", "KEY=secret"),
+        (".git/config", "x"),
+        ("node_modules/left-pad/index.js", "x"),
+    ] {
+        std::fs::write(root.join(path), text).unwrap();
+    }
+    std::fs::write(root.join("cup.png"), [0u8, 159, 146, 150]).unwrap();
+    std::fs::write(root.join("long.txt"), "é".repeat(200_000)).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret"), "s").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+
+    let id = h.create(start(&h, "Game", existing(root))).await;
+    let listed = files(&h, &id);
+    assert_eq!(
+        listed.files,
+        ["src/game.js", "README.md", "cup.png", "long.txt"]
+    );
+    assert!(!listed.truncated);
+    assert_eq!(
+        file(&h, &id, "src/game.js").unwrap().text.as_deref(),
+        Some("beans")
+    );
+    assert_eq!(file(&h, &id, "cup.png").unwrap().text, None);
+    let long = file(&h, &id, "long.txt").unwrap();
+    assert!(long.truncated && long.text.unwrap().len() <= MAX_PROJECT_FILE_CHARS);
+    for bad in [
+        "../secret",
+        "/etc/hosts",
+        "link/secret",
+        ".env",
+        ".git/config",
+        "missing",
+        "src",
+        "",
+    ] {
+        assert!(file(&h, &id, bad).is_err(), "{bad}");
+    }
+    // Older projects have no folder to show.
+    assert!(files(&h, &h.project_id).files.is_empty());
+
+    let gateway = EngineGatewayAdapter(h.engine.clone());
+    for query in [
+        SnapshotQuery::ProjectFiles {
+            project_id: id.clone(),
+        },
+        SnapshotQuery::ProjectFile {
+            project_id: id.clone(),
+            path: "README.md".into(),
+        },
+    ] {
+        assert!(matches!(
+            gateway.query(query).await,
+            Err(CoreError::PermissionDenied { .. })
+        ));
+    }
+}

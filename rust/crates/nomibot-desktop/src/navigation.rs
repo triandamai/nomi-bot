@@ -53,7 +53,7 @@ impl NavPage {
     pub fn place(self) -> Place {
         match self {
             Self::Home => Place::Home,
-            Self::Organization | Self::NewProject => Place::Projects,
+            Self::Organization | Self::NewProject | Self::Project => Place::Projects,
             Self::Chats | Self::Channels | Self::NewCrew => Place::Crew,
             Self::Discover => Place::Discover,
             Self::WorkspaceHub

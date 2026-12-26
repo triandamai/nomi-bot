@@ -196,3 +196,11 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Design:** ADR 0025, task P10.7. Copying runs in the background, so the window stays usable.
 - **Tests:** accepted and refused addresses, copying a local test repository, a failed copy that leaves nothing behind, a taken name, paired devices, and the form keeping what was typed.
 - **Not verified:** a copy from GitHub or another host, a private repository, and the 10-minute limit.
+
+## Project workspace
+
+- **Design:** ADR 0026, tasks P10.8 to P10.11, P10.13, and P10.14. P10.10b (slides and video inside the app) is not done.
+- **Tests:** `plan_control_tests.rs` (5 tests), one engine test for listing and reading files, `workspace_tests.rs` (6 tests), and a window test that types a request, adds a step, and draws both tabs in both themes. The desktop tests were written together with the page, not before it.
+- **Changed tests:** a new project now opens its workspace, so three tests expect that page instead of Work or Studio. The creative test keeps its checks on Studio's file type and crew.
+- **Not verified:** how the page looks, dragging the bar, "Use another model" by hand, and a run with a real provider account.
+- **Checks after the final edit:** `rust/`: 298 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

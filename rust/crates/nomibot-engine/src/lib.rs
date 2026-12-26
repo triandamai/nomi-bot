@@ -7,6 +7,7 @@ mod crew;
 mod overview;
 mod packages;
 mod production;
+mod project_files;
 mod projects;
 mod reference;
 mod studio;
@@ -324,6 +325,21 @@ impl NomiBotEngine {
     /// Tells an agent still working on a task to stop.
     fn stop_task(&self, task_id: &str) {
         self.cancel_flag_for(task_id).store(true, Ordering::Relaxed);
+    }
+
+    /// Lets the steps of a stopped plan run again. An agent that is still stopping keeps its own
+    /// request to stop.
+    fn forget_stop_requests(&self, plan_id: &str) -> Result<(), CoreError> {
+        let stopped =
+            |task: &Task| matches!(task.status, TaskStatus::Failed | TaskStatus::Cancelled);
+        if self.storage.get_task(plan_id)?.as_ref().is_some_and(stopped) {
+            let steps = self.storage.list_task_children(plan_id)?;
+            let mut flags = self.cancel_flags.lock().unwrap();
+            for step in steps {
+                flags.remove(&step.id);
+            }
+        }
+        Ok(())
     }
 
     fn publish_event(&self, event: DomainEventEnvelope) {
@@ -1562,6 +1578,7 @@ impl NomiBotEngine {
             | Command::AssignTask { .. }
             | Command::SetTaskStatus { .. }
             | Command::AddTaskDependency { .. }
+            | Command::UpdateTaskPlan { .. }
             | Command::CreateTaskPlan { .. }) => self.apply_task(env.command_id, &command),
             Command::StartTaskPlan { task_id } => {
                 self.check_plan_can_run(&task_id)?;
@@ -1581,6 +1598,25 @@ impl NomiBotEngine {
             } => {
                 self.delete_organization(&organization_id, remove_unused_crew)?;
                 self.acknowledge(env.command_id)
+            }
+            Command::ResumeTaskPlan { task_id } => {
+                self.check_plan_can_run(&task_id)?;
+                self.forget_stop_requests(&task_id)?;
+                self.apply_task(env.command_id, &Command::ResumeTaskPlan { task_id })
+            }
+            Command::ProposeWork {
+                project_id,
+                instruction,
+            } => {
+                let plan = self.assignment_plan(&project_id, &instruction)?;
+                self.apply_task(
+                    env.command_id,
+                    &Command::CreateTaskPlan {
+                        project_id,
+                        plan,
+                        start: false,
+                    },
+                )
             }
             Command::AssignWork {
                 project_id,
@@ -2899,6 +2935,12 @@ impl NomiBotEngine {
             SnapshotQuery::PlanDetail { task_id } => {
                 SnapshotData::PlanDetail(self.plan_detail(&task_id)?)
             }
+            SnapshotQuery::ProjectFiles { project_id } => {
+                SnapshotData::ProjectFiles(self.project_files(&project_id)?)
+            }
+            SnapshotQuery::ProjectFile { project_id, path } => {
+                SnapshotData::ProjectFile(self.project_file(&project_id, &path)?)
+            }
             SnapshotQuery::CrewCatalog { search } => {
                 SnapshotData::CrewCatalog(self.crew_catalog(search.as_deref())?)
             }
@@ -3207,6 +3249,11 @@ impl GatewayEnginePort for EngineGatewayAdapter {
     }
     async fn query(&self, query: SnapshotQuery) -> Result<SnapshotResponse, CoreError> {
         self.authorize(query.acting_participant())?;
+        if query.reads_host_files() {
+            return Err(CoreError::permission_denied(
+                "Open project files on the computer that runs Nomi.",
+            ));
+        }
         self.0.query_snapshot(query)
     }
     fn subscribe_events(&self) -> broadcast::Receiver<DomainEventEnvelope> {

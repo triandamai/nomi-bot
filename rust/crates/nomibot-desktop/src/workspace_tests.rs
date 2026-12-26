@@ -1,0 +1,163 @@
+use super::*;
+use crate::organization::OrganizationDialog;
+
+fn app_with(kind: ProjectKind, replies: &[&str]) -> DesktopAppState {
+    let mut app = DesktopAppState::boot_for_test_with_replies(replies);
+    app.open_new_project();
+    // Keeps the folder with the test's own data instead of the real home folder.
+    app.new_project.parent = None;
+    app.new_project.kind = kind;
+    let job = app.start_new_project("Coffee Catch", "Catch beans").unwrap();
+    let result = app.runtime.block_on(job).unwrap();
+    assert!(app.finish_new_project(result));
+    app
+}
+
+fn work(app: &mut DesktopAppState) {
+    let engine = app.engine.clone();
+    app.runtime.block_on(async move {
+        while engine
+            .run_next_execution("w", 60_000)
+            .await
+            .unwrap()
+            .is_some()
+        {}
+    });
+    app.drain_streams();
+}
+
+fn status(app: &DesktopAppState) -> TaskStatus {
+    app.workspace.plans.last().unwrap().plan.status
+}
+
+#[test]
+fn a_request_becomes_a_plan_in_the_chat_that_a_person_starts() {
+    let mut app = app_with(ProjectKind::Game, &["Built.", "Tested.", "Good."]);
+    assert_eq!(app.active_page, NavPage::Project);
+    assert!(app.workspace.plans.is_empty());
+    assert!(!app.ask_project("  "));
+    assert!(app.ask_project("Make the cup bigger"));
+
+    let plan = app.open_draft().unwrap().clone();
+    assert_eq!(plan.plan.description, "Make the cup bigger");
+    assert_eq!(plan_action(plan.plan.status), Some(PlanAction::Start));
+    work(&mut app);
+    assert_eq!(status(&app), TaskStatus::Pending);
+
+    assert!(app.act_on_plan(&plan.plan.id, PlanAction::Start));
+    assert!(app.open_draft().is_none());
+    work(&mut app);
+    assert_eq!(status(&app), TaskStatus::Succeeded);
+    let answers: Vec<_> = app.workspace.plans[0]
+        .steps
+        .iter()
+        .filter_map(|s| s.result.as_deref())
+        .collect();
+    assert_eq!(answers, ["Built.", "Tested.", "Good."]);
+    // A second request comes after the first, as in any chat.
+    assert!(app.ask_project("Add sounds"));
+    assert_eq!(app.workspace.plans[1].plan.description, "Add sounds");
+}
+
+#[test]
+fn steps_can_be_removed_and_added_before_the_start() {
+    let mut app = app_with(ProjectKind::Game, &[]);
+    app.ask_project("A game");
+    let id = app.open_draft().unwrap().plan.id.clone();
+    assert!(app.remove_plan_step(&id, 2));
+    assert!(!app.add_plan_step(&id, " "));
+    assert!(app.add_plan_step(&id, "Write a how-to"));
+    let titles: Vec<_> = app
+        .open_draft()
+        .unwrap()
+        .steps
+        .iter()
+        .map(|s| s.task.title.clone())
+        .collect();
+    assert_eq!(titles, ["Build it", "Test it", "Write a how-to"]);
+}
+
+#[test]
+fn stopped_and_failed_work_can_continue_from_the_chat() {
+    let mut app = app_with(ProjectKind::Game, &["Built."]);
+    app.ask_project("A game");
+    let id = app.open_draft().unwrap().plan.id.clone();
+    app.act_on_plan(&id, PlanAction::Start);
+    assert!(app.act_on_plan(&id, PlanAction::Stop));
+    assert_eq!(status(&app), TaskStatus::Cancelled);
+    assert!(app.act_on_plan(&id, PlanAction::Continue));
+    // Only the first step has an answer, so the second one fails.
+    work(&mut app);
+    assert_eq!(status(&app), TaskStatus::Failed);
+    let plan = app.workspace.plans[0].clone();
+    assert_eq!(
+        DesktopAppState::stuck_agent(&plan),
+        plan.steps[1]
+            .task
+            .assignee
+            .as_ref()
+            .map(|a| a.participant_id.as_str())
+    );
+    assert!(plan.steps[1].problem.is_some());
+    assert!(app.act_on_plan(&id, PlanAction::Continue));
+    assert_eq!(status(&app), TaskStatus::InProgress);
+}
+
+#[test]
+fn files_follow_the_folder_and_stay_open_while_they_change() {
+    let mut app = app_with(ProjectKind::Game, &[]);
+    let folder = app.selected_project().unwrap().project.folder.clone();
+    let folder = std::path::PathBuf::from(folder.unwrap());
+    std::fs::write(folder.join("game.js"), "one").unwrap();
+    app.show_result_tab(ResultTab::Files);
+    assert_eq!(app.workspace.files.files, ["game.js"]);
+    app.open_project_file("game.js");
+    std::fs::write(folder.join("game.js"), "two").unwrap();
+    app.refresh_organization();
+    let open = app.workspace.file.as_ref().unwrap();
+    assert_eq!(open.text.as_deref(), Some("two"));
+
+    app.open_project_file("../secret");
+    assert!(app.status_banner.is_some());
+    std::fs::remove_dir_all(&folder).unwrap();
+    app.refresh_organization();
+    assert!(app.workspace.files_error.is_some() && app.workspace.file.is_none());
+}
+
+#[test]
+fn the_newest_result_opens_by_itself_but_a_choice_is_kept() {
+    let mut app = app_with(
+        ProjectKind::Document,
+        &["direction", "# Draft", "review", "# Final"],
+    );
+    assert!(app.ask_project("Announce the latte"));
+    let id = app.open_draft().unwrap().plan.id.clone();
+    app.act_on_plan(&id, PlanAction::Start);
+    work(&mut app);
+    assert_eq!(status(&app), TaskStatus::Succeeded);
+    let open = app.organization.artifact.as_ref().unwrap();
+    assert!(open.preview.excerpt.as_ref().unwrap().contains("Final"));
+
+    // Going back to the list of files is not undone by the next refresh.
+    app.organization.artifact = None;
+    app.refresh_organization();
+    assert!(app.organization.artifact.is_none());
+}
+
+#[test]
+fn asking_for_changes_to_a_file_stays_in_the_project() {
+    let mut app = app_with(
+        ProjectKind::Document,
+        &["direction", "# Draft", "review", "# Final"],
+    );
+    app.ask_project("Announce the latte");
+    let id = app.open_draft().unwrap().plan.id.clone();
+    app.act_on_plan(&id, PlanAction::Start);
+    work(&mut app);
+    let artifact_id = app.organization.artifact.as_ref().unwrap().artifact.id.clone();
+    app.organization.dialog = Some(OrganizationDialog::RequestChanges { artifact_id });
+    assert!(app.submit_organization_dialog("Shorter, please"));
+    assert_eq!(app.active_page, NavPage::Project);
+    assert_eq!(app.workspace.plans.len(), 2);
+    assert_eq!(status(&app), TaskStatus::InProgress);
+}
