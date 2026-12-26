@@ -9,15 +9,23 @@ use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
 use crate::ds::primitives::{nv_button, nv_choice_chip, NvButtonSize, NvButtonVariant};
 use crate::ds::shells::nv_scroll_y;
 use crate::ds::tokens::{NomiTokens, R_MD, TEXT_CONTROL, TEXT_META, TEXT_TITLE};
-use crate::new_project::{home_folder, short_path, CODE_KINDS, CREATIVE_KINDS};
+use crate::new_project::{home_folder, short_path, FilesFrom, CODE_KINDS, CREATIVE_KINDS};
 use crate::NomiBotApp;
 
 impl NomiBotApp {
     pub fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let creating = self.state.new_project.creating;
         self.state.open_new_project();
-        self.new_project_name_input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-        });
+        if creating {
+            cx.notify();
+            return;
+        }
+        for input in [
+            &self.new_project_name_input,
+            &self.new_project_repository_input,
+        ] {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
         self.new_project_about_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.focus(window, cx);
@@ -28,18 +36,34 @@ impl NomiBotApp {
     pub fn submit_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.new_project_name_input.read(cx).value().to_string();
         let about = self.new_project_about_input.read(cx).value().to_string();
+        self.state.new_project.repository =
+            self.new_project_repository_input.read(cx).value().to_string();
         let code = self.state.new_project.kind.is_code();
-        if self.state.submit_new_project(&name, &about) {
-            // What they already wrote is the first thing to ask the crew for.
-            let first_request = if code {
-                &self.org_work_input
-            } else {
-                &self.org_brief_input
-            };
-            first_request.update(cx, |input, cx| {
-                input.set_value(about.trim().replace('\n', " "), window, cx);
-                input.focus(window, cx);
-            });
+        if let Some(job) = self.state.start_new_project(&name, &about) {
+            cx.spawn_in(window, async move |this, cx| {
+                let result = job.await.unwrap_or_else(|_| {
+                    Err(nomibot_core::CoreError::runtime(
+                        "Could not create this project. Try again.",
+                        true,
+                    ))
+                });
+                let _ = this.update_in(cx, |app, window, cx| {
+                    if app.state.finish_new_project(result) {
+                        // What they already wrote is the first thing to ask the crew for.
+                        let first_request = if code {
+                            &app.org_work_input
+                        } else {
+                            &app.org_brief_input
+                        };
+                        first_request.update(cx, |input, cx| {
+                            input.set_value(about.trim().replace('\n', " "), window, cx);
+                            input.focus(window, cx);
+                        });
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -145,13 +169,18 @@ impl NomiBotApp {
                     .child(
                         nv_button(
                             "np-create",
-                            "Create project",
+                            match (form.creating, form.files) {
+                                (false, _) => "Create project",
+                                (true, FilesFrom::Repository) => "Copying the repository…",
+                                (true, _) => "Creating…",
+                            },
                             NvButtonVariant::Primary,
                             NvButtonSize::Md,
                             None,
                             None,
                             &t,
                         )
+                        .when(form.creating, |button| button.opacity(0.6))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.submit_new_project(window, cx)),
                         ),
@@ -191,46 +220,53 @@ impl NomiBotApp {
     fn new_project_folder(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
         let form = &self.state.new_project;
         let mut places = nv_segmented_track(t);
-        for (id, label, existing) in [
-            ("np-new-folder", "New folder", false),
-            ("np-existing-folder", "Use a folder I have", true),
+        for (id, label, files) in [
+            ("np-new-folder", "New folder", FilesFrom::NewFolder),
+            (
+                "np-existing-folder",
+                "Use a folder I have",
+                FilesFrom::ExistingFolder,
+            ),
+            ("np-repository", "Git repository", FilesFrom::Repository),
         ] {
             places = places.child(
-                nv_segmented_option(id, label, None, form.use_existing == existing, t).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.state.new_project.use_existing = existing;
+                nv_segmented_option(id, label, None, form.files == files, t).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.state.new_project.files = files;
                         cx.notify();
-                    }),
-                ),
+                    },
+                )),
             );
         }
-        let chosen = if form.use_existing {
+        let existing = form.files == FilesFrom::ExistingFolder;
+        let chosen = if existing {
             &form.existing
         } else {
             &form.parent
         };
         let home = home_folder();
-        let shown = chosen
-            .as_deref()
-            .map(|path| short_path(path, home.as_deref()));
-        let label = match (form.use_existing, shown) {
-            (true, Some(path)) => path,
-            (true, None) => "No folder chosen yet".into(),
-            (false, Some(path)) => format!("In {path}"),
-            (false, None) => "With Nomi's data".into(),
+        let label = match chosen {
+            Some(path) if existing => short_path(path, home.as_deref()),
+            Some(path) => format!("In {}", short_path(path, home.as_deref())),
+            None if existing => "No folder chosen yet".into(),
+            None => "With Nomi's data".into(),
+        };
+        let hint = match form.files {
+            FilesFrom::NewFolder => "Nomi makes a folder there, named after the project.",
+            FilesFrom::ExistingFolder => "The whole crew can read and change the files in this folder. Choose one you trust: they also follow any instructions for AI helpers inside it.",
+            FilesFrom::Repository => "Nomi copies it with the Git and sign-ins already on this computer. Nothing is sent back. Choose one you trust: the crew also follows any instructions for AI helpers inside it.",
         };
         field("Where should the files live?", places, t)
+            .when(form.files == FilesFrom::Repository, |fields| {
+                fields.child(Input::new(&self.new_project_repository_input))
+            })
             .child(self.folder_row(label, chosen.is_some(), t, cx))
             .child(
                 div()
                     .text_size(px(TEXT_META))
                     .line_height(relative(1.5))
                     .text_color(t.text_2)
-                    .child(if form.use_existing {
-                        "The whole crew can read and change the files in this folder. Choose one you trust: they also follow any instructions for AI helpers inside it."
-                    } else {
-                        "Nomi makes a folder there, named after the project."
-                    }),
+                    .child(hint),
             )
     }
 

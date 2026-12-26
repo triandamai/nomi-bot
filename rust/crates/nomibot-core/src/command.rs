@@ -578,9 +578,11 @@ impl Command {
         }
     }
 
-    /// Whether this names a folder on the computer that runs Nomi.
+    /// Whether this names a folder, or downloads with the accounts, of the computer that runs Nomi.
     pub fn names_host_folder(&self) -> bool {
-        matches!(self, Self::StartProject { draft } if draft.host_folder().is_some())
+        matches!(self, Self::StartProject { draft }
+            if draft.host_folder().is_some()
+                || matches!(draft.folder, crate::model::ProjectFolder::Repository { .. }))
     }
 
     fn minimum_schema_version(&self) -> u16 {
@@ -692,6 +694,14 @@ impl Command {
                     &draft.name,
                     &draft.description,
                 )?;
+                if let crate::model::ProjectFolder::Repository { url, .. } = &draft.folder {
+                    if !crate::model::is_repository_address(url) {
+                        return Err(CoreError::validation(
+                            Some("repository"),
+                            "Use an address like https://github.com/name/project, without a password in it.",
+                        ));
+                    }
+                }
                 match draft.host_folder() {
                     Some(path) if !std::path::Path::new(path).is_absolute() => {
                         Err(CoreError::validation(

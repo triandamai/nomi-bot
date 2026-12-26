@@ -164,7 +164,7 @@ Project type and shared folder (engine, ADR 0025):
 New project screens (desktop):
 
 - [x] P10.6 Choose Code or Creative, then the type, name, and folder.
-- [ ] P10.7 Start a project from a Git repository.
+- [x] P10.7 Start a project from a Git repository.
 
 Project workspace (desktop):
 

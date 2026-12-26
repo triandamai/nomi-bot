@@ -335,3 +335,25 @@ async fn a_typed_project_starts_with_the_right_crew_who_know_what_it_is_for() {
     run_two_steps(&h, &game).await;
     assert!(format!("{:?}", provider.requests()[0]).contains("Catch falling coffee beans."));
 }
+
+#[tokio::test]
+async fn a_repository_that_cannot_be_copied_leaves_nothing_behind() {
+    let h = Harness::new(&[]).await;
+    let parent = tempfile::tempdir().unwrap();
+    // Nothing listens there, so this fails at once without using the network.
+    let folder = || ProjectFolder::Repository {
+        url: "https://127.0.0.1:1/sari/game.git".into(),
+        parent: Some(parent.path().to_string_lossy().into_owned()),
+    };
+    let error = h.run(start(&h, "Game", folder())).await.unwrap_err();
+    assert!(error.user_message().contains("copied"), "{error:?}");
+    // A name that is taken is noticed before anything is downloaded.
+    let error = h.run(start(&h, "Launch", folder())).await.unwrap_err();
+    assert!(error.user_message().contains("already"), "{error:?}");
+    assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0);
+    let gateway = EngineGatewayAdapter(h.engine.clone());
+    assert!(matches!(
+        gateway.dispatch(envelope(start(&h, "Game", folder()))).await,
+        Err(CoreError::PermissionDenied { .. })
+    ));
+}

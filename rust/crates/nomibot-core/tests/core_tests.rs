@@ -626,3 +626,49 @@ fn reducer_helpers_work_deterministically() {
     };
     assert!(validate_custom_tool(&tool).is_ok());
 }
+
+#[test]
+fn only_plain_https_and_ssh_repositories_are_accepted() {
+    let command = |url: &str| Command::StartProject {
+        draft: ProjectDraft {
+            organization_id: "o".into(),
+            department_id: None,
+            name: "Game".into(),
+            description: String::new(),
+            kind: None,
+            folder: ProjectFolder::Repository {
+                url: url.into(),
+                parent: None,
+            },
+        },
+    };
+    for good in [
+        "https://github.com/sari/game.git",
+        "https://git.example.com:8443/team/game",
+        "git@github.com:sari/game.git",
+        "ssh://git@example.com:22/sari/game.git",
+    ] {
+        assert!(command(good).validate().is_ok(), "{good}");
+        assert!(command(good).names_host_folder());
+    }
+    for bad in [
+        "",
+        "http://example.com/game",
+        "file:///etc",
+        "/Users/sari/game",
+        "ext::sh -c whoami",
+        "--upload-pack=whoami",
+        "git@-oProxyCommand=whoami:x",
+        "ssh://-oProxyCommand=whoami/x",
+        "https://sari:token@github.com/sari/game",
+        "https://token@github.com/sari/game",
+        "ssh://git:password@example.com/game",
+        "https://github.com/sari/game?token=1",
+        "https://github.com",
+        "https:///game",
+        "https://github.com/a b",
+        "https://github.com/a\n",
+    ] {
+        assert!(command(bad).validate().is_err(), "{bad:?}");
+    }
+}

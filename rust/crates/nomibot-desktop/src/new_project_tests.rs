@@ -1,6 +1,16 @@
 use super::*;
 use crate::organization::OrganizationTab;
 
+impl DesktopAppState {
+    fn submit_new_project(&mut self, name: &str, about: &str) -> bool {
+        let Some(job) = self.start_new_project(name, about) else {
+            return false;
+        };
+        let result = self.runtime.block_on(job).unwrap();
+        self.finish_new_project(result)
+    }
+}
+
 /// Never touches the real home folder.
 fn app_with_form(parent: &std::path::Path) -> DesktopAppState {
     let mut app = DesktopAppState::boot_for_test();
@@ -53,7 +63,7 @@ fn an_existing_folder_must_be_chosen_first_and_is_used_as_it_is() {
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("keep.txt"), "mine").unwrap();
     let mut app = app_with_form(folder.path());
-    app.new_project.use_existing = true;
+    app.new_project.files = FilesFrom::ExistingFolder;
     assert!(!app.submit_new_project("Old site", ""));
     assert_eq!(app.status_banner.as_deref(), Some("Choose a folder first."));
 
@@ -95,4 +105,40 @@ fn paths_in_the_home_folder_are_shown_short() {
     assert_eq!(short_path("/Users/sari/Nomi", home), "~/Nomi");
     assert_eq!(short_path("/Users/sarin/x", home), "/Users/sarin/x");
     assert_eq!(short_path("/Volumes/a", None), "/Volumes/a");
+}
+
+#[test]
+fn a_repository_needs_a_good_address_and_a_failed_copy_keeps_the_form() {
+    let parent = tempfile::tempdir().unwrap();
+    let mut app = app_with_form(parent.path());
+    app.new_project.files = FilesFrom::Repository;
+    assert!(app.start_new_project("Game", "").is_none());
+    assert_eq!(
+        app.status_banner.as_deref(),
+        Some("Paste the address of your repository.")
+    );
+    for address in [
+        "https://me:secret@example.com/game",
+        "https://127.0.0.1:1/game.git",
+    ] {
+        app.new_project.repository = address.into();
+        assert!(!app.submit_new_project("Game", ""));
+        assert!(app.status_banner.is_some() && !app.new_project.creating);
+        assert_eq!(app.new_project.repository, address);
+        assert_eq!(app.active_page, NavPage::NewProject);
+    }
+    assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn creating_happens_once_and_does_not_pull_someone_off_another_page() {
+    let parent = tempfile::tempdir().unwrap();
+    let mut app = app_with_form(parent.path());
+    let job = app.start_new_project("Game", "").unwrap();
+    assert!(app.start_new_project("Game", "").is_none());
+    app.open_home();
+    let result = app.runtime.block_on(job).unwrap();
+    assert!(!app.finish_new_project(result));
+    assert_eq!(app.active_page, NavPage::Home);
+    assert_eq!(app.toast_message.as_deref(), Some("Project created"));
 }

@@ -759,6 +759,8 @@ pub enum ProjectFolder {
     New { parent: Option<String> },
     /// Uses a folder that is already on this computer.
     Existing { path: String },
+    /// Copies a Git repository into a folder made for it.
+    Repository { url: String, parent: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1022,8 +1024,50 @@ impl ProjectDraft {
     /// The folder a person named on the computer that runs Nomi.
     pub fn host_folder(&self) -> Option<&str> {
         match &self.folder {
-            ProjectFolder::New { parent } => parent.as_deref(),
+            ProjectFolder::New { parent } | ProjectFolder::Repository { parent, .. } => {
+                parent.as_deref()
+            }
             ProjectFolder::Existing { path } => Some(path),
         }
+    }
+}
+
+/// Accepts `https://host/path`, `ssh://user@host/path`, and `user@host:path`. Anything else can
+/// read local files, run commands, or leave a password in the copied repository.
+pub(crate) fn is_repository_address(url: &str) -> bool {
+    let word = |text: &str, extra: &str| {
+        !text.is_empty()
+            && !text.starts_with('-')
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    let path = |text: &str| {
+        !text.starts_with('-')
+            && text.chars().any(|c| c.is_ascii_alphanumeric())
+            && text
+                .chars()
+                .all(|c| !c.is_whitespace() && !c.is_control() && !"?#@\\".contains(c))
+    };
+    let host = |text: &str| match text.split_once(':') {
+        Some((name, port)) => word(name, ".-") && port.parse::<u16>().is_ok(),
+        None => word(text, ".-"),
+    };
+    let user_and = |text: &str, host_ok: &dyn Fn(&str) -> bool| match text.split_once('@') {
+        Some((user, rest)) => word(user, "._-") && host_ok(rest),
+        None => host_ok(text),
+    };
+    if url.len() > 500 {
+        return false;
+    }
+    if let Some(rest) = url.strip_prefix("https://") {
+        rest.split_once('/').is_some_and(|(h, p)| host(h) && path(p))
+    } else if let Some(rest) = url.strip_prefix("ssh://") {
+        rest.split_once('/')
+            .is_some_and(|(h, p)| user_and(h, &host) && path(p))
+    } else {
+        url.split_once(':').is_some_and(|(h, p)| {
+            h.contains('@') && user_and(h, &|name| word(name, ".-")) && path(p)
+        })
     }
 }

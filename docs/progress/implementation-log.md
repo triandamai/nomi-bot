@@ -190,3 +190,9 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Tests:** `new_project_tests.rs` (6 tests), one window test that types a project, and one engine test for the crew and context.
 - **Changed tests:** the name-only dialog is gone, so the Escape test opens the organization dialog instead; its checks are the same. Tests that need a plain project use a helper in `organization_tests.rs`.
 - **Not verified:** how the page looks, and the folder picker, which tests cannot press.
+
+## Projects from a Git repository
+
+- **Design:** ADR 0025, task P10.7. Copying runs in the background, so the window stays usable.
+- **Tests:** accepted and refused addresses, copying a local test repository, a failed copy that leaves nothing behind, a taken name, paired devices, and the form keeping what was typed.
+- **Not verified:** a copy from GitHub or another host, a private repository, and the 10-minute limit.

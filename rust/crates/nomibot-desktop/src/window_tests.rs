@@ -157,7 +157,13 @@ fn a_project_is_made_from_what_is_typed(cx: &mut TestAppContext) {
             .update(cx, |input, cx| input.set_value("Coffee Catch", window, cx));
         app.submit_new_project(window, cx);
     });
-    cx.run_until_parked();
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if !app.read_with(cx, |app, _| app.state.new_project.creating) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     app.read_with(cx, |app, cx| {
         assert_eq!(app.state.active_page, NavPage::Organization);
         assert_eq!(

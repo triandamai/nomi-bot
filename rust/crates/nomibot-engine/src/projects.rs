@@ -68,19 +68,75 @@ fn make_folder(parent: &Path, name: &str) -> Result<PathBuf, CoreError> {
     Err(refuse("The project folder could not be made there."))
 }
 
+pub(crate) const CLONE_PROTOCOLS: &str = "https:ssh";
+const CLONE_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Copies a repository with the person's own Git and its saved sign-ins. Nomi never sees them.
+async fn clone_repository(url: &str, folder: &Path, protocols: &str) -> Result<(), CoreError> {
+    let failed = |message: &str| Err(CoreError::runtime(message, true));
+    let mut command = tokio::process::Command::new("git");
+    command
+        .args(["clone", "--quiet", "--no-recurse-submodules", "--", url])
+        .arg(folder)
+        .env("GIT_ALLOW_PROTOCOL", protocols)
+        // Fail instead of waiting for an answer nobody can give.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        command.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes");
+    }
+    match tokio::time::timeout(CLONE_LIMIT, command.output()).await {
+        Ok(Ok(output)) if output.status.success() => Ok(()),
+        Ok(Ok(output)) => {
+            let reason = String::from_utf8_lossy(&output.stderr);
+            tracing::warn!("git clone failed: {}", mask_secrets_in_text(reason.trim()));
+            failed("The repository could not be copied. Check the address, your connection, and that Git on this computer can open it.")
+        }
+        Ok(Err(_)) => failed("Git is needed for this. Install Git, then try again."),
+        Err(_) => failed("The repository could not be copied within 10 minutes. Copy it yourself, then choose its folder."),
+    }
+}
+
+/// A folder for a project, and what to do with it when the project can't be made.
+struct Prepared {
+    folder: PathBuf,
+    made: bool,
+}
+
+impl Prepared {
+    /// Removes only what was made a moment ago for this project.
+    fn undo(&self) {
+        if self.made {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+}
+
 impl NomiBotEngine {
-    pub(crate) fn start_project(
+    pub(crate) async fn start_project(
         &self,
         draft: &ProjectDraft,
+        protocols: &str,
     ) -> Result<(Project, DomainEventEnvelope), CoreError> {
-        let (folder, made) = self.prepare_folder(draft)?;
-        let result = match folder.to_str() {
+        let prepared = self.prepare_folder(draft)?;
+        let copied = match &draft.folder {
+            ProjectFolder::Repository { url, .. } => {
+                clone_repository(url, &prepared.folder, protocols).await
+            }
+            _ => Ok(()),
+        };
+        let result = copied.and_then(|()| match prepared.folder.to_str() {
             Some(path) => self.storage.start_project(draft, path, now_ms()),
             None => Err(refuse("That folder's name can't be read. Rename it first.")),
-        };
-        if result.is_err() && made {
-            // Only ever removes the empty folder made a moment ago.
-            let _ = std::fs::remove_dir(&folder);
+        });
+        if result.is_err() {
+            prepared.undo();
         }
         result
     }
@@ -106,8 +162,20 @@ impl NomiBotEngine {
         }
     }
 
-    /// The folder without links, and whether it was made just now.
-    fn prepare_folder(&self, draft: &ProjectDraft) -> Result<(PathBuf, bool), CoreError> {
+    /// Finds or makes the folder, without links in its path.
+    fn prepare_folder(&self, draft: &ProjectDraft) -> Result<Prepared, CoreError> {
+        let taken = |project: &Project| project.name == draft.name;
+        if self
+            .storage
+            .list_projects(&draft.organization_id)?
+            .iter()
+            .any(taken)
+        {
+            return Err(CoreError::validation(
+                Some("name"),
+                "A project with that name already exists.",
+            ));
+        }
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .and_then(|home| Path::new(&home).canonicalize().ok());
@@ -126,9 +194,12 @@ impl NomiBotEngine {
                     .filter(|folder| folder.is_dir())
                     .ok_or_else(|| refuse("That folder could not be found."))?;
                 check(&folder)?;
-                Ok((folder, false))
+                Ok(Prepared {
+                    folder,
+                    made: false,
+                })
             }
-            ProjectFolder::New { parent } => {
+            ProjectFolder::New { parent } | ProjectFolder::Repository { parent, .. } => {
                 let name = folder_name(&draft.name);
                 let parent = match parent {
                     Some(parent) => {
@@ -146,7 +217,10 @@ impl NomiBotEngine {
                         parent
                     }
                 };
-                Ok((make_folder(&parent, &name)?, true))
+                Ok(Prepared {
+                    folder: make_folder(&parent, &name)?,
+                    made: true,
+                })
             }
         }
     }
@@ -219,5 +293,68 @@ mod tests {
         assert_eq!(folder_name("Café 店"), "café-店");
         assert_eq!(folder_name("..."), "project");
         assert_eq!(folder_name(&"é".repeat(100)).chars().count(), 60);
+    }
+
+    fn git(folder: &Path, args: &[&str]) {
+        let done = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+
+    #[tokio::test]
+    async fn a_repository_becomes_the_project_folder() {
+        let source = tempfile::tempdir().unwrap();
+        std::fs::write(source.path().join("game.js"), "beans").unwrap();
+        git(source.path(), &["init", "--quiet"]);
+        git(source.path(), &["add", "."]);
+        git(source.path(), &["commit", "--quiet", "-m", "first"]);
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = NomiBotEngine::open_in_memory_with_provider(
+            crate::EngineConfig {
+                host_id: "test".into(),
+                host_name: "Test".into(),
+                data_dir: data.path().to_path_buf(),
+                listen_addr: "127.0.0.1:0".into(),
+            },
+            std::sync::Arc::new(nomibot_llm::FakeLlmProvider::from_texts([""])),
+        )
+        .unwrap();
+        let organization = engine.storage.create_organization("Acme", 1).unwrap().0;
+        let draft = |name: &str| ProjectDraft {
+            organization_id: organization.id.clone(),
+            department_id: None,
+            name: name.into(),
+            description: String::new(),
+            kind: Some(ProjectKind::Game),
+            folder: ProjectFolder::Repository {
+                url: format!("file://{}", source.path().display()),
+                parent: None,
+            },
+        };
+        // Local addresses are only for this test: the app allows https and ssh.
+        assert!(engine
+            .start_project(&draft("Blocked"), CLONE_PROTOCOLS)
+            .await
+            .is_err());
+        let (project, _) = engine.start_project(&draft("Game"), "file").await.unwrap();
+        let folder = PathBuf::from(project.folder.unwrap());
+        assert_eq!(
+            std::fs::read_to_string(folder.join("game.js")).unwrap(),
+            "beans"
+        );
+        assert!(folder.join(".git").is_dir());
+        assert!(!folder.with_file_name("blocked").exists());
     }
 }

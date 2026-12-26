@@ -35,6 +35,7 @@ pub struct NomiBotApp {
     pub new_crew_purpose_input: Entity<InputState>,
     pub new_project_name_input: Entity<InputState>,
     pub new_project_about_input: Entity<InputState>,
+    pub new_project_repository_input: Entity<InputState>,
     pub tool_name_input: Entity<InputState>,
     pub tool_url_input: Entity<InputState>,
     pub memory_input: Entity<InputState>,
@@ -88,6 +89,9 @@ impl NomiBotApp {
         });
         let new_project_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Coffee Catch"));
+        let new_project_repository_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://github.com/name/project")
+        });
         let new_project_about_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .auto_grow(2, 6)
@@ -212,6 +216,15 @@ impl NomiBotApp {
                 }
             },
         );
+        let sub_new_project_repository = cx.subscribe_in(
+            &new_project_repository_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_new_project(window, cx);
+                }
+            },
+        );
         let sub_new_project_about = cx.subscribe_in(
             &new_project_about_input,
             window,
@@ -249,6 +262,7 @@ impl NomiBotApp {
             new_crew_purpose_input,
             new_project_name_input,
             new_project_about_input,
+            new_project_repository_input,
             tool_name_input,
             tool_url_input,
             memory_input,
@@ -281,6 +295,7 @@ impl NomiBotApp {
                 sub_new_crew_purpose,
                 sub_new_project,
                 sub_new_project_about,
+                sub_new_project_repository,
             ]
             .into_iter()
             .chain(org_subscriptions)

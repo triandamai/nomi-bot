@@ -1279,7 +1279,9 @@ impl NomiBotEngine {
                 })
             }
             Command::StartProject { draft } => {
-                let (project, event) = self.start_project(&draft)?;
+                let (project, event) = self
+                    .start_project(&draft, projects::CLONE_PROTOCOLS)
+                    .await?;
                 let committed_seq = event.seq;
                 self.publish_event(event);
                 // The project is saved, so a problem here must not look like nothing was made.
