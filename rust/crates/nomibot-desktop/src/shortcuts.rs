@@ -1,6 +1,6 @@
 //! Keyboard shortcuts for the main window. They work wherever the focus is.
 
-use crate::state::{NavPage, WorkspaceHubTab};
+use crate::navigation::Place;
 use crate::NomiBotApp;
 use gpui::{actions, Action, AnyWindowHandle, App, Context, KeyBinding, WeakEntity, Window};
 
@@ -10,9 +10,9 @@ actions!(
         Search,
         OpenSettings,
         OpenHome,
-        OpenChats,
-        OpenRooms,
-        OpenOrganization,
+        OpenProjects,
+        OpenCrew,
+        OpenDiscover,
         CloseTopLayer
     ]
 );
@@ -23,9 +23,9 @@ pub fn install(app: WeakEntity<NomiBotApp>, window: AnyWindowHandle, cx: &mut Ap
         KeyBinding::new("secondary-k", Search, None),
         KeyBinding::new("secondary-,", OpenSettings, None),
         KeyBinding::new("secondary-1", OpenHome, None),
-        KeyBinding::new("secondary-2", OpenChats, None),
-        KeyBinding::new("secondary-3", OpenRooms, None),
-        KeyBinding::new("secondary-4", OpenOrganization, None),
+        KeyBinding::new("secondary-2", OpenProjects, None),
+        KeyBinding::new("secondary-3", OpenCrew, None),
+        KeyBinding::new("secondary-4", OpenDiscover, None),
         KeyBinding::new("escape", CloseTopLayer, None),
     ]);
 
@@ -35,16 +35,11 @@ pub fn install(app: WeakEntity<NomiBotApp>, window: AnyWindowHandle, cx: &mut Ap
             this.toggle_command_palette(window, cx);
         }
     });
-    on.action::<OpenSettings>(cx, |this, _, _| {
-        if this.state.is_set_up() {
-            this.state.command_palette_open = false;
-            this.state.open_workspace_hub(WorkspaceHubTab::Account);
-        }
-    });
-    on.page::<OpenHome>(cx, NavPage::Home);
-    on.page::<OpenChats>(cx, NavPage::Chats);
-    on.page::<OpenRooms>(cx, NavPage::Channels);
-    on.page::<OpenOrganization>(cx, NavPage::Organization);
+    on.place::<OpenHome>(cx, Place::Home);
+    on.place::<OpenProjects>(cx, Place::Projects);
+    on.place::<OpenCrew>(cx, Place::Crew);
+    on.place::<OpenDiscover>(cx, Place::Discover);
+    on.place::<OpenSettings>(cx, Place::Settings);
     on.action::<CloseTopLayer>(cx, |this, _, _| {
         this.state.close_top_layer();
     });
@@ -56,10 +51,10 @@ struct Installer {
 }
 
 impl Installer {
-    fn page<A: Action>(&self, cx: &mut App, page: NavPage) {
+    fn place<A: Action>(&self, cx: &mut App, place: Place) {
         self.action::<A>(cx, move |this, _, _| {
             if this.state.is_set_up() {
-                this.state.go_to(page);
+                this.state.open_place(place);
             }
         });
     }

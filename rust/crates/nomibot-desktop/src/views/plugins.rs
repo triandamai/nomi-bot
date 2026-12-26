@@ -29,7 +29,7 @@ impl NomiBotApp {
                 .text_size(px(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.text)
-                .child("Plugins Studio")
+                .child("Plugins")
                 .into_any_element(),
             div().into_any_element(),
             true,

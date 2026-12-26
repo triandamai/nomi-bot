@@ -180,6 +180,7 @@ impl NomiBotEngine {
             tracing::warn!("artifact cleanup skipped: {error}");
         }
         engine.seed_defaults_if_empty();
+        let _ = engine.storage.recover_studio_chats();
         Ok(engine)
     }
 
@@ -958,7 +959,7 @@ impl NomiBotEngine {
             return build_provider_from_config(&cfg, key).map_err(CoreError::from);
         }
         Ok(Arc::new(FakeLlmProvider::from_texts([
-            "No LLM provider key is configured yet. Open Plugins Studio -> Providers to add Anthropic, OpenAI, Gemini, or point at local Ollama.",
+            "No LLM provider key is configured yet. Open Settings, then Plugins, then Providers, to add Anthropic, OpenAI, Gemini, or point at local Ollama.",
         ])))
     }
 

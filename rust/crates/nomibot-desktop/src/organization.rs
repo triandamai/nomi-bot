@@ -1,4 +1,4 @@
-//! What the Organization page shows and does. Every rule lives in the engine; this keeps
+//! What the Projects and Discover pages show and do. Every rule lives in the engine; this keeps
 //! the current selection and turns results into words.
 
 use crate::profile::current_time_ms;
@@ -20,7 +20,6 @@ pub enum OrganizationTab {
     Crew,
     Studio,
     Automations,
-    Discover,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,9 +91,9 @@ impl DesktopAppState {
         self.refresh_organization();
     }
 
-    /// Reloads the Organization page. Does nothing while another page is open.
+    /// Reloads Projects or Discover. Does nothing while another page is open.
     pub fn refresh_organization(&mut self) {
-        if self.active_page != NavPage::Organization {
+        if !matches!(self.active_page, NavPage::Organization | NavPage::Discover) {
             return;
         }
         self.organization.error = self
@@ -104,6 +103,11 @@ impl DesktopAppState {
     }
 
     fn load_organization(&mut self) -> Result<(), CoreError> {
+        if self.active_page == NavPage::Discover {
+            let search = Some(self.organization.catalog_search.clone());
+            self.organization.catalog =
+                snapshot!(self, SnapshotQuery::CrewCatalog { search }, CrewCatalog)?.entries;
+        }
         let organizations =
             snapshot!(self, SnapshotQuery::OrganizationList, OrganizationList)?.organizations;
         let known = |id: &String| organizations.iter().any(|o| &o.id == id);
@@ -156,11 +160,6 @@ impl DesktopAppState {
                     )?),
                     None => None,
                 };
-            }
-            OrganizationTab::Discover => {
-                let search = Some(self.organization.catalog_search.clone());
-                self.organization.catalog =
-                    snapshot!(self, SnapshotQuery::CrewCatalog { search }, CrewCatalog)?.entries;
             }
             _ => {}
         }

@@ -25,6 +25,7 @@ use crate::organization::{
     ago, artifact_kind_label, capability_label, run_status_label, task_status_label, trigger_label,
     OrganizationDialog, OrganizationTab, RepeatEvery,
 };
+use crate::state::NavPage;
 use crate::NomiBotApp;
 
 const STUDIO_KINDS: [ArtifactKind; 7] = [
@@ -108,11 +109,10 @@ impl NomiBotApp {
         let mut tabs = nv_segmented_track(&t);
         for (tab, label) in [
             (OrganizationTab::Overview, "Overview"),
-            (OrganizationTab::Work, "Projects"),
+            (OrganizationTab::Work, "Work"),
             (OrganizationTab::Crew, "Crew"),
             (OrganizationTab::Studio, "Studio"),
             (OrganizationTab::Automations, "Automations"),
-            (OrganizationTab::Discover, "Discover"),
         ] {
             tabs = tabs.child(
                 nv_segmented_option(
@@ -129,12 +129,20 @@ impl NomiBotApp {
             );
         }
         let has_organization = org.selected_id.is_some();
-        let leading = if has_organization {
+        let discover = self.state.active_page == NavPage::Discover;
+        let leading = if discover {
+            div()
+                .text_size(px(TEXT_CONTROL))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.text)
+                .child("Discover")
+                .into_any_element()
+        } else if has_organization {
             tabs.into_any_element()
         } else {
             div().into_any_element()
         };
-        let trailing = if has_organization {
+        let trailing = if has_organization && !discover {
             button(
                 "org-new-project",
                 "New project",
@@ -172,14 +180,16 @@ impl NomiBotApp {
                 &t,
             )
             .into_any_element()
+        } else if discover && org.crew_preview.is_some() {
+            self.organization_crew_preview(&t, cx)
+        } else if discover {
+            self.organization_discover(&t, cx)
         } else if !has_organization {
             self.organization_welcome(&t, cx)
         } else if org.overview.is_none() {
             nv_state_banner(NvStateKind::Loading, "Loading", None, None, &t).into_any_element()
         } else if org.artifact.is_some() {
             self.organization_artifact(&t, cx)
-        } else if org.crew_preview.is_some() {
-            self.organization_crew_preview(&t, cx)
         } else {
             match org.tab {
                 OrganizationTab::Overview => self.organization_overview(&t, cx),
@@ -188,7 +198,6 @@ impl NomiBotApp {
                 OrganizationTab::Crew => self.organization_crew(&t, cx),
                 OrganizationTab::Studio => self.organization_studio(&t, cx),
                 OrganizationTab::Automations => self.organization_automations(&t, cx),
-                OrganizationTab::Discover => self.organization_discover(&t, cx),
             }
         };
 
@@ -1472,6 +1481,9 @@ impl NomiBotApp {
 
     /// Switching project normally closes what is open, so this only changes the target.
     fn project_picker_for_crew(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
+        if self.state.organization.selected_id.is_none() {
+            return self.organization_welcome(t, cx);
+        }
         let org = &self.state.organization;
         let projects = org.overview.as_ref().map_or(&[][..], |o| &o.projects);
         if projects.is_empty() {
