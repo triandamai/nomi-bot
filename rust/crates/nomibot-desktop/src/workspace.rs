@@ -4,6 +4,7 @@
 use crate::organization::snapshot;
 use crate::state::{DesktopAppState, NavPage};
 use crate::web_view::WebTarget;
+use std::path::PathBuf;
 use nomibot_core::*;
 use nomibot_engine::{ProjectRun, RunTarget};
 
@@ -313,6 +314,23 @@ impl DesktopAppState {
             instruction: text.trim().into(),
         })
         .is_ok()
+    }
+
+    /// Gives a project made before folders existed the chosen folder, or a new one.
+    pub fn set_project_folder(&mut self, chosen: Option<PathBuf>) -> bool {
+        let Some(project_id) = self.organization.project_id.clone() else {
+            return false;
+        };
+        let folder = match chosen {
+            Some(path) => ProjectFolder::Existing {
+                path: path.to_string_lossy().into_owned(),
+            },
+            None => ProjectFolder::New {
+                parent: self.new_project.parent.clone(),
+            },
+        };
+        self.dispatch(Command::SetProjectFolder { project_id, folder })
+            .is_ok()
     }
 
     pub fn act_on_plan(&mut self, plan_id: &str, action: PlanAction) -> bool {

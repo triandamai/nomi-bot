@@ -188,6 +188,11 @@ pub enum Command {
     StartProject {
         draft: crate::model::ProjectDraft,
     },
+    /// Gives a project made before folders existed one its whole crew works in.
+    SetProjectFolder {
+        project_id: String,
+        folder: crate::model::ProjectFolder,
+    },
     CreateTask {
         project_id: String,
         title: String,
@@ -594,15 +599,23 @@ impl Command {
 
     /// Whether this names a folder, or downloads with the accounts, of the computer that runs Nomi.
     pub fn names_host_folder(&self) -> bool {
-        matches!(self, Self::StartProject { draft }
-            if draft.host_folder().is_some()
-                || matches!(draft.folder, crate::model::ProjectFolder::Repository { .. }))
+        match self {
+            Self::StartProject {
+                draft: crate::model::ProjectDraft { folder, .. },
+            }
+            | Self::SetProjectFolder { folder, .. } => {
+                folder.host_path().is_some()
+                    || matches!(folder, crate::model::ProjectFolder::Repository { .. })
+            }
+            _ => false,
+        }
     }
 
     fn minimum_schema_version(&self) -> u16 {
         match self {
             Self::CreateCrewMember { .. }
             | Self::StartProject { .. }
+            | Self::SetProjectFolder { .. }
             | Self::ExportArtifact { .. }
             | Self::InstallReferenceOrganization { .. }
             | Self::DeleteOrganization { .. }
@@ -704,6 +717,13 @@ impl Command {
                 name,
                 description,
             } => validate_project(organization_id, department_id.as_deref(), name, description),
+            Self::SetProjectFolder { folder, .. } => match folder {
+                crate::model::ProjectFolder::Repository { .. } => Err(CoreError::validation(
+                    Some("folder"),
+                    "Start a new project to copy a repository.",
+                )),
+                _ => folder.validate(),
+            },
             Self::StartProject { draft } => {
                 validate_project(
                     &draft.organization_id,
@@ -719,15 +739,7 @@ impl Command {
                         ));
                     }
                 }
-                match draft.host_folder() {
-                    Some(path) if !std::path::Path::new(path).is_absolute() => {
-                        Err(CoreError::validation(
-                            Some("folder"),
-                            "Choose the full path of a folder.",
-                        ))
-                    }
-                    _ => Ok(()),
-                }
+                draft.folder.validate()
             }
             Self::CreateTask {
                 project_id,

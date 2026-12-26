@@ -1149,6 +1149,25 @@ impl NomiBotApp {
             )
     }
 
+    fn folder_choices(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+        actions()
+            .child(
+                button("ws-new-folder", "Make a folder", NvButtonVariant::Primary, None, t)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.set_project_folder(None);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                button("ws-pick-folder", "Choose a folder", NvButtonVariant::Secondary, None, t)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pick_folder(cx, |state, path| {
+                            state.set_project_folder(Some(path));
+                        });
+                    })),
+            )
+    }
+
     pub fn scroll_console(&self) {
         let lines = self.state.workspace.run.as_ref().map_or(0, |r| r.lines.len());
         if lines > 0 {
@@ -1341,7 +1360,19 @@ impl NomiBotApp {
                     div()
                         .w_full()
                         .p(px(24.0))
-                        .child(self.file_list(self.state.organization.project_id.as_deref(), 60, t, cx)),
+                        .flex()
+                        .flex_col()
+                        .gap(px(20.0))
+                        .child(self.file_list(self.state.organization.project_id.as_deref(), 60, t, cx))
+                        .children((!has_folder).then(|| {
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .child(section("This project has no folder yet", t))
+                                .child(self.folder_choices(t, cx))
+                        })),
                 )
                 .into_any_element();
             }
@@ -1349,11 +1380,13 @@ impl NomiBotApp {
                 (true, true) => ("No code yet", "Files show up here as your crew writes them."),
                 (true, false) => ("Nothing here yet", "Files show up here as your crew makes them."),
                 (false, _) => (
-                    "This project has no folder",
-                    "It was made before projects had one. New projects get their own folder.",
+                    "This project has no folder yet",
+                    "With one, your whole crew works on the same files. What they made before stays where it is.",
                 ),
             };
-            return nothing_yet(title, text, t).into_any_element();
+            return nothing_yet(title, text, t)
+                .children((!has_folder).then(|| self.folder_choices(t, cx)))
+                .into_any_element();
         }
         let list = uniform_list(
             "workspace-file-list",

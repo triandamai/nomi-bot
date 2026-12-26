@@ -124,7 +124,19 @@ impl NomiBotEngine {
         draft: &ProjectDraft,
         protocols: &str,
     ) -> Result<(Project, DomainEventEnvelope), CoreError> {
-        let prepared = self.prepare_folder(draft)?;
+        let taken = |project: &Project| project.name == draft.name;
+        if self
+            .storage
+            .list_projects(&draft.organization_id)?
+            .iter()
+            .any(taken)
+        {
+            return Err(CoreError::validation(
+                Some("name"),
+                "A project with that name already exists.",
+            ));
+        }
+        let prepared = self.prepare_folder(&draft.name, &draft.folder)?;
         let copied = match &draft.folder {
             ProjectFolder::Repository { url, .. } => {
                 clone_repository(url, &prepared.folder, protocols).await
@@ -162,20 +174,31 @@ impl NomiBotEngine {
         }
     }
 
-    /// Finds or makes the folder, without links in its path.
-    fn prepare_folder(&self, draft: &ProjectDraft) -> Result<Prepared, CoreError> {
-        let taken = |project: &Project| project.name == draft.name;
-        if self
+    /// Gives a project made before folders existed one to work in. What was made earlier stays
+    /// where it is.
+    pub(crate) fn set_project_folder(
+        &self,
+        project_id: &str,
+        folder: &ProjectFolder,
+    ) -> Result<DomainEventEnvelope, CoreError> {
+        let project = self
             .storage
-            .list_projects(&draft.organization_id)?
-            .iter()
-            .any(taken)
-        {
-            return Err(CoreError::validation(
-                Some("name"),
-                "A project with that name already exists.",
-            ));
+            .get_project(project_id)?
+            .ok_or_else(|| CoreError::not_found("project", project_id, "Project not found."))?;
+        self.storage.check_folder_can_be_set(project_id)?;
+        let prepared = self.prepare_folder(&project.name, folder)?;
+        let result = match prepared.folder.to_str() {
+            Some(path) => self.storage.set_project_folder(project_id, path, now_ms()),
+            None => Err(refuse("That folder's name can't be read. Rename it first.")),
+        };
+        if result.is_err() {
+            prepared.undo();
         }
+        result
+    }
+
+    /// Finds or makes the folder, without links in its path.
+    fn prepare_folder(&self, name: &str, folder: &ProjectFolder) -> Result<Prepared, CoreError> {
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .and_then(|home| Path::new(&home).canonicalize().ok());
@@ -186,7 +209,7 @@ impl NomiBotEngine {
             .unwrap_or_else(|_| self.config.data_dir.clone());
         let check = |folder: &Path| check_folder(folder, home.as_deref(), &data_dir);
         let cannot_make = |_| refuse("The project folder could not be made there.");
-        match &draft.folder {
+        match folder {
             ProjectFolder::Existing { path } => {
                 let folder = Path::new(path)
                     .canonicalize()
@@ -200,7 +223,7 @@ impl NomiBotEngine {
                 })
             }
             ProjectFolder::New { parent } | ProjectFolder::Repository { parent, .. } => {
-                let name = folder_name(&draft.name);
+                let name = folder_name(name);
                 let parent = match parent {
                     Some(parent) => {
                         let parent = Path::new(parent);

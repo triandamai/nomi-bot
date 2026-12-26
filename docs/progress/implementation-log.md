@@ -230,9 +230,17 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 
 ## Project page follows the design
 
-- **Design:** ADR 0026 (update), task P10.15. P10.16 to P10.19 are not done.
+- **Design:** ADR 0026 (update), task P10.15. P10.17 to P10.19 are not done.
 - **Bug fixed:** a long request in the project chat was squeezed into a narrow strip that nobody could read. Code and console text also used an ordinary font on macOS.
 - **Tests:** a window test measures the request and was seen failing first (28 by 2120 pixels). New tests cover approval and changes in the chat, typing and Enter, and resizing with the mouse and keys. Seven new state tests; five were written together with the code, not before it.
 - **Looked at:** 13 states of the page in the dark and light themes, and the slides in the smallest window, photographed from the real app with sample data by a temporary harness that is not kept.
 - **Not verified:** Windows and Linux, a run with a real provider account, and a site or video inside the new layout.
 - **Checks after the final edit:** `rust/`: 332 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## A folder for older projects
+
+- **Design:** ADR 0025, task P10.16.
+- **Tests:** three engine tests in `project_folder_tests.rs`, seen failing first: a folder is given once, unsafe or used folders are refused and leave nothing behind, and it waits until work has stopped. A desktop test, written together with the code, gives a folder and then lists a file in it.
+- **Looked at:** the Files tab of such a project in the light theme.
+- **Not verified:** the system's folder window by hand.
+- **Checks after the final edit:** `rust/`: 336 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

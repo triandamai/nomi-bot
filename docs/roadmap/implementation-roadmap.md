@@ -151,7 +151,7 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 ## Phase 10 — Project workspace
 
-**Status: In progress.** The project page works; P10.16 to P10.19 and runs with real accounts remain. Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
+**Status: In progress.** The project page works; P10.17 to P10.19 and runs with real accounts remain. Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
 
 Project type and shared folder (engine, ADR 0025):
 
@@ -185,7 +185,7 @@ Working with a plan:
 Matching the updated design (desktop):
 
 - [x] P10.15 Rebuild the project page to the design: two panels, a readable request, step states, approval and changes in the chat, undoing plan changes, what to do next, a list of slides.
-- [ ] P10.16 Let a person choose a folder for a project made before projects had one.
+- [x] P10.16 Let a person choose a folder for a project made before projects had one.
 - [ ] P10.17 Projects page grouped into Code and Creative, opening straight to the work.
 - [ ] P10.18 Home, the new side menu, and Settings pages from the design. The menu differs from ADR 0024, so that decision needs an update first.
 - [ ] P10.19 Ask one crew member directly from the project chat.

@@ -448,3 +448,98 @@ async fn project_files_can_be_listed_and_read_but_nothing_outside_the_folder() {
         ));
     }
 }
+
+fn give(project_id: &str, folder: ProjectFolder) -> Command {
+    Command::SetProjectFolder {
+        project_id: project_id.into(),
+        folder,
+    }
+}
+
+async fn older_project(h: &Harness, name: &str) -> String {
+    h.create(Command::CreateProject {
+        organization_id: h.organization_id.clone(),
+        department_id: None,
+        name: name.into(),
+        description: String::new(),
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_older_project_can_be_given_a_folder_once() {
+    let h = Harness::new(&[]).await;
+    let files = tempfile::tempdir().unwrap();
+    let id = older_project(&h, "Old").await;
+    h.run(give(&id, existing(files.path()))).await.unwrap();
+    assert_eq!(project(&h, &id).folder, Some(real(files.path())));
+    std::fs::write(files.path().join("notes.txt"), "beans").unwrap();
+    assert_eq!(self::files(&h, &id).files, ["notes.txt"]);
+
+    // Its files would be left behind, so it cannot move to another one.
+    let other = tempfile::tempdir().unwrap();
+    assert!(h.run(give(&id, existing(other.path()))).await.is_err());
+    assert_eq!(project(&h, &id).folder, Some(real(files.path())));
+
+    // Without a choice it gets a new one named after the project.
+    let id = older_project(&h, "Older one").await;
+    h.run(give(&id, ProjectFolder::New { parent: None })).await.unwrap();
+    let folder = project(&h, &id).folder.unwrap();
+    assert!(folder.ends_with("older-one") && Path::new(&folder).is_dir());
+}
+
+#[tokio::test]
+async fn an_older_project_only_gets_a_safe_and_free_folder() {
+    let h = Harness::new(&[]).await;
+    let files = tempfile::tempdir().unwrap();
+    h.create(start(&h, "Taken", existing(files.path()))).await;
+    let id = older_project(&h, "Old").await;
+    let inside = files.path().join("inside");
+    for folder in [
+        existing(files.path()),
+        existing(Path::new("/")),
+        existing(Path::new("relative")),
+        existing(&files.path().join("missing")),
+        ProjectFolder::New {
+            parent: Some(inside.to_string_lossy().into_owned()),
+        },
+        ProjectFolder::Repository {
+            url: "https://example.com/a/b".into(),
+            parent: None,
+        },
+    ] {
+        assert!(h.run(give(&id, folder.clone())).await.is_err(), "{folder:?}");
+    }
+    assert_eq!(project(&h, &id).folder, None);
+    assert!(!inside.join("old").exists());
+    let free = ProjectFolder::New { parent: None };
+    assert!(h.run(give("nobody", free)).await.is_err());
+
+    assert!(give(&id, existing(files.path())).names_host_folder());
+    assert!(!give(&id, ProjectFolder::New { parent: None }).names_host_folder());
+}
+
+#[tokio::test]
+async fn a_folder_waits_until_the_crew_has_stopped() {
+    let h = Harness::new(&[]).await;
+    let id = older_project(&h, "Busy").await;
+    let task_id = h
+        .create(Command::CreateTask {
+            project_id: id.clone(),
+            title: "Write".into(),
+            description: String::new(),
+            priority: TaskPriority::Normal,
+            assignee: None,
+        })
+        .await;
+    let set = |status| Command::SetTaskStatus {
+        task_id: task_id.clone(),
+        status,
+    };
+    h.run(set(TaskStatus::InProgress)).await.unwrap();
+    let free = ProjectFolder::New { parent: None };
+    let error = h.run(give(&id, free.clone())).await.unwrap_err();
+    assert!(error.user_message().contains("Stop"), "{error:?}");
+    h.run(set(TaskStatus::Cancelled)).await.unwrap();
+    h.run(give(&id, free)).await.unwrap();
+}

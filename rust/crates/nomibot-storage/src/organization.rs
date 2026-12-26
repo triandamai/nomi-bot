@@ -26,6 +26,27 @@ fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
+fn folder_can_be_set(conn: &rusqlite::Connection, project_id: &str) -> Result<(), CoreError> {
+    ensure_row_exists(conn, "projects", project_id, "project")?;
+    let (has_folder, working): (bool, bool) = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_workspaces WHERE project_id = ?1),
+                    EXISTS(SELECT 1 FROM tasks WHERE project_id = ?1 AND status = 'in_progress')",
+            params![project_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| CoreError::runtime(format!("Could not check the project: {e}"), false))?;
+    if has_folder {
+        return Err(CoreError::lifecycle("This project already has a folder."));
+    }
+    if working {
+        return Err(CoreError::lifecycle(
+            "Your crew is working on this project. Stop the work first, then choose a folder.",
+        ));
+    }
+    Ok(())
+}
+
 /// Two projects never share files, so their folders cannot overlap.
 fn save_project_folder(
     conn: &rusqlite::Connection,
@@ -374,6 +395,35 @@ impl Storage {
             Some((draft.kind, folder)),
             timestamp_ms,
         )
+    }
+
+    /// A project gets its folder once, and not while its crew is working.
+    pub fn check_folder_can_be_set(&self, project_id: &str) -> Result<(), CoreError> {
+        self.with_conn(|conn| folder_can_be_set(conn, project_id))
+    }
+
+    /// Saves the folder of a project that has none. It must be a real path without links.
+    pub fn set_project_folder(
+        &self,
+        project_id: &str,
+        folder: &str,
+        timestamp_ms: u64,
+    ) -> Result<DomainEventEnvelope, CoreError> {
+        let failed = |e| CoreError::runtime(format!("Could not save the project folder: {e}"), false);
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction().map_err(failed)?;
+            folder_can_be_set(&tx, project_id)?;
+            save_project_folder(&tx, project_id, None, folder)?;
+            let event = append_event_to_connection(
+                &tx,
+                DomainEvent::ProjectFolderSet {
+                    project_id: project_id.to_owned(),
+                },
+                timestamp_ms,
+            )?;
+            tx.commit().map_err(failed)?;
+            Ok(event)
+        })
     }
 
     fn insert_project(

@@ -1023,11 +1023,26 @@ pub struct ExecutionAttempt {
 impl ProjectDraft {
     /// The folder a person named on the computer that runs Nomi.
     pub fn host_folder(&self) -> Option<&str> {
-        match &self.folder {
-            ProjectFolder::New { parent } | ProjectFolder::Repository { parent, .. } => {
-                parent.as_deref()
-            }
-            ProjectFolder::Existing { path } => Some(path),
+        self.folder.host_path()
+    }
+}
+
+impl ProjectFolder {
+    /// The place on this computer it names, if any.
+    pub fn host_path(&self) -> Option<&str> {
+        match self {
+            Self::New { parent } | Self::Repository { parent, .. } => parent.as_deref(),
+            Self::Existing { path } => Some(path),
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), crate::error::CoreError> {
+        match self.host_path() {
+            Some(path) if !std::path::Path::new(path).is_absolute() => Err(crate::error::CoreError::validation(
+                Some("folder"),
+                "Choose the full path of a folder.",
+            )),
+            _ => Ok(()),
         }
     }
 }

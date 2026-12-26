@@ -28,7 +28,7 @@ A project was only a name and a description. Every crew member worked in their o
 - Choosing a folder means trusting it: an `AGENTS.md` or skill inside it is given to the crew.
 - The limits on links cover Nomi's file tools. Shell commands, which need approval for confined agents, and command-line agents such as Claude Code follow their own limits.
 - "Always allow" for a tool also applies in the project folder.
-- Folders cannot be changed after a project is made, and older projects cannot be given one yet.
+- A project's folder cannot be changed. One made before folders existed can be given a folder once (`SetProjectFolder`), with the same checks, and not while its crew is working. Files made earlier are not moved.
 
 ## Alternatives considered
 

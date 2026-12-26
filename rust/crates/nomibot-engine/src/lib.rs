@@ -1314,6 +1314,16 @@ impl NomiBotEngine {
                     result: CommandResult::Created { id: project.id },
                 })
             }
+            Command::SetProjectFolder { project_id, folder } => {
+                let event = self.set_project_folder(&project_id, &folder)?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Ack,
+                })
+            }
             Command::SetProjectContext {
                 project_id,
                 expected_revision,

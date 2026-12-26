@@ -455,3 +455,32 @@ fn a_plan_of_one_step_does_not_repeat_the_request() {
     plan.steps[0].task.title = plan.plan.title.clone();
     assert_eq!(step_title(&plan, &plan.steps[0]), "Do what you asked for");
 }
+
+#[test]
+fn a_project_without_a_folder_can_be_given_one() {
+    let mut app = app_with(ProjectKind::Game, &[]);
+    let organization_id = app.selected_project().unwrap().project.organization_id.clone();
+    app.dispatch(Command::CreateProject {
+        organization_id,
+        department_id: None,
+        name: "Old one".into(),
+        description: String::new(),
+    })
+    .unwrap();
+    let overview = app.organization.overview.as_ref().unwrap();
+    let old = overview.projects.iter().find(|p| p.project.name == "Old one");
+    let id = old.unwrap().project.id.clone();
+    app.open_project(&id);
+    app.show_result_tab(ResultTab::Files);
+    assert!(app.selected_project().unwrap().project.folder.is_none());
+
+    assert!(!app.set_project_folder(Some("/".into())));
+    assert!(app.status_banner.is_some());
+    // Kept with the test's own data instead of the real home folder.
+    app.new_project.parent = None;
+    assert!(app.set_project_folder(None));
+    let folder = app.selected_project().unwrap().project.folder.clone().unwrap();
+    std::fs::write(std::path::Path::new(&folder).join("a.txt"), "hi").unwrap();
+    app.refresh_organization();
+    assert_eq!(app.workspace.files.files, ["a.txt"]);
+}

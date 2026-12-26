@@ -63,6 +63,15 @@ impl NomiBotApp {
     }
 
     fn pick_project_folder(&mut self, cx: &mut Context<Self>) {
+        self.pick_folder(cx, |state, path| state.choose_project_folder(path));
+    }
+
+    /// Opens the system's folder window, then hands over what was chosen.
+    pub fn pick_folder(
+        &mut self,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut crate::state::DesktopAppState, std::path::PathBuf) + 'static,
+    ) {
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
@@ -73,7 +82,7 @@ impl NomiBotApp {
             if let Ok(Ok(Some(paths))) = picked.await {
                 let _ = this.update(cx, |app, cx| {
                     if let Some(path) = paths.into_iter().next() {
-                        app.state.choose_project_folder(path);
+                        done(&mut app.state, path);
                     }
                     cx.notify();
                 });
