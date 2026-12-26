@@ -167,3 +167,11 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Changed test:** `create_crew_member_creates_native_and_acp_agents_and_selects_them` protected the removed dialog. Its checks on selection, look, runtime, and notice moved to `new_crew_tests.rs`. Two behaviors are gone: a name filled in for an empty field, and the "Custom Specialist" title.
 - **Not verified:** how the page looks, and Scout's choices with a real provider.
 - **Checks after the final edit:** `rust/`: 252 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Five places and one Studio
+
+- **Design:** ADR 0024. The side bar has labeled Home, Projects, Crew, Discover, and Settings. The Studio list beside the crew is gone, and its lost chats are listed again.
+- **Tests:** six new tests in `navigation_tests.rs`, including a restart with an old Studio chat, and one in `storage_tests.rs`. The window test draws every page, including Discover and a crew member with several chats.
+- **Changed tests:** `studio_projects_filter_create_and_open_session` protected the removed Studio list; its Settings checks stay as `settings_open_on_the_tab_that_was_asked_for`. The shortcut test follows the new order. One check in `home_tests.rs` read the removed list.
+- **Not verified:** how the side bar and pages look.
+- **Checks after the final edit:** `rust/`: 259 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

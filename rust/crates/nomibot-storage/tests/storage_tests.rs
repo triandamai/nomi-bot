@@ -2086,3 +2086,37 @@ fn drop_task_hierarchy_columns(conn: &rusqlite::Connection) {
     )
     .unwrap();
 }
+
+#[test]
+fn chats_from_the_old_studio_list_are_found_again() {
+    let storage = Storage::open_in_memory().unwrap();
+    storage.ensure_main_thread("atlas").unwrap();
+    let say = |id: &str, thread: &str, role: MessageRole, text: &str, at: u64| {
+        storage
+            .append_message(&MessageView {
+                id: id.into(),
+                conversation_id: "atlas".into(),
+                thread_id: thread.into(),
+                role,
+                sender_name: "Someone".into(),
+                sender_agent_id: None,
+                text: text.into(),
+                blocks: vec![],
+                created_at_ms: at,
+            })
+            .unwrap();
+    };
+    say("m1", "studio-1", MessageRole::User, "Storyboard for\nthe launch film", 10);
+    say("m2", "studio-1", MessageRole::Assistant, "Here it is", 20);
+    // Work done for a task has its own page and is not a chat.
+    say("m3", "task-thread-1", MessageRole::User, "Do the task", 30);
+
+    storage.recover_studio_chats().unwrap();
+    storage.recover_studio_chats().unwrap();
+    let threads = storage.list_threads("atlas").unwrap();
+    let found: Vec<_> = threads.iter().filter(|t| !t.is_main).collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, "studio-1");
+    assert_eq!(found[0].title, "Storyboard for the launch film");
+    assert_eq!((found[0].message_count, found[0].updated_at_ms), (2, 20));
+}

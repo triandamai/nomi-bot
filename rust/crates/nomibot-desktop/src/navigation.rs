@@ -1,6 +1,6 @@
 //! Moving around the app: pages, page search, closing what is on top, and notices.
 
-use crate::state::{DesktopAppState, NavPage};
+use crate::state::{DesktopAppState, NavPage, WorkspaceHubTab};
 use gpui_component::IconName;
 
 pub const TOAST_MS: u64 = 4_000;
@@ -8,6 +8,64 @@ pub const WARNING_MS: u64 = 10_000;
 
 /// The component demos are for people working on NomiBot itself.
 pub const DEVELOPER_BUILD: bool = cfg!(debug_assertions);
+
+/// The five places in the side bar. Every page belongs to one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Home,
+    Projects,
+    Crew,
+    Discover,
+    Settings,
+}
+
+impl Place {
+    pub const ALL: [Self; 5] = [
+        Self::Home,
+        Self::Projects,
+        Self::Crew,
+        Self::Discover,
+        Self::Settings,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Projects => "Projects",
+            Self::Crew => "Crew",
+            Self::Discover => "Discover",
+            Self::Settings => "Settings",
+        }
+    }
+
+    pub fn icon(self) -> IconName {
+        match self {
+            Self::Home => IconName::LayoutDashboard,
+            Self::Projects => IconName::Folder,
+            Self::Crew => IconName::Bot,
+            Self::Discover => IconName::Globe,
+            Self::Settings => IconName::Settings,
+        }
+    }
+}
+
+impl NavPage {
+    pub fn place(self) -> Place {
+        match self {
+            Self::Home => Place::Home,
+            Self::Organization => Place::Projects,
+            Self::Chats | Self::Channels | Self::NewCrew => Place::Crew,
+            Self::Discover => Place::Discover,
+            Self::WorkspaceHub
+            | Self::Scout
+            | Self::Workflows
+            | Self::Plugins
+            | Self::Host
+            | Self::ShowcaseSession
+            | Self::DesignSystem => Place::Settings,
+        }
+    }
+}
 
 pub struct PageEntry {
     pub page: NavPage,
@@ -26,22 +84,28 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
             "Ask for something and see what needs you",
         ),
         (
+            NavPage::Organization,
+            IconName::Folder,
+            "Projects",
+            "Your organization's work, crew, Studio & automations",
+        ),
+        (
             NavPage::Chats,
-            IconName::Inbox,
-            "Crew Chats",
-            "Direct conversations",
+            IconName::Bot,
+            "Crew",
+            "Talk with one crew member",
         ),
         (
             NavPage::Channels,
-            IconName::Globe,
-            "Project Rooms",
+            IconName::Inbox,
+            "Crew Rooms",
             "Shared rooms with several crew members",
         ),
         (
-            NavPage::Organization,
-            IconName::Building2,
-            "Organization",
-            "Projects, plans, Studio & automations",
+            NavPage::Discover,
+            IconName::Globe,
+            "Discover",
+            "Crews to add or share",
         ),
         (
             NavPage::NewCrew,
@@ -64,7 +128,7 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
         (
             NavPage::Plugins,
             IconName::Settings2,
-            "Plugins Studio",
+            "Plugins",
             "Tools, MCP, skills & memory",
         ),
         (
@@ -154,6 +218,43 @@ impl DesktopAppState {
         self.refresh_home();
     }
 
+    pub fn open_place(&mut self, place: Place) {
+        // Whatever was open inside a place closes, so its button always leads to its start.
+        self.close_organization_details();
+        if place == Place::Settings {
+            self.workspace_hub_tab = WorkspaceHubTab::Account;
+        }
+        self.go_to(match place {
+            Place::Home => NavPage::Home,
+            Place::Projects => NavPage::Organization,
+            Place::Crew => NavPage::Chats,
+            Place::Discover => NavPage::Discover,
+            Place::Settings => NavPage::WorkspaceHub,
+        });
+    }
+
+    pub fn settings_tab(&self) -> WorkspaceHubTab {
+        match self.active_page {
+            NavPage::Scout => WorkspaceHubTab::Scout,
+            NavPage::Workflows => WorkspaceHubTab::Workflows,
+            NavPage::Plugins => WorkspaceHubTab::Plugins,
+            NavPage::Host => WorkspaceHubTab::Host,
+            _ => self.workspace_hub_tab,
+        }
+    }
+
+    pub fn crew_list_visible(&self) -> bool {
+        self.rail_open && self.active_page.place() == Place::Crew
+    }
+
+    /// Opens a chat with one crew member: an earlier one, or their main chat.
+    pub fn open_chat(&mut self, agent_id: &str, thread_id: Option<&str>) {
+        self.selected_agent_id = agent_id.to_owned();
+        self.selected_thread_id = thread_id.map(Into::into);
+        self.reset_chat_pagination();
+        self.go_to(NavPage::Chats);
+    }
+
     /// Opens the first page listed in the search window.
     pub fn open_first_found_page(&mut self) -> bool {
         let Some(found) = find_pages(&self.command_query, DEVELOPER_BUILD)
@@ -191,10 +292,14 @@ impl DesktopAppState {
         {
             return true;
         }
-        self.active_page == NavPage::Organization
-            && (self.organization.artifact.take().is_some()
-                || self.organization.crew_preview.take().is_some()
-                || self.organization.plan.take().is_some())
+        match self.active_page {
+            NavPage::Organization => {
+                self.organization.artifact.take().is_some()
+                    || self.organization.plan.take().is_some()
+            }
+            NavPage::Discover => self.organization.crew_preview.take().is_some(),
+            _ => false,
+        }
     }
 }
 

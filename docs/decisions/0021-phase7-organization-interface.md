@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted and implemented in local mode.
+Accepted and implemented in local mode. ADR 0024 replaces the page layout; the commands and snapshots still apply.
 
 ## Context
 

@@ -31,6 +31,7 @@ use crate::ds::tokens::{
     R_MD, TEXT_BODY, TEXT_META,
 };
 use crate::state::NavPage;
+use super::chrome::role_tag;
 use crate::NomiBotApp;
 
 impl NomiBotApp {
@@ -54,7 +55,6 @@ impl NomiBotApp {
             None
         };
 
-        let active_crew = self.state.selected_crew_id();
         let (active_shape, active_tone) = self.state.selected_agent_look();
         let agent_phase = active_agent
             .as_ref()
@@ -143,7 +143,9 @@ impl NomiBotApp {
                                         .child(name),
                                 )
                                 .child(nv_badge(
-                                    active_crew.role_hint(),
+                                    active_agent
+                                        .as_ref()
+                                        .map_or("Crew", |a| role_tag(&a.agent)),
                                     NvBadgeTone::Neutral,
                                     false,
                                     &t,

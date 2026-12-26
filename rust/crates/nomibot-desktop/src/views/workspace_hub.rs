@@ -8,7 +8,7 @@ use crate::ds::primitives::{
 };
 use crate::ds::shells::nv_top_bar;
 use crate::ds::tokens::{NomiTokens, R_PILL, TEXT_META};
-use crate::state::{NavPage, WorkspaceHubTab};
+use crate::state::WorkspaceHubTab;
 use crate::NomiBotApp;
 
 impl NomiBotApp {
@@ -18,13 +18,13 @@ impl NomiBotApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
-        let active_tab = self.state.workspace_hub_tab;
+        let active_tab = self.state.settings_tab();
 
         let tabs = [
             (WorkspaceHubTab::Account, "General"),
             (WorkspaceHubTab::Scout, "Scout & Routines"),
             (WorkspaceHubTab::Workflows, "Workflows"),
-            (WorkspaceHubTab::Plugins, "Plugins Studio"),
+            (WorkspaceHubTab::Plugins, "Plugins"),
             (WorkspaceHubTab::Host, "Remote Host"),
         ];
 
@@ -39,8 +39,7 @@ impl NomiBotApp {
                     &t,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.workspace_hub_tab = tab;
-                    this.state.refresh_all();
+                    this.state.open_workspace_hub(tab);
                     cx.notify();
                 })),
             );
@@ -56,24 +55,11 @@ impl NomiBotApp {
                         .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text)
-                        .child("Workspace & Account"),
+                        .child("Settings"),
                 )
                 .child(seg)
                 .into_any_element(),
-            nv_button(
-                "hub-close",
-                "Back to Chat",
-                NvButtonVariant::Ghost,
-                NvButtonSize::Sm,
-                Some(IconName::Close),
-                None,
-                &t,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.state.active_page = NavPage::Chats;
-                cx.notify();
-            }))
-            .into_any_element(),
+            div().into_any_element(),
             true,
             &t,
         );

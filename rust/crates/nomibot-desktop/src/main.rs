@@ -472,16 +472,16 @@ impl Render for NomiBotApp {
             NavPage::Chats | NavPage::Channels => {
                 self.render_chat_stage(window, cx).into_any_element()
             }
-            NavPage::WorkspaceHub => self.render_workspace_hub(window, cx).into_any_element(),
-            NavPage::Scout => self.render_scout_stage(cx).into_any_element(),
-            NavPage::Workflows => self.render_workflows_stage(cx).into_any_element(),
-            NavPage::Plugins => self.render_plugins_stage(cx).into_any_element(),
-            NavPage::Host => self.render_host_stage(cx).into_any_element(),
+            NavPage::WorkspaceHub
+            | NavPage::Scout
+            | NavPage::Workflows
+            | NavPage::Plugins
+            | NavPage::Host => self.render_workspace_hub(window, cx).into_any_element(),
             NavPage::DesignSystem => self.render_ds_gallery(cx).into_any_element(),
-            NavPage::Organization => self.render_organization(cx).into_any_element(),
+            NavPage::Organization | NavPage::Discover => self.render_organization(cx).into_any_element(),
         };
 
-        let rail = self.state.rail_open.then(|| self.render_rail(cx));
+        let rail = self.state.crew_list_visible().then(|| self.render_rail(cx));
         let right_panel = if self.state.console_open {
             Some(self.render_console_panel(cx))
         } else if self.state.inspector_open {

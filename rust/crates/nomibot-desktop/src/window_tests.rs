@@ -59,9 +59,9 @@ fn typing_a_name_and_pressing_enter_is_the_whole_sign_up(cx: &mut TestAppContext
 fn shortcuts_move_between_pages_without_a_click(cx: &mut TestAppContext) {
     let (app, cx) = open_ready(cx);
     for (keys, page) in [
-        ("secondary-2", NavPage::Chats),
-        ("secondary-3", NavPage::Channels),
-        ("secondary-4", NavPage::Organization),
+        ("secondary-2", NavPage::Organization),
+        ("secondary-3", NavPage::Chats),
+        ("secondary-4", NavPage::Discover),
         ("secondary-,", NavPage::WorkspaceHub),
         ("secondary-1", NavPage::Home),
     ] {
@@ -97,6 +97,11 @@ fn every_page_draws_in_both_themes(cx: &mut TestAppContext) {
         assert!(app.state.create_project("Launch"));
         assert!(app.state.install_studio_crew());
         assert!(app.state.assign_work("Check the numbers"));
+        let agent = app.state.selected_agent_id.clone();
+        let storage = &app.state.engine.storage;
+        storage
+            .create_thread(&agent, "Launch film", None, None)
+            .unwrap();
         app.state.open_workspace_hub(WorkspaceHubTab::Account);
     });
     for dark in [true, false] {
