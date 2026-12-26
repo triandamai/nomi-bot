@@ -1,5 +1,6 @@
 use gpui::{
-    div, prelude::*, px, AnyElement, Context, FontWeight, IntoElement, SharedString, Window,
+    div, prelude::*, px, AnyElement, Context, Div, FontWeight, IntoElement, SharedString, Stateful,
+    Window,
 };
 use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
@@ -9,14 +10,12 @@ use crate::ds::blocks::{
     nv_crew_row, nv_crew_row_shaped, nv_file_chip, nv_mascot, nv_plan_card, CrewRowStatus,
 };
 use crate::ds::shapes::resolve_agent_look;
-use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
 use crate::ds::primitives::{nv_badge, nv_button, NvBadgeTone, NvButtonSize, NvButtonVariant};
 use crate::ds::tokens::{
     apply_nomi_theme, phase_label, runtime_label, CrewId, NomiTokens, R_PILL, R_SM, TEXT_META,
 };
-use crate::state::{
-    CrewFilter, NavPage, RailTab, StudioFilter, StudioProjectKind, WorkspaceHubTab,
-};
+use crate::navigation::Place;
+use crate::state::{CrewFilter, NavPage, WorkspaceHubTab};
 use nomibot_core::{AgentPhase, AgentProfile, Command, StopScope};
 use nomibot_engine::base_name;
 use crate::NomiBotApp;
@@ -44,13 +43,14 @@ impl NomiBotApp {
                 })
                 .map(|c| format!("# {}", c.name))
                 .unwrap_or_else(|| "Rooms".into()),
-            NavPage::WorkspaceHub => "Settings".into(),
-            NavPage::Scout => "Scout".into(),
-            NavPage::Workflows => "Workflows".into(),
-            NavPage::Plugins => "Plugins Studio".into(),
-            NavPage::Host => "Remote Host".into(),
+            NavPage::WorkspaceHub
+            | NavPage::Scout
+            | NavPage::Workflows
+            | NavPage::Plugins
+            | NavPage::Host => "Settings".into(),
             NavPage::DesignSystem => "Design System".into(),
-            NavPage::Organization => "Organization".into(),
+            NavPage::Organization => "Projects".into(),
+            NavPage::Discover => "Discover".into(),
         };
 
         TitleBar::new().bg(t.rail).child(
@@ -114,9 +114,7 @@ impl NomiBotApp {
 
     pub fn render_spine(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
-        let needs_count = self.state.needs_you_count();
-
-        let spine_btn = |id: &'static str, icon: IconName, active: bool, badge: Option<u32>| {
+        let spine_btn = |id: &'static str, icon: IconName, active: bool| {
             div()
                 .id(id)
                 .relative()
@@ -144,92 +142,17 @@ impl NomiBotApp {
                         .size(px(17.0))
                         .text_color(if active { t.text } else { t.text_3 }),
                 )
-                .when_some(badge.filter(|n| *n > 0), |d, n| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top(px(2.0))
-                            .right(px(2.0))
-                            .min_w(px(15.0))
-                            .h(px(15.0))
-                            .px(px(3.0))
-                            .rounded(px(R_PILL))
-                            .bg(t.accent)
-                            .border_2()
-                            .border_color(t.rail)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .text_size(px(9.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(t.accent_ink)
-                                    .child(n.to_string()),
-                            ),
-                    )
-                })
         };
 
-        let top = div()
+        let mut top = div()
             .flex()
             .flex_col()
             .items_center()
             .gap(px(8.0))
-            .child(
-                div()
-                    .id("spine-brand")
-                    .w(px(36.0))
-                    .h(px(36.0))
-                    .rounded(px(10.0))
-                    .hover(|s| s.bg(t.surface_hover))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.open_home();
-                        cx.notify();
-                    }))
-                    .child(nv_mascot(CrewId::Nomi, 26.0)),
-            )
-            .child(
-                spine_btn("sp-home", IconName::LayoutDashboard, self.state.active_page == NavPage::Home, None)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.open_home();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                spine_btn("sp-chats", IconName::Inbox, self.state.active_page == NavPage::Chats, None)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::Chats;
-                        this.state.rail_tab = RailTab::Crew;
-                        this.state.refresh_all();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                spine_btn("sp-rooms", IconName::Globe, self.state.active_page == NavPage::Channels, None)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::Channels;
-                        this.state.refresh_all();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                spine_btn(
-                    "sp-organization",
-                    IconName::Building2,
-                    self.state.active_page == NavPage::Organization,
-                    None,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let tab = this.state.organization.tab;
-                    this.state.open_organization(tab);
-                    cx.notify();
-                })),
-            );
+            .child(div().py(px(5.0)).child(nv_mascot(CrewId::Nomi, 26.0)));
+        for place in Place::ALL.into_iter().filter(|p| *p != Place::Settings) {
+            top = top.child(self.place_button(place, &t, cx));
+        }
 
         let bottom = div()
             .flex()
@@ -237,27 +160,28 @@ impl NomiBotApp {
             .items_center()
             .gap(px(6.0))
             .child(
-                spine_btn("sp-search", IconName::Search, self.state.command_palette_open, None)
+                spine_btn("sp-search", IconName::Search, self.state.command_palette_open)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_command_palette(window, cx);
                     })),
             )
-            .child(
-                spine_btn(
-                    "sp-rail",
-                    if self.state.rail_open {
-                        IconName::PanelLeftClose
-                    } else {
-                        IconName::PanelLeftOpen
-                    },
-                    false,
-                    None,
+            .when(self.state.active_page.place() == Place::Crew, |d| {
+                d.child(
+                    spine_btn(
+                        "sp-rail",
+                        if self.state.rail_open {
+                            IconName::PanelLeftClose
+                        } else {
+                            IconName::PanelLeftOpen
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.rail_open = !this.state.rail_open;
+                        cx.notify();
+                    })),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.rail_open = !this.state.rail_open;
-                    cx.notify();
-                })),
-            )
+            })
             .child(
                 spine_btn(
                     "sp-theme",
@@ -267,7 +191,6 @@ impl NomiBotApp {
                         IconName::Moon
                     },
                     false,
-                    None,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.state.dark_mode = !this.state.dark_mode;
@@ -275,63 +198,7 @@ impl NomiBotApp {
                     cx.notify();
                 })),
             )
-            .child(
-                div()
-                    .id("sp-user")
-                    .relative()
-                    .mt(px(4.0))
-                    .w(px(30.0))
-                    .h(px(30.0))
-                    .rounded(px(R_PILL))
-                    .bg(if self.state.active_page == NavPage::WorkspaceHub {
-                        t.accent_soft
-                    } else {
-                        t.surface_2
-                    })
-                    .border_1()
-                    .border_color(if self.state.active_page == NavPage::WorkspaceHub {
-                        t.accent
-                    } else {
-                        t.border_strong
-                    })
-                    .hover(|s| s.bg(t.surface_hover))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.open_workspace_hub(WorkspaceHubTab::Account);
-                        cx.notify();
-                    }))
-                    .when(needs_count > 0, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(-2.0))
-                                .right(px(-2.0))
-                                .w(px(9.0))
-                                .h(px(9.0))
-                                .rounded(px(R_PILL))
-                                .bg(t.accent)
-                                .border_2()
-                                .border_color(t.rail),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text_2)
-                            .child(
-                                self.state
-                                    .profile
-                                    .profile
-                                    .as_ref()
-                                    .map(|p| p.initials())
-                                    .unwrap_or_default(),
-                            ),
-                    ),
-            );
+            .child(self.place_button(Place::Settings, &t, cx));
 
         div()
             .h_full()
@@ -344,39 +211,111 @@ impl NomiBotApp {
             .into_any_element()
     }
 
+    fn place_button(
+        &self,
+        place: Place,
+        t: &NomiTokens,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.state.active_page.place() == place;
+        let waiting = if place == Place::Crew {
+            self.state.needs_you_count()
+        } else {
+            0
+        };
+        div()
+            .id(place.label())
+            .relative()
+            .w(px(48.0))
+            .py(px(6.0))
+            .rounded(px(R_SM))
+            .when(active, |d| d.bg(t.surface_2))
+            .hover(|s| s.bg(t.surface_hover))
+            .cursor_pointer()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(3.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.open_place(place);
+                cx.notify();
+            }))
+            .child(
+                Icon::new(place.icon())
+                    .size(px(17.0))
+                    .text_color(if active { t.text } else { t.text_3 }),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active { t.text } else { t.text_3 })
+                    .child(place.label()),
+            )
+            .when(waiting > 0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(1.0))
+                        .right(px(5.0))
+                        .min_w(px(15.0))
+                        .h(px(15.0))
+                        .px(px(3.0))
+                        .rounded(px(R_PILL))
+                        .bg(t.accent)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(t.accent_ink)
+                        .child(waiting.to_string()),
+                )
+            })
+    }
+
+    /// Earlier chats with the open crew member, under their row. Nothing when there is only one.
+    fn chat_rows(&self, agent_id: &str, t: &NomiTokens, cx: &mut Context<Self>) -> Option<Div> {
+        let open = self.state.conversation.as_ref()?;
+        if open.conversation_id != agent_id || open.threads.len() < 2 {
+            return None;
+        }
+        let mut rows = div().pl(px(34.0)).flex().flex_col().gap(px(2.0));
+        for thread in &open.threads {
+            let active = thread.id == open.thread_id;
+            let (agent_id, id) = (agent_id.to_owned(), thread.id.clone());
+            let label = if thread.is_main {
+                "Main chat".to_owned()
+            } else {
+                thread.title.clone()
+            };
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(format!("chat-{id}")))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(R_SM))
+                    .when(active, |d| d.bg(t.surface_2))
+                    .hover(|s| s.bg(t.surface_hover))
+                    .cursor_pointer()
+                    .text_size(px(TEXT_META))
+                    .text_color(if active { t.text } else { t.text_2 })
+                    .truncate()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.open_chat(&agent_id, Some(&id));
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+        Some(rows)
+    }
+
     pub fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let agents = self.state.filtered_agents();
         let channels = self.state.filtered_channels();
         let unread_total = self.state.needs_you_count();
-
-        let top_seg = nv_segmented_track(&t)
-            .child(
-                nv_segmented_option(
-                    "rail-tab-crew",
-                    "Crew",
-                    Some(IconName::Bot),
-                    self.state.rail_tab == RailTab::Crew,
-                    &t,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.rail_tab = RailTab::Crew;
-                    cx.notify();
-                })),
-            )
-            .child(
-                nv_segmented_option(
-                    "rail-tab-studio",
-                    "Studio",
-                    Some(IconName::Settings2),
-                    self.state.rail_tab == RailTab::Studio,
-                    &t,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.rail_tab = RailTab::Studio;
-                    cx.notify();
-                })),
-            );
 
         let search_row = div()
             .flex()
@@ -512,388 +451,181 @@ impl NomiBotApp {
 
         let mut list_content = div().flex().flex_col().gap(px(4.0)).py(px(8.0));
 
-        if self.state.rail_tab == RailTab::Crew {
-            let needs_agents: Vec<_> = agents
-                .iter()
-                .filter(|a| {
-                    a.pending_approvals > 0
-                        || matches!(
-                            a.phase,
-                            nomibot_core::AgentPhase::WaitingApproval
-                                | nomibot_core::AgentPhase::WaitingAnswer
-                        )
-                })
-                .cloned()
-                .collect();
-
-            if !needs_agents.is_empty() {
-                list_content = list_content.child(
-                    div()
-                        .px(px(6.0))
-                        .pt(px(2.0))
-                        .pb(px(4.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.text_3)
-                                .child("Needs you"),
-                        )
-                        .child(nv_badge(
-                            needs_agents.len().to_string(),
-                            NvBadgeTone::Warn,
-                            false,
-                            &t,
-                        )),
-                );
-                for a in needs_agents {
-                    let aid = a.agent.id.clone();
-                    let (shape, tone) = resolve_agent_look(&a.agent.id, &a.agent.avatar_seed);
-                    let active = self.state.active_page == NavPage::Chats
-                        && self.state.selected_agent_id == aid;
-                    list_content = list_content.child(
-                        nv_crew_row_shaped(
-                            SharedString::from(format!("need-{aid}")),
-                            a.agent.name.clone(),
-                            Some(role_tag(&a.agent)),
-                            a.agent.title.clone(),
-                            "Now",
-                            shape,
-                            tone,
-                            None,
-                            CrewRowStatus::NeedsYou,
-                            active,
-                            &t,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.selected_agent_id = aid.clone();
-                            this.state.selected_thread_id = None;
-                            this.state.active_page = NavPage::Chats;
-                            this.state.reset_chat_pagination();
-                            this.state.refresh_all();
-                            cx.notify();
-                        })),
-                    );
-                }
-            }
-
-            if !channels.is_empty() && self.state.crew_filter == CrewFilter::All {
-                list_content = list_content.child(
-                    div()
-                        .px(px(6.0))
-                        .pt(px(8.0))
-                        .pb(px(4.0))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.text_3)
-                        .child("Project rooms"),
-                );
-                for ch in channels {
-                    let cid = ch.id.clone();
-                    let active = self.state.active_page == NavPage::Channels
-                        && self.state.selected_channel_id.as_deref() == Some(cid.as_str());
-                    let member = |id: &String| {
-                        let everyone = self.state.overview.iter().flat_map(|o| &o.agents);
-                        everyone.map(|a| &a.agent).find(|a| &a.id == id)
-                    };
-                    let members: Vec<CrewId> = ch
-                        .member_agent_ids
-                        .iter()
-                        .filter_map(member)
-                        .map(|a| CrewId::from_agent(&a.id, &a.avatar_seed))
-                        .take(4)
-                        .collect();
-                    let lead = ch.owner_agent_id.as_ref().and_then(member);
-                    list_content = list_content.child(
-                        nv_crew_row(
-                            SharedString::from(format!("ch-{cid}")),
-                            ch.name.clone(),
-                            Some("Crew room"),
-                            format!(
-                                "Led by {}",
-                                lead.map_or("Nomi", |a| a.name.as_str())
-                            ),
-                            "",
-                            CrewId::Nomi,
-                            Some(&members),
-                            CrewRowStatus::None,
-                            active,
-                            &t,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.selected_channel_id = Some(cid.clone());
-                            this.state.active_page = NavPage::Channels;
-                            this.state.reset_chat_pagination();
-                            this.state.refresh_all();
-                            cx.notify();
-                        })),
-                    );
-                }
-            }
-
-            list_content = list_content.child(
-                div()
-                    .px(px(6.0))
-                    .pt(px(10.0))
-                    .pb(px(4.0))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.text_3)
-                    .child("Direct crew"),
-            );
-
-            for a in agents {
-                let aid = a.agent.id.clone();
-                let (shape, tone) = resolve_agent_look(&a.agent.id, &a.agent.avatar_seed);
-                let active = self.state.active_page == NavPage::Chats
-                    && self.state.selected_agent_id == aid;
-                let rt = runtime_label(a.agent.runtime_kind, a.agent.acp_flavor);
-                let status = if a.pending_approvals > 0
+        let needs_agents: Vec<_> = agents
+            .iter()
+            .filter(|a| {
+                a.pending_approvals > 0
                     || matches!(
                         a.phase,
                         nomibot_core::AgentPhase::WaitingApproval
                             | nomibot_core::AgentPhase::WaitingAnswer
-                    ) {
-                    CrewRowStatus::NeedsYou
-                } else if matches!(
-                    a.phase,
-                    nomibot_core::AgentPhase::Thinking
-                        | nomibot_core::AgentPhase::CallingTool
-                        | nomibot_core::AgentPhase::WritingReply
-                ) {
-                    CrewRowStatus::Working
-                } else if a.queued_count > 0 {
-                    CrewRowStatus::Unread(a.queued_count)
-                } else {
-                    CrewRowStatus::None
-                };
+                    )
+            })
+            .cloned()
+            .collect();
 
+        if !needs_agents.is_empty() {
+            list_content = list_content.child(
+                div()
+                    .px(px(6.0))
+                    .pt(px(2.0))
+                    .pb(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_3)
+                            .child("Needs you"),
+                    )
+                    .child(nv_badge(
+                        needs_agents.len().to_string(),
+                        NvBadgeTone::Warn,
+                        false,
+                        &t,
+                    )),
+            );
+            for a in needs_agents {
+                let aid = a.agent.id.clone();
+                let (shape, tone) = resolve_agent_look(&a.agent.id, &a.agent.avatar_seed);
+                let active = self.state.active_page == NavPage::Chats
+                    && self.state.selected_agent_id == aid;
                 list_content = list_content.child(
                     nv_crew_row_shaped(
-                        SharedString::from(format!("crew-{aid}")),
+                        SharedString::from(format!("need-{aid}")),
                         a.agent.name.clone(),
                         Some(role_tag(&a.agent)),
-                        format!("{rt} · {}", a.agent.model_id),
-                        phase_label(a.phase),
+                        a.agent.title.clone(),
+                        "Now",
                         shape,
                         tone,
                         None,
-                        status,
+                        CrewRowStatus::NeedsYou,
                         active,
                         &t,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.selected_agent_id = aid.clone();
-                        this.state.selected_thread_id = None;
-                        this.state.active_page = NavPage::Chats;
+                        this.state.open_chat(&aid, None);
+                        cx.notify();
+                    })),
+                );
+            }
+        }
+
+        if !channels.is_empty() && self.state.crew_filter == CrewFilter::All {
+            list_content = list_content.child(
+                div()
+                    .px(px(6.0))
+                    .pt(px(8.0))
+                    .pb(px(4.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text_3)
+                    .child("Crew rooms"),
+            );
+            for ch in channels {
+                let cid = ch.id.clone();
+                let active = self.state.active_page == NavPage::Channels
+                    && self.state.selected_channel_id.as_deref() == Some(cid.as_str());
+                let member = |id: &String| {
+                    let everyone = self.state.overview.iter().flat_map(|o| &o.agents);
+                    everyone.map(|a| &a.agent).find(|a| &a.id == id)
+                };
+                let members: Vec<CrewId> = ch
+                    .member_agent_ids
+                    .iter()
+                    .filter_map(member)
+                    .map(|a| CrewId::from_agent(&a.id, &a.avatar_seed))
+                    .take(4)
+                    .collect();
+                let lead = ch.owner_agent_id.as_ref().and_then(member);
+                list_content = list_content.child(
+                    nv_crew_row(
+                        SharedString::from(format!("ch-{cid}")),
+                        ch.name.clone(),
+                        Some("Crew room"),
+                        format!(
+                            "Led by {}",
+                            lead.map_or("Nomi", |a| a.name.as_str())
+                        ),
+                        "",
+                        CrewId::Nomi,
+                        Some(&members),
+                        CrewRowStatus::None,
+                        active,
+                        &t,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.selected_channel_id = Some(cid.clone());
+                        this.state.active_page = NavPage::Channels;
                         this.state.reset_chat_pagination();
                         this.state.refresh_all();
                         cx.notify();
                     })),
                 );
             }
-        } else {
-            let studio_filters = [
-                (StudioFilter::All, "All"),
-                (StudioFilter::Video, "Video"),
-                (StudioFilter::Presentation, "Deck"),
-                (StudioFilter::Code, "Code"),
-            ];
-            let mut filter_row = div().flex().items_center().gap(px(4.0)).pb(px(4.0));
-            for (flt, label) in studio_filters {
-                let active = self.state.studio_filter == flt;
-                filter_row = filter_row.child(
-                    div()
-                        .id(SharedString::from(format!("studio-flt-{label}")))
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(R_SM))
-                        .bg(if active {
-                            t.surface_2
-                        } else {
-                            gpui::rgba(0x00000000).into()
-                        })
-                        .hover(|s| s.bg(t.surface_hover))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.studio_filter = flt;
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if active { t.text } else { t.text_3 })
-                                .child(label),
-                        ),
-                );
-            }
-            list_content = list_content.child(filter_row);
+        }
 
-            let new_row = div()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .pb(px(6.0))
-                .child(
-                    nv_button(
-                        "studio-new-video",
-                        "Video",
-                        NvButtonVariant::Secondary,
-                        NvButtonSize::Sm,
-                        Some(IconName::Plus),
-                        None,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state
-                            .create_studio_project(StudioProjectKind::Video, "");
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    nv_button(
-                        "studio-new-deck",
-                        "Deck",
-                        NvButtonVariant::Secondary,
-                        NvButtonSize::Sm,
-                        Some(IconName::Plus),
-                        None,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state
-                            .create_studio_project(StudioProjectKind::Presentation, "");
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    nv_button(
-                        "studio-new-code",
-                        "Code",
-                        NvButtonVariant::Secondary,
-                        NvButtonSize::Sm,
-                        Some(IconName::Plus),
-                        None,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state
-                            .create_studio_project(StudioProjectKind::Code, "");
-                        cx.notify();
-                    })),
-                );
-            list_content = list_content.child(new_row);
+        list_content = list_content.child(
+            div()
+                .px(px(6.0))
+                .pt(px(10.0))
+                .pb(px(4.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text_3)
+                .child("Direct crew"),
+        );
 
-            if self.state.studio_projects.is_empty() {
-                list_content = list_content.child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(8.0))
-                        .text_size(px(TEXT_META))
-                        .text_color(t.text_3)
-                        .child("Nothing here yet. Choose Video, Deck, or Code to start."),
-                );
-            }
-            for proj in self.state.filtered_studio_projects() {
-                let pid = proj.id.clone();
-                let active = self.state.active_page == NavPage::Chats
-                    && self.state.selected_studio_project_id.as_deref() == Some(pid.as_str());
-                let (icon, badge_tone) = match proj.kind {
-                    StudioProjectKind::Video => (IconName::GalleryVerticalEnd, NvBadgeTone::Violet),
-                    StudioProjectKind::Presentation => (IconName::LayoutDashboard, NvBadgeTone::Warn),
-                    StudioProjectKind::Code => (IconName::SquareTerminal, NvBadgeTone::Accent),
-                };
-                list_content = list_content.child(
-                    div()
-                        .id(SharedString::from(format!("studio-proj-{pid}")))
-                        .px(px(10.0))
-                        .py(px(9.0))
-                        .rounded(px(10.0))
-                        .bg(if active {
-                            t.surface
-                        } else {
-                            gpui::rgba(0x00000000).into()
-                        })
-                        .border_1()
-                        .border_color(if active {
-                            t.border
-                        } else {
-                            gpui::rgba(0x00000000).into()
-                        })
-                        .hover(|s| s.bg(t.surface_hover))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.open_studio_project(&pid);
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w(px(30.0))
-                                .h(px(30.0))
-                                .rounded(px(8.0))
-                                .bg(t.surface_2)
-                                .border_1()
-                                .border_color(t.border)
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    Icon::new(icon)
-                                        .size(px(15.0))
-                                        .text_color(if active { t.accent_text } else { t.text_2 }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(t.text)
-                                                .truncate()
-                                                .child(proj.title),
-                                        )
-                                        .child(nv_badge(
-                                            proj.kind.label(),
-                                            badge_tone,
-                                            false,
-                                            &t,
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(t.text_3)
-                                        .truncate()
-                                        .child(proj.subtitle),
-                                ),
-                        ),
-                );
-            }
+        for a in agents {
+            let chats = self.chat_rows(&a.agent.id, &t, cx);
+            let aid = a.agent.id.clone();
+            let (shape, tone) = resolve_agent_look(&a.agent.id, &a.agent.avatar_seed);
+            let active = self.state.active_page == NavPage::Chats
+                && self.state.selected_agent_id == aid;
+            let rt = runtime_label(a.agent.runtime_kind, a.agent.acp_flavor);
+            let status = if a.pending_approvals > 0
+                || matches!(
+                    a.phase,
+                    nomibot_core::AgentPhase::WaitingApproval
+                        | nomibot_core::AgentPhase::WaitingAnswer
+                ) {
+                CrewRowStatus::NeedsYou
+            } else if matches!(
+                a.phase,
+                nomibot_core::AgentPhase::Thinking
+                    | nomibot_core::AgentPhase::CallingTool
+                    | nomibot_core::AgentPhase::WritingReply
+            ) {
+                CrewRowStatus::Working
+            } else if a.queued_count > 0 {
+                CrewRowStatus::Unread(a.queued_count)
+            } else {
+                CrewRowStatus::None
+            };
+
+            list_content = list_content.child(
+                nv_crew_row_shaped(
+                    SharedString::from(format!("crew-{aid}")),
+                    a.agent.name.clone(),
+                    Some(role_tag(&a.agent)),
+                    format!("{rt} · {}", a.agent.model_id),
+                    phase_label(a.phase),
+                    shape,
+                    tone,
+                    None,
+                    status,
+                    active,
+                    &t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.open_chat(&aid, None);
+                    cx.notify();
+                })),
+            );
+            list_content = list_content.children(chats);
         }
 
         let agent_count = self
@@ -931,9 +663,8 @@ impl NomiBotApp {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(top_seg)
             .child(search_row)
-            .when(self.state.rail_tab == RailTab::Crew, |d| d.child(filter_tabs))
+            .child(filter_tabs)
             .child(
                 div()
                     .flex_1()

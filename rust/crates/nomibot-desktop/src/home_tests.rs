@@ -29,7 +29,6 @@ fn finish(app: &mut DesktopAppState) {
 fn the_app_opens_on_home_without_pretend_work() {
     let app = DesktopAppState::boot_for_test();
     assert_eq!(app.active_page, NavPage::Home);
-    assert!(app.studio_projects.is_empty());
     assert!(app.home.is_empty());
     let console: String = app.console_logs.iter().map(|l| l.text.clone()).collect();
     assert!(!console.contains("passed") && !console.contains("large-video"));

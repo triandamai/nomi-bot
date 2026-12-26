@@ -355,6 +355,26 @@ impl Storage {
         })
     }
 
+    /// Older apps kept Studio chats without listing them, so a restart hid them. This lists them
+    /// again under the crew member they were with, named after the first message.
+    pub fn recover_studio_chats(&self) -> Result<(), CoreError> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO threads (id, agent_id, title, is_main, created_at_ms, updated_at_ms)
+                 SELECT m.thread_id, m.conversation_id,
+                        COALESCE((SELECT substr(trim(replace(u.text, char(10), ' ')), 1, 60) FROM messages u
+                                  WHERE u.thread_id = m.thread_id AND u.role = 'user'
+                                  ORDER BY u.created_at_ms LIMIT 1), 'Studio chat'),
+                        0, MIN(m.created_at_ms), MAX(m.created_at_ms)
+                 FROM messages m WHERE m.thread_id LIKE 'studio-%'
+                 GROUP BY m.thread_id, m.conversation_id",
+                [],
+            )
+            .map_err(|e| CoreError::runtime(format!("Could not recover chats: {e}"), false))?;
+            Ok(())
+        })
+    }
+
     pub fn list_threads(&self, agent_id: &str) -> Result<Vec<ThreadSummary>, CoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn
