@@ -6,11 +6,24 @@ fn app_with(kind: ProjectKind, replies: &[&str]) -> DesktopAppState {
     app.open_new_project();
     // Keeps the folder with the test's own data instead of the real home folder.
     app.new_project.parent = None;
-    app.new_project.kind = kind;
-    let job = app.start_new_project("Coffee Catch", "Catch beans").unwrap();
+    app.new_project.kind = Some(kind);
+    let job = app.start_new_project("Coffee Catch", "").unwrap();
     let result = app.runtime.block_on(job).unwrap();
     assert!(app.finish_new_project(result));
     app
+}
+
+impl DesktopAppState {
+    /// A plan that waits, like one a person is changing.
+    fn plan_first(&mut self, text: &str) -> bool {
+        let project_id = self.organization.project_id.clone().unwrap();
+        let instruction = text.into();
+        self.dispatch(Command::ProposeWork {
+            project_id,
+            instruction,
+        })
+        .is_ok()
+    }
 }
 
 fn work(app: &mut DesktopAppState) {
@@ -31,38 +44,52 @@ fn status(app: &DesktopAppState) -> TaskStatus {
 }
 
 #[test]
-fn a_request_becomes_a_plan_in_the_chat_that_a_person_starts() {
+fn a_request_puts_the_crew_to_work_without_another_press() {
     let mut app = app_with(ProjectKind::Game, &["Built.", "Tested.", "Good."]);
     assert_eq!(app.active_page, NavPage::Project);
     assert!(app.workspace.plans.is_empty());
     assert!(!app.ask_project("  "));
     assert!(app.ask_project("Make the cup bigger"));
 
-    let plan = app.open_draft().unwrap().clone();
+    let plan = app.workspace.plans[0].clone();
     assert_eq!(plan.plan.description, "Make the cup bigger");
-    assert_eq!(plan_action(plan.plan.status), Some(PlanAction::Start));
-    work(&mut app);
-    assert_eq!(status(&app), TaskStatus::Pending);
-
-    assert!(app.act_on_plan(&plan.plan.id, PlanAction::Start));
+    assert_eq!(plan.plan.status, TaskStatus::InProgress);
     assert!(app.open_draft().is_none());
+    // A second request comes after the first, as in any chat, and waits for it.
+    assert!(app.ask_project("Add sounds"));
+    let second = app.workspace.plans[1].plan.clone();
+    assert_eq!(second.description, "Add sounds");
+    assert!(app.waits_its_turn(&second.id) && !app.waits_its_turn(&plan.plan.id));
+
     work(&mut app);
-    assert_eq!(status(&app), TaskStatus::Succeeded);
+    assert_eq!(app.workspace.plans[0].plan.status, TaskStatus::Succeeded);
+    assert!(!app.waits_its_turn(&second.id));
     let answers: Vec<_> = app.workspace.plans[0]
         .steps
         .iter()
         .filter_map(|s| s.result.as_deref())
         .collect();
     assert_eq!(answers, ["Built.", "Tested.", "Good."]);
-    // A second request comes after the first, as in any chat.
-    assert!(app.ask_project("Add sounds"));
-    assert_eq!(app.workspace.plans[1].plan.description, "Add sounds");
+}
+
+#[test]
+fn a_plan_a_person_changes_still_waits_for_start() {
+    let mut app = app_with(ProjectKind::Game, &["Built.", "Tested.", "Good."]);
+    assert!(app.plan_first("Make the cup bigger"));
+    let plan = app.open_draft().unwrap().clone();
+    assert_eq!(plan_action(plan.plan.status), Some(PlanAction::Start));
+    work(&mut app);
+    assert_eq!(status(&app), TaskStatus::Pending);
+    assert!(app.act_on_plan(&plan.plan.id, PlanAction::Start));
+    assert!(app.open_draft().is_none());
+    work(&mut app);
+    assert_eq!(status(&app), TaskStatus::Succeeded);
 }
 
 #[test]
 fn steps_can_be_removed_and_added_before_the_start() {
     let mut app = app_with(ProjectKind::Game, &[]);
-    app.ask_project("A game");
+    app.plan_first("A game");
     let id = app.open_draft().unwrap().plan.id.clone();
     assert!(app.remove_plan_step(&id, 2));
     assert!(!app.add_plan_step(&id, " "));
@@ -80,7 +107,7 @@ fn steps_can_be_removed_and_added_before_the_start() {
 #[test]
 fn stopped_and_failed_work_can_continue_from_the_chat() {
     let mut app = app_with(ProjectKind::Game, &["Built."]);
-    app.ask_project("A game");
+    app.plan_first("A game");
     let id = app.open_draft().unwrap().plan.id.clone();
     app.act_on_plan(&id, PlanAction::Start);
     assert!(app.act_on_plan(&id, PlanAction::Stop));
@@ -131,8 +158,6 @@ fn the_newest_result_opens_by_itself_but_a_choice_is_kept() {
         &["direction", "# Draft", "review", "# Final"],
     );
     assert!(app.ask_project("Announce the latte"));
-    let id = app.open_draft().unwrap().plan.id.clone();
-    app.act_on_plan(&id, PlanAction::Start);
     work(&mut app);
     assert_eq!(status(&app), TaskStatus::Succeeded);
     let open = app.organization.artifact.as_ref().unwrap();
@@ -151,8 +176,6 @@ fn asking_for_changes_to_a_file_stays_in_the_project() {
         &["direction", "# Draft", "review", "# Final"],
     );
     app.ask_project("Announce the latte");
-    let id = app.open_draft().unwrap().plan.id.clone();
-    app.act_on_plan(&id, PlanAction::Start);
     work(&mut app);
     let artifact_id = app.organization.artifact.as_ref().unwrap().artifact.id.clone();
     app.organization.dialog = Some(OrganizationDialog::RequestChanges { artifact_id });
@@ -348,22 +371,55 @@ fn waiting_for_review() -> DesktopAppState {
         &["direction", "# Draft", "review", "# Final", "# Shorter"],
     );
     assert!(app.ask_project("Announce the latte"));
-    let id = app.open_draft().unwrap().plan.id.clone();
-    app.act_on_plan(&id, PlanAction::Start);
     work(&mut app);
     app
 }
 
 #[test]
-fn a_finished_result_is_approved_in_the_chat() {
+fn a_finished_result_is_ready_and_saving_it_is_the_approval() {
     let mut app = waiting_for_review();
-    assert_eq!(app.result_status(), Some(ResultStatus::WaitingForYou));
-    let decisions = app.project_decisions();
-    assert_eq!(decisions.len(), 1);
-    assert!(app.decide(&decisions[0], true));
-    assert!(app.project_decisions().is_empty());
     assert_eq!(app.result_status(), Some(ResultStatus::Done));
+    assert!(app.open_questions().is_empty());
+    // The engine still keeps files nobody agreed to from leaving.
+    assert!(app.export_open_artifact().is_none());
+    let (name, content) = app.save_open_artifact().unwrap();
+    assert!(name.ends_with(".md") && content.starts_with(b"# Final"));
+    assert!(app.project_decisions().is_empty());
+    assert!(app.save_open_artifact().is_some());
     assert_eq!(app.active_page, NavPage::Project);
+}
+
+#[test]
+fn using_a_tool_with_reach_is_still_asked() {
+    let mut app = waiting_for_review();
+    let project_id = app.organization.project_id.clone().unwrap();
+    let tool = PendingDecision {
+        project_id,
+        title: "npm test".into(),
+        requested_at_ms: 1,
+        kind: DecisionKind::Tool {
+            request_id: "r".into(),
+            tool_name: "run_command".into(),
+        },
+    };
+    let overview = app.organization.overview.as_mut().unwrap();
+    overview.decisions.push(tool.clone());
+    assert_eq!(app.open_questions(), [tool]);
+    assert_eq!(app.result_status(), Some(ResultStatus::WaitingForYou));
+}
+
+#[test]
+fn a_message_about_a_finished_file_makes_its_next_version() {
+    let mut app = waiting_for_review();
+    let before = app.organization.artifact.as_ref().unwrap().artifact.clone();
+    assert!(app.ask_project("Make it shorter"));
+    // The version it replaces no longer waits for an answer.
+    assert!(app.project_decisions().is_empty());
+    work(&mut app);
+    let after = &app.organization.artifact.as_ref().unwrap();
+    assert_eq!(after.artifact.id, before.id);
+    assert_eq!(after.artifact.current_version, before.current_version + 1);
+    assert!(after.preview.excerpt.as_ref().unwrap().contains("Shorter"));
 }
 
 #[test]
@@ -388,7 +444,7 @@ fn asking_for_changes_happens_in_the_chat_and_settles_the_review() {
 #[test]
 fn changes_to_a_plan_can_be_undone() {
     let mut app = app_with(ProjectKind::Game, &[]);
-    app.ask_project("A game");
+    app.plan_first("A game");
     let id = app.open_draft().unwrap().plan.id.clone();
     assert!(!app.can_undo_plan(&id));
     app.remove_plan_step(&id, 0);
@@ -409,7 +465,7 @@ fn changes_to_a_plan_can_be_undone() {
 #[test]
 fn a_stopped_plan_says_which_steps_never_began_and_can_be_changed() {
     let mut app = app_with(ProjectKind::Game, &["Built."]);
-    app.ask_project("A game");
+    app.plan_first("A game");
     let id = app.open_draft().unwrap().plan.id.clone();
     app.act_on_plan(&id, PlanAction::Start);
     assert_eq!(app.result_status(), Some(ResultStatus::Working));
@@ -422,10 +478,13 @@ fn a_stopped_plan_says_which_steps_never_began_and_can_be_changed() {
     assert_eq!(app.result_status(), Some(ResultStatus::Stopped));
 
     // A started plan stays as it was, so changing it makes a new one that waits.
-    assert!(app.copy_plan(&id));
+    assert!(app.copy_plan(&id, false));
     assert_eq!(app.workspace.plans.len(), 2);
     assert_eq!(app.open_draft().unwrap().steps.len(), 3);
     assert_eq!(app.open_draft().unwrap().plan.description, "A game");
+    // Doing the same again needs no second press.
+    assert!(app.copy_plan(&id, true));
+    assert_eq!(status(&app), TaskStatus::InProgress);
 }
 
 #[test]
@@ -448,7 +507,7 @@ fn a_member_is_only_given_a_role_that_is_known() {
 #[test]
 fn a_plan_of_one_step_does_not_repeat_the_request() {
     let mut app = app_with(ProjectKind::Game, &[]);
-    app.ask_project("A game about beans");
+    app.plan_first("A game about beans");
     let mut plan = app.open_draft().unwrap().clone();
     assert_eq!(step_title(&plan, &plan.steps[0]), "Build it");
     plan.steps.truncate(1);

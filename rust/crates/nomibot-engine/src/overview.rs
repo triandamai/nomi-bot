@@ -267,17 +267,32 @@ impl NomiBotEngine {
                 return Ok((!plan.steps.is_empty()).then_some(plan));
             }
         };
-        let is_first = self.storage.list_tasks(project_id)?.is_empty();
-        if is_first && crew.contains_key("creative-director") {
+        if !crew.contains_key("creative-director") {
+            return Ok(None);
+        }
+        let owner = self.storage.local_actor_id()?.unwrap_or_default();
+        let member = ParticipantKind::OrganizationMember;
+        let made = self
+            .storage
+            .list_project_artifacts(project_id, &owner, member)?
+            .into_iter()
+            .filter(|artifact| artifact.kind == file)
+            .max_by_key(|artifact| artifact.updated_at_ms);
+        let Some(made) = made else {
             return self
                 .studio_plan(project_id, file, title, instruction)
                 .map(Some);
+        };
+        // Naming another kind of file asks for a new one. Anything else is about this one.
+        if requested_kind(instruction).is_some_and(|kind| kind != file) {
+            return Ok(None);
         }
-        Ok(None)
+        let (_, plan) = self.revision_plan(&made.id, &owner, member, instruction)?;
+        Ok(Some(plan))
     }
 
-    /// Turns a plain request into a plan: a named agent first, then a Studio production,
-    /// then the usual steps for the project's type, then the project's main agent.
+    /// Turns a plain request into a plan: a named agent first, then what the project's type calls
+    /// for, then a Studio production, then the project's main agent.
     pub(crate) fn assignment_plan(
         &self,
         project_id: &str,
@@ -309,14 +324,14 @@ impl NomiBotEngine {
             // "@Video Producer" must not go to an agent called "Video".
             .max_by_key(|(_, agent)| agent.name.len());
         if named.is_none() {
+            if let Some(plan) = self.kind_plan(project_id, &title, instruction)? {
+                return Ok(plan);
+            }
             if let Some(kind) = requested_kind(instruction) {
                 let has_studio = agents.iter().any(|(role, _)| role == "creative-director");
                 if has_studio {
                     return self.studio_plan(project_id, kind, &title, instruction);
                 }
-            }
-            if let Some(plan) = self.kind_plan(project_id, &title, instruction)? {
-                return Ok(plan);
             }
         }
         let (_, agent) = named

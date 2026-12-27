@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Accepted. ADR 0029 replaces waiting for Start and approving files in the chat.
 
 ## Context
 

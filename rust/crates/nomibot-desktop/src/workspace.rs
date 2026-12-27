@@ -301,7 +301,7 @@ impl DesktopAppState {
         true
     }
 
-    /// Asks for something in the open project. Nothing runs until the plan is started.
+    /// Asks for something in the open project. The crew starts at once.
     pub fn ask_project(&mut self, text: &str) -> bool {
         let Some(project_id) = self.organization.project_id.clone() else {
             return false;
@@ -309,11 +309,57 @@ impl DesktopAppState {
         if text.trim().is_empty() {
             return false;
         }
-        self.dispatch(Command::ProposeWork {
+        let asked = self.dispatch(Command::AssignWork {
             project_id,
             instruction: text.trim().into(),
+        });
+        let Ok(CommandOutcome {
+            result: CommandResult::Created { id },
+            ..
+        }) = asked
+        else {
+            return false;
+        };
+        self.settle_replaced_reviews(&id);
+        true
+    }
+
+    /// A version that is being replaced no longer waits for an answer.
+    fn settle_replaced_reviews(&mut self, plan_id: &str) {
+        let plan = self.workspace.plans.iter().find(|p| p.plan.id == plan_id);
+        let replaced: Vec<String> = plan
+            .iter()
+            .flat_map(|plan| &plan.steps)
+            .filter_map(|step| step.deliverable.as_ref()?.spec.revises_artifact_id.clone())
+            .collect();
+        for id in replaced {
+            if let Some(review) = self.review_of(&id) {
+                self.decide(&review, false);
+            }
+        }
+    }
+
+    fn review_of(&self, id: &str) -> Option<PendingDecision> {
+        self.project_decisions().into_iter().find(|decision| {
+            matches!(&decision.kind, DecisionKind::Artifact { artifact_id, .. } if artifact_id == id)
         })
-        .is_ok()
+    }
+
+    /// Saving a file is the person's own decision to use it, so it needs no other press.
+    pub fn save_open_artifact(&mut self) -> Option<(String, Vec<u8>)> {
+        let open = self.organization.artifact.as_ref()?.artifact.id.clone();
+        if let Some(review) = self.review_of(&open) {
+            self.decide(&review, true);
+        }
+        self.export_open_artifact()
+    }
+
+    /// Requests in one folder take turns, so nobody overwrites someone else's work.
+    pub fn waits_its_turn(&self, plan_id: &str) -> bool {
+        let started = |plan: &&PlanDetail| plan.plan.status == TaskStatus::InProgress;
+        let first = self.workspace.plans.iter().find(started);
+        let this = self.workspace.plans.iter().find(|p| p.plan.id == plan_id);
+        this.filter(started).is_some() && first.is_some_and(|first| first.plan.id != plan_id)
     }
 
     /// Gives a project made before folders existed the chosen folder, or a new one.
@@ -402,8 +448,8 @@ impl DesktopAppState {
         undone
     }
 
-    /// Makes the same plan again and waits, so it can be changed or simply repeated.
-    pub fn copy_plan(&mut self, plan_id: &str) -> bool {
+    /// Makes the same plan again. It waits when a person wants to change it first.
+    pub fn copy_plan(&mut self, plan_id: &str, start: bool) -> bool {
         let Some(project_id) = self.organization.project_id.clone() else {
             return false;
         };
@@ -414,7 +460,7 @@ impl DesktopAppState {
         self.dispatch(Command::CreateTaskPlan {
             project_id,
             plan,
-            start: false,
+            start,
         })
         .is_ok()
     }
@@ -430,19 +476,16 @@ impl DesktopAppState {
             .collect()
     }
 
-    /// The same, without the one whose changes are being written right now.
+    /// What the crew cannot go on without. A finished file is no question: it can be saved, or
+    /// changed with a message.
     pub fn open_questions(&self) -> Vec<PendingDecision> {
-        let changing = self.workspace.changing.as_ref();
         let mut open = self.project_decisions();
-        open.retain(|decision| {
-            !matches!(&decision.kind, DecisionKind::Artifact { artifact_id, .. }
-                if changing == Some(artifact_id))
-        });
+        open.retain(|decision| !matches!(decision.kind, DecisionKind::Artifact { .. }));
         open
     }
 
     pub fn result_status(&self) -> Option<ResultStatus> {
-        if !self.project_decisions().is_empty() {
+        if !self.open_questions().is_empty() {
             return Some(ResultStatus::WaitingForYou);
         }
         // A new plan that waits does not change what the last work came to.
@@ -464,9 +507,7 @@ impl DesktopAppState {
         if text.trim().is_empty() {
             return false;
         }
-        let review = self.project_decisions().into_iter().find(|decision| {
-            matches!(&decision.kind, DecisionKind::Artifact { artifact_id: id, .. } if *id == artifact_id)
-        });
+        let review = self.review_of(&artifact_id);
         if !self.request_changes(&artifact_id, text) {
             return false;
         }

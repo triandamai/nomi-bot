@@ -244,3 +244,13 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Looked at:** the Files tab of such a project in the light theme.
 - **Not verified:** the system's folder window by hand.
 - **Checks after the final edit:** `rust/`: 336 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## One message starts the work
+
+- **Why:** the owner found the flow had too many clicks and approvals.
+- **Design:** ADR 0029, tasks P10.20 to P10.22.
+- **Tests:** eight engine tests in `begin_project_tests.rs`, plus core, command-line, state, and window tests. Most were written before the code and could not compile without it. The tests for taking turns and for changing the same file were also seen failing with that code switched off.
+- **Changed tests, because the owner asked for this behavior:** a request now starts at once instead of waiting; a finished file is no longer asked about in the chat or on Home; a request without a name is enough to make a project. Plans that wait are still tested through "Change the plan".
+- **Looked at:** the start page with its choices, a queue of two requests, a question about a command, and finished slides, in pictures of the real app with sample data.
+- **Not verified:** a run with a real Claude Code, Codex, or Gemini account, so saving files with the new launch options is untested in practice. Windows and Linux.
+- **Checks after the final edit:** `rust/`: 295 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

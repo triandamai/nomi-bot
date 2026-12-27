@@ -14,6 +14,7 @@ mod reference;
 mod studio;
 
 pub use crew::base_name;
+pub use projects::{ProjectRequest, StartedProject};
 pub use project_run::{is_local_address, ProjectRun, RunState, RunTarget};
 
 use async_trait::async_trait;

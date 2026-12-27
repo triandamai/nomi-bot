@@ -1,6 +1,6 @@
 //! What people see about an organization's work, and how plain requests become work.
 
-use crate::model::{Artifact, ArtifactKind, Project, Task};
+use crate::model::{Artifact, ArtifactKind, Project, ProjectKind, Task};
 use crate::plan::{DeliverableSpec, TaskDeliverable, TaskPlanDraft, TaskPlanStep};
 use crate::snapshot::ExecutionAttemptView;
 use serde::{Deserialize, Serialize};
@@ -188,4 +188,88 @@ pub fn requested_kind(instruction: &str) -> Option<ArtifactKind> {
             .find(|(_, names)| names.contains(&word.as_str()))
             .map(|(kind, _)| *kind)
     })
+}
+
+/// The type of project a request describes, judged by its own words. Nothing when they do not say.
+pub fn project_kind_for(request: &str) -> Option<ProjectKind> {
+    use ProjectKind::*;
+    #[rustfmt::skip]
+    const NAMES: [(ProjectKind, &[&str]); 8] = [
+        (Game, &["game", "games", "gim", "permainan"]),
+        (Website, &["website", "websites", "webpage", "homepage", "landing", "site", "web", "situs"]),
+        (App, &["app", "apps", "application", "aplikasi", "dashboard"]),
+        (Software, &["software", "program", "script", "python", "javascript", "rust", "api", "cli", "library", "backend", "database", "bot", "plugin"]),
+        (Presentation, &["presentation", "presentations", "presentasi", "deck", "slides", "slide", "slideshow", "pitch"]),
+        (Video, &["video", "videos", "trailer", "film", "animation", "animasi"]),
+        (Design, &["logo", "logos", "poster", "banner", "illustration", "ilustrasi", "image", "images", "gambar", "icon", "flyer"]),
+        (Document, &["document", "dokumen", "article", "artikel", "report", "laporan", "proposal", "newsletter", "letter", "surat", "essay", "blog", "announcement", "pengumuman", "resume"]),
+    ];
+    /// What people do, used only when they name nothing.
+    #[rustfmt::skip]
+    const VERBS: [(ProjectKind, &[&str]); 3] = [
+        (Design, &["design", "draw", "desain", "gambarkan"]),
+        (Document, &["write", "tulis", "tuliskan", "summarize"]),
+        (Software, &["code", "refactor", "debug"]),
+    ];
+    let words: Vec<String> = request
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if words
+        .windows(2)
+        .any(|pair| pair[0] == "video" && pair[1].trim_end_matches('s') == "game")
+    {
+        return Some(Game);
+    }
+    // The first thing mentioned is the one being asked for.
+    let first = |list: &[(ProjectKind, &[&str])]| {
+        words.iter().find_map(|word| {
+            list.iter()
+                .find(|(_, names)| names.contains(&word.as_str()))
+                .map(|(kind, _)| *kind)
+        })
+    };
+    first(&NAMES).or_else(|| first(&VERBS))
+}
+
+/// A short name for a project, taken from what was asked for.
+pub fn project_title(request: &str) -> String {
+    const MAX_WORDS: usize = 6;
+    const MAX_CHARS: usize = 60;
+    #[rustfmt::skip]
+    const OPENING: [&str; 32] = [
+        "please", "hi", "hello", "can", "could", "you", "i", "we", "want", "need", "would", "like",
+        "to", "help", "me", "us", "build", "make", "create", "design", "write", "a", "an", "the",
+        "tolong", "buat", "buatkan", "bikin", "bikinkan", "saya", "mau", "ingin",
+    ];
+    const DETAILS: [&str; 6] = ["where", "that", "which", "with", "yang", "dengan"];
+    let line = request.trim().lines().next().unwrap_or_default();
+    let bare = |word: &str| -> String {
+        word.trim_matches(|c: char| !c.is_alphanumeric()).to_owned()
+    };
+    let mut words: Vec<String> = Vec::new();
+    for word in line.split_whitespace() {
+        let clean = bare(word);
+        let lower = clean.to_lowercase();
+        if clean.is_empty() || (words.is_empty() && OPENING.contains(&lower.as_str())) {
+            continue;
+        }
+        if !words.is_empty() && DETAILS.contains(&lower.as_str()) {
+            break;
+        }
+        words.push(clean);
+        if words.len() == MAX_WORDS || word.ends_with(['.', ',', ';', ':', '!', '?']) {
+            break;
+        }
+    }
+    if words.is_empty() {
+        words.extend(line.split_whitespace().map(bare).find(|w| !w.is_empty()));
+    }
+    let title: String = words.join(" ").chars().take(MAX_CHARS).collect();
+    let mut letters = title.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).take(MAX_CHARS).collect(),
+        None => "New project".into(),
+    }
 }

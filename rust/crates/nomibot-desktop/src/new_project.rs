@@ -1,15 +1,17 @@
-//! Making a project: what kind it is, what it should be, and where its files live.
+//! Making a project from one request. Its type, name, and folder choose themselves unless a person
+//! wants something else.
 
-use crate::new_crew::Creation;
 use crate::state::{DesktopAppState, NavPage};
 use nomibot_core::*;
+use nomibot_engine::{ProjectRequest, StartedProject};
 use std::path::{Path, PathBuf};
+use tokio::task::JoinHandle;
 
 pub const CODE_KINDS: [(ProjectKind, &str); 4] = [
     (ProjectKind::Game, "Game"),
     (ProjectKind::App, "App"),
     (ProjectKind::Website, "Website"),
-    (ProjectKind::Software, "Something else"),
+    (ProjectKind::Software, "Other code"),
 ];
 
 pub const CREATIVE_KINDS: [(ProjectKind, &str); 4] = [
@@ -26,8 +28,19 @@ pub enum FilesFrom {
     Repository,
 }
 
+/// Which optional choice is open under the message box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartChoice {
+    Kind,
+    Folder,
+}
+
+pub type Beginning = JoinHandle<Result<StartedProject, CoreError>>;
+
 pub struct NewProjectState {
-    pub kind: ProjectKind,
+    /// Chosen from the request when a person leaves it.
+    pub kind: Option<ProjectKind>,
+    pub open: Option<StartChoice>,
     pub files: FilesFrom,
     pub repository: String,
     /// Copying a repository can take minutes.
@@ -40,7 +53,8 @@ pub struct NewProjectState {
 impl Default for NewProjectState {
     fn default() -> Self {
         Self {
-            kind: ProjectKind::Game,
+            kind: None,
+            open: None,
             files: FilesFrom::NewFolder,
             repository: String::new(),
             creating: false,
@@ -83,13 +97,13 @@ impl DesktopAppState {
     }
 
     /// Starts creating in the background. Says what is missing when it can't.
-    pub fn start_new_project(&mut self, name: &str, about: &str) -> Option<Creation> {
+    pub fn start_new_project(&mut self, name: &str, about: &str) -> Option<Beginning> {
         let form = &self.new_project;
         if form.creating {
             return None;
         }
         let missing = match form.files {
-            _ if name.trim().is_empty() => Some("Give your project a name."),
+            _ if name.trim().is_empty() && about.trim().is_empty() => Some("Say what you need first."),
             FilesFrom::ExistingFolder if form.existing.is_none() => Some("Choose a folder first."),
             FilesFrom::Repository if form.repository.trim().is_empty() => {
                 Some("Paste the address of your repository.")
@@ -126,38 +140,37 @@ impl DesktopAppState {
                 _ => return None,
             },
         };
-        let envelope = self.envelope(Command::StartProject {
-            draft: ProjectDraft {
-                organization_id,
-                department_id: None,
-                name: name.trim().into(),
-                description: about.trim().into(),
-                kind: Some(kind),
-                folder,
-            },
-        });
+        let ask = ProjectRequest {
+            organization_id,
+            name: name.trim().into(),
+            request: about.trim().into(),
+            kind,
+            folder,
+        };
         let engine = self.engine.clone();
         self.new_project.creating = true;
         self.status_banner = None;
         Some(
             self.runtime
-                .spawn(async move { engine.dispatch_command(envelope).await }),
+                .spawn(async move { engine.begin_project(ask).await }),
         )
     }
 
     /// Opens the finished project where its work starts. Returns whether it is now on screen.
-    pub fn finish_new_project(&mut self, result: Result<CommandOutcome, CoreError>) -> bool {
+    pub fn finish_new_project(&mut self, result: Result<StartedProject, CoreError>) -> bool {
         self.new_project.creating = false;
         self.settle(&result);
-        let Ok(CommandOutcome {
-            result: CommandResult::Created { id },
-            ..
+        let Ok(StartedProject {
+            project_id: id,
+            problem,
         }) = result
         else {
             return false;
         };
         self.new_project = NewProjectState::default();
         self.toast_message = Some("Project created".into());
+        let problem = problem.map(|error| error.user_message().to_owned());
+        self.status_banner = problem.clone();
         // Someone who moved on to another page stays there.
         if self.active_page != NavPage::NewProject {
             return false;
@@ -175,6 +188,7 @@ impl DesktopAppState {
             _ => None,
         };
         self.open_project(&id);
+        self.status_banner = problem;
         true
     }
 }

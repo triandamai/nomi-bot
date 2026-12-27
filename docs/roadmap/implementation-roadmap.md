@@ -186,6 +186,9 @@ Matching the updated design (desktop):
 
 - [x] P10.15 Rebuild the project page to the design: two panels, a readable request, step states, approval and changes in the chat, undoing plan changes, what to do next, a list of slides.
 - [x] P10.16 Let a person choose a folder for a project made before projects had one.
+- [x] P10.20 Start with one message: it makes the project, opens the chat beside the result, and puts the crew to work. The type, name, and folder choose themselves (ADR 0029).
+- [x] P10.21 No Start press and no approval of finished files. Later messages change the file, and requests in one folder take turns.
+- [x] P10.22 Let Claude Code, Codex, and Gemini save files in the project folder. Tested by their launch options only, not with real accounts.
 - [ ] P10.17 Projects page grouped into Code and Creative, opening straight to the work.
 - [ ] P10.18 Home, the new side menu, and Settings pages from the design. The menu differs from ADR 0024, so that decision needs an update first.
 - [ ] P10.19 Ask one crew member directly from the project chat.

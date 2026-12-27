@@ -524,6 +524,35 @@ pub fn build_cli_invocation(
     }
 }
 
+/// Like `build_cli_invocation`, for work in a project. Nobody can answer a question there, so the
+/// agent may save files in its folder, unless the person wants to be asked first. These are the
+/// tools' own limits: none of them turns every check off.
+pub fn build_project_invocation(
+    flavor: AcpFlavor,
+    custom_command: Option<&str>,
+    prompt: &str,
+    cwd: &str,
+    model: &str,
+    level: PermissionLevel,
+) -> CliInvocation {
+    let mut invocation = build_cli_invocation(flavor, custom_command, prompt, cwd, model);
+    let custom = custom_command.is_some_and(|command| !command.trim().is_empty());
+    if custom || level == PermissionLevel::Ask {
+        return invocation;
+    }
+    let (at, flags): (usize, &[&str]) = match flavor {
+        AcpFlavor::ClaudeCode => (0, &["--permission-mode", "acceptEdits"]),
+        // After "exec". New project folders are not Git repositories yet.
+        AcpFlavor::Codex => (1, &["--sandbox", "workspace-write", "--skip-git-repo-check"]),
+        AcpFlavor::GeminiCli => (0, &["--approval-mode", "auto_edit"]),
+        _ => return invocation,
+    };
+    invocation
+        .args
+        .splice(at..at, flags.iter().map(|flag| (*flag).to_owned()));
+    invocation
+}
+
 pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStreamEvent> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1016,13 +1045,15 @@ impl AgentRuntime for AcpCliRuntime {
         let flavor = input.agent.acp_flavor.unwrap_or(AcpFlavor::Generic);
         let crew_prompt =
             format_crew_cli_prompt(&input.agent, &input.user_text, &input.context_refs);
-        let invocation = build_cli_invocation(
-            flavor,
-            input.agent.acp_command.as_deref(),
-            &crew_prompt,
-            &input.agent.workspace_dir,
-            &input.agent.model_id,
-        );
+        let command = input.agent.acp_command.as_deref();
+        let folder = &input.agent.workspace_dir;
+        let model = &input.agent.model_id;
+        let invocation = if input.execution_context.is_some() {
+            let level = input.agent.permission_level;
+            build_project_invocation(flavor, command, &crew_prompt, folder, model, level)
+        } else {
+            build_cli_invocation(flavor, command, &crew_prompt, folder, model)
+        };
 
         let resolved_bin =
             resolve_binary_path(&invocation.bin).unwrap_or_else(|| PathBuf::from(&invocation.bin));

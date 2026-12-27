@@ -986,7 +986,7 @@ impl DesktopAppState {
     }
 
     /// Reports a finished command and reloads what is on screen.
-    pub fn settle(&mut self, res: &Result<CommandOutcome, CoreError>) {
+    pub fn settle<T>(&mut self, res: &Result<T, CoreError>) {
         match res {
             Ok(_) => {
                 self.status_banner = None;

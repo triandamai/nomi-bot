@@ -23,7 +23,7 @@ fn app_with_form(parent: &std::path::Path) -> DesktopAppState {
 fn a_code_project_opens_ready_for_work_with_its_crew_and_folder() {
     let parent = tempfile::tempdir().unwrap();
     let mut app = app_with_form(parent.path());
-    app.new_project.kind = ProjectKind::Website;
+    app.new_project.kind = Some(ProjectKind::Website);
     // Someone new has no organization yet, and should not have to know about one.
     assert!(app.selected_organization().is_none());
     assert!(app.submit_new_project(" Warung Kopi ", " A page for my cafe "));
@@ -35,6 +35,9 @@ fn a_code_project_opens_ready_for_work_with_its_crew_and_folder() {
     assert!(parent.path().join("warung-kopi").is_dir());
     assert_eq!(app.active_page, NavPage::Project);
     assert_eq!(app.toast_message.as_deref(), Some("Project created"));
+    // The crew is already on it.
+    assert_eq!(app.workspace.plans[0].plan.status, TaskStatus::InProgress);
+    assert_eq!(app.workspace.plans[0].plan.description, "A page for my cafe");
     // The next form starts clean.
     assert_eq!(app.new_project.kind, NewProjectState::default().kind);
 }
@@ -49,7 +52,7 @@ fn a_creative_project_plans_the_same_kind_of_file_and_studio_agrees() {
         (ProjectKind::Document, ArtifactKind::Document),
     ] {
         let mut app = app_with_form(parent.path());
-        app.new_project.kind = kind;
+        app.new_project.kind = Some(kind);
         assert!(app.submit_new_project(kind.label(), ""));
         assert_eq!(app.active_page, NavPage::Project);
         let asked = app.ask_project("Announce the latte");
@@ -98,11 +101,11 @@ fn an_existing_folder_must_be_chosen_first_and_is_used_as_it_is() {
 fn a_problem_is_shown_and_keeps_the_form() {
     let parent = tempfile::tempdir().unwrap();
     let mut app = app_with_form(parent.path());
-    app.new_project.kind = ProjectKind::Video;
-    assert!(!app.submit_new_project("  ", "x"));
+    app.new_project.kind = Some(ProjectKind::Video);
+    assert!(!app.submit_new_project("  ", " "));
     assert!(app.status_banner.is_some());
     assert_eq!(app.active_page, NavPage::NewProject);
-    assert_eq!(app.new_project.kind, ProjectKind::Video);
+    assert_eq!(app.new_project.kind, Some(ProjectKind::Video));
     assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0);
 }
 
@@ -158,4 +161,28 @@ fn creating_happens_once_and_does_not_pull_someone_off_another_page() {
     assert!(!app.finish_new_project(result));
     assert_eq!(app.active_page, NavPage::Home);
     assert_eq!(app.toast_message.as_deref(), Some("Project created"));
+}
+
+#[test]
+fn only_a_request_is_needed() {
+    let parent = tempfile::tempdir().unwrap();
+    let mut app = app_with_form(parent.path());
+    assert!(app.submit_new_project("", "Build a small game where a cup catches beans"));
+    let project = app.selected_project().unwrap().project.clone();
+    assert_eq!(project.name, "Small game");
+    assert_eq!(project.kind, Some(ProjectKind::Game));
+    assert!(parent.path().join("small-game").is_dir());
+    assert_eq!(app.workspace.plans.len(), 1);
+    assert!(app.open_draft().is_none() && app.status_banner.is_none());
+}
+
+#[test]
+fn work_that_cannot_start_opens_the_project_and_says_why() {
+    let parent = tempfile::tempdir().unwrap();
+    let mut app = app_with_form(parent.path());
+    assert!(app.submit_new_project("", "A video about coffee"));
+    assert_eq!(app.active_page, NavPage::Project);
+    assert!(app.workspace.plans.is_empty());
+    let reason = app.status_banner.as_deref();
+    assert_eq!(reason, Some("Add an API key for OpenAI first."));
 }

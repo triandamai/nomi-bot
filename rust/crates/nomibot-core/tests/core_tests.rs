@@ -672,3 +672,43 @@ fn only_plain_https_and_ssh_repositories_are_accepted() {
         assert!(command(bad).validate().is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn a_request_says_what_kind_of_project_it_is() {
+    use nomibot_core::{project_kind_for, ProjectKind};
+    for (request, kind) in [
+        ("Build a video game with a cup", Some(ProjectKind::Game)),
+        ("Buatkan gim menangkap kopi", Some(ProjectKind::Game)),
+        ("A landing page for my cafe", Some(ProjectKind::Website)),
+        ("Design a website that shows a video", Some(ProjectKind::Website)),
+        ("Aplikasi kasir untuk warung", Some(ProjectKind::App)),
+        ("A Python script that renames photos", Some(ProjectKind::Software)),
+        ("Slides about our new app", Some(ProjectKind::Presentation)),
+        ("Buat presentasi video kopi", Some(ProjectKind::Presentation)),
+        ("A short trailer", Some(ProjectKind::Video)),
+        ("A logo for our video channel", Some(ProjectKind::Design)),
+        ("Laporan penjualan bulan ini", Some(ProjectKind::Document)),
+        // Whole words only, and unclear requests are not guessed here.
+        ("Happy gameplan imagery", None),
+        ("Help me convince investors", None),
+    ] {
+        assert_eq!(project_kind_for(request), kind, "{request}");
+    }
+}
+
+#[test]
+fn a_project_is_named_after_its_request() {
+    use nomibot_core::project_title;
+    for (request, title) in [
+        ("Build a small game where a cup catches beans", "Small game"),
+        ("Please make me a presentation about our coffee.", "Presentation about our coffee"),
+        ("Buatkan aplikasi kasir untuk warung kopi saya di Bandung", "Aplikasi kasir untuk warung kopi saya"),
+        ("I want a website", "Website"),
+        ("Café menu\nwith many prices", "Café menu"),
+        ("make", "Make"),
+        ("???", "New project"),
+    ] {
+        assert_eq!(project_title(request), title, "{request}");
+    }
+    assert!(project_title(&"é".repeat(400)).chars().count() <= 60);
+}

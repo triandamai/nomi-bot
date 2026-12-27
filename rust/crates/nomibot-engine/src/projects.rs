@@ -5,6 +5,7 @@ use crate::NomiBotEngine;
 use nomibot_core::*;
 use nomibot_storage::now_ms;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 fn refuse(message: &str) -> CoreError {
     CoreError::validation(Some("folder"), message)
@@ -103,6 +104,23 @@ async fn clone_repository(url: &str, folder: &Path, protocols: &str) -> Result<(
     }
 }
 
+/// What a person asked for on the start page. Only the request is needed.
+pub struct ProjectRequest {
+    pub organization_id: String,
+    /// Chosen from the request when empty.
+    pub name: String,
+    pub request: String,
+    /// Chosen from the request when a person did not.
+    pub kind: Option<ProjectKind>,
+    pub folder: ProjectFolder,
+}
+
+pub struct StartedProject {
+    pub project_id: String,
+    /// Why the crew could not begin, when the project itself was made.
+    pub problem: Option<CoreError>,
+}
+
 /// A folder for a project, and what to do with it when the project can't be made.
 struct Prepared {
     folder: PathBuf,
@@ -119,6 +137,97 @@ impl Prepared {
 }
 
 impl NomiBotEngine {
+    /// Makes a project from one request and puts its crew to work, with nothing more to press.
+    pub async fn begin_project(self: &Arc<Self>, ask: ProjectRequest) -> Result<StartedProject, CoreError> {
+        let request = ask.request.trim();
+        if request.is_empty() && ask.name.trim().is_empty() {
+            return Err(CoreError::validation(
+                Some("request"),
+                "Say what you need first.",
+            ));
+        }
+        let kind = match ask.kind {
+            Some(kind) => kind,
+            None => self.choose_project_kind(request).await,
+        };
+        let name = match ask.name.trim() {
+            "" => self.free_project_name(&ask.organization_id, request, &ask.folder)?,
+            name => name.to_owned(),
+        };
+        let start = Command::StartProject {
+            draft: ProjectDraft {
+                organization_id: ask.organization_id,
+                department_id: None,
+                name,
+                description: request.to_owned(),
+                kind: Some(kind),
+                folder: ask.folder,
+            },
+        };
+        let CommandResult::Created { id } = self.dispatch_own(start).await? else {
+            return Err(CoreError::runtime("The project could not be made.", true));
+        };
+        let problem = if request.is_empty() {
+            None
+        } else {
+            self.dispatch_own(Command::AssignWork {
+                project_id: id.clone(),
+                instruction: request.to_owned(),
+            })
+            .await
+            .err()
+        };
+        Ok(StartedProject {
+            project_id: id,
+            problem,
+        })
+    }
+
+    async fn dispatch_own(self: &Arc<Self>, command: Command) -> Result<CommandResult, CoreError> {
+        let envelope = CommandEnvelope {
+            schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
+            command_id: uuid::Uuid::new_v4().to_string(),
+            issued_at_ms: now_ms(),
+            host_id: None,
+            command,
+        };
+        self.dispatch_command(envelope)
+            .await
+            .map(|outcome| outcome.result)
+    }
+
+    /// The name people already use for the files, or one from the request, with a number when
+    /// another project has it.
+    fn free_project_name(
+        &self,
+        organization_id: &str,
+        request: &str,
+        folder: &ProjectFolder,
+    ) -> Result<String, CoreError> {
+        let known = match folder {
+            ProjectFolder::Existing { path } => Path::new(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            ProjectFolder::Repository { url, .. } => {
+                let last = url.trim().trim_end_matches('/').rsplit(['/', ':']).next();
+                last.map(|name| name.trim_end_matches(".git").to_owned())
+            }
+            ProjectFolder::New { .. } => None,
+        };
+        let name = known
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| project_title(request));
+        let projects = self.storage.list_projects(organization_id)?;
+        let taken = |name: &str| projects.iter().any(|project| project.name == name);
+        Ok((1..)
+            .map(|number| match number {
+                1 => name.clone(),
+                _ => format!("{name} {number}"),
+            })
+            .find(|name| !taken(name))
+            .unwrap_or(name.clone()))
+    }
+
     pub(crate) async fn start_project(
         &self,
         draft: &ProjectDraft,

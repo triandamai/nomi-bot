@@ -507,6 +507,16 @@ impl Storage {
                            (attempt.status = 'queued' AND attempt.available_at_ms <= ?1)
                            OR (attempt.status = 'running' AND attempt.lease_expires_at_ms <= ?1)
                        )
+                       -- Requests that share a folder take turns, oldest first.
+                       AND NOT EXISTS (
+                           SELECT 1 FROM tasks earlier
+                           JOIN tasks own ON own.id = COALESCE(task.parent_task_id, task.id)
+                           JOIN project_workspaces shared ON shared.project_id = task.project_id
+                           WHERE earlier.project_id = task.project_id
+                             AND earlier.parent_task_id IS NULL
+                             AND earlier.status = 'in_progress'
+                             AND (earlier.created_at_ms, earlier.rowid) < (own.created_at_ms, own.rowid)
+                       )
                      ORDER BY attempt.created_at_ms, attempt.id
                      LIMIT 1",
                     params![now_ms as i64],

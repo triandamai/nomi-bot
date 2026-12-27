@@ -881,20 +881,21 @@ impl NomiBotApp {
             this.state.organization.artifact = None;
             cx.notify();
         }));
+        let in_chat = self.state.active_page == NavPage::Project;
+        // On the project page nothing is asked: saving a file is agreeing to it.
         let decision = self
             .state
             .organization
             .overview
             .iter()
+            .filter(|_| !in_chat)
             .flat_map(|o| &o.decisions)
             .find(|d| {
                 matches!(&d.kind, DecisionKind::Artifact { artifact_id, .. }
                     if artifact_id == &open.artifact.id)
             });
-        // On the project page the chat asks for approval, so it is not asked again here.
-        let in_chat = self.state.active_page == NavPage::Project;
         let mut trailing = actions();
-        if !in_chat || (decision.is_none() && self.state.workspace.changing.is_none()) {
+        if !in_chat || self.state.workspace.changing.is_none() {
             trailing = trailing.child(
                 button(
                     "org-file-change",
@@ -926,8 +927,13 @@ impl NomiBotApp {
                     None,
                     t,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some((name, content)) = this.state.export_open_artifact() {
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let saved = if in_chat {
+                        this.state.save_open_artifact()
+                    } else {
+                        this.state.export_open_artifact()
+                    };
+                    if let Some((name, content)) = saved {
                         this.save_file(name, content, cx);
                     }
                     cx.notify();
@@ -936,7 +942,7 @@ impl NomiBotApp {
         let mut page =
             Self::page().child(self.detail_header(open.artifact.title.clone(), back, trailing, t));
 
-        if let Some(decision) = decision.filter(|_| !in_chat) {
+        if let Some(decision) = decision {
             page = page.child(list_card(t).debug_selector(|| "file-decision".into()).child(self.decision_row(
                 &self.with_project(decision),
                 0,

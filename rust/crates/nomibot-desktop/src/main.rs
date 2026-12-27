@@ -103,7 +103,7 @@ impl NomiBotApp {
                 .placeholder("Plan trips, compare options, or help with everyday work.")
         });
         let new_project_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Coffee Catch"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Nomi picks one if you leave this empty"));
         let project_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .auto_grow(2, 6)
@@ -120,8 +120,8 @@ impl NomiBotApp {
         });
         let new_project_about_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .auto_grow(2, 6)
-                .placeholder("A small game where a cup catches falling coffee beans.")
+                .auto_grow(3, 8)
+                .placeholder("Say it in your own words, then press Enter")
         });
         let tool_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("tool_slug (e.g. fetch_ip)"));
@@ -257,16 +257,6 @@ impl NomiBotApp {
                     this.submit_plan_step(window, cx);
                 }
             });
-        let sub_new_project_about = cx.subscribe_in(
-            &new_project_about_input,
-            window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { secondary: true } = ev {
-                    this.submit_new_project(window, cx);
-                }
-            },
-        );
-
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -341,7 +331,6 @@ impl NomiBotApp {
                 sub_new_crew,
                 sub_new_crew_purpose,
                 sub_new_project,
-                sub_new_project_about,
                 sub_new_project_repository,
                 sub_plan_step,
             ]

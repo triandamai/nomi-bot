@@ -355,7 +355,7 @@ impl NomiBotApp {
             .gap(px(18.0));
         if workspace.plans.is_empty() {
             thread = thread.child(self.says_nomi(
-                "What should we make first? Say it in your own words. You see the plan before anything starts.",
+                "What should we make first? Say it in your own words, and the crew starts.",
                 t,
             ));
         }
@@ -432,7 +432,7 @@ impl NomiBotApp {
                             .pl(px(12.0))
                             .text_size(px(TEXT_META))
                             .text_color(t.text_2)
-                            .child("Nomi makes a plan first."),
+                            .child("The crew starts when you send."),
                     )
                     .child(
                         nv_button(
@@ -460,12 +460,8 @@ impl NomiBotApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let (question, detail, yes, no) = match &decision.kind {
-            DecisionKind::Artifact { version, .. } => (
-                "Is this ready to use?".to_owned(),
-                format!("Version {version} · {}", decision.title),
-                "Approve",
-                "Ask for changes",
-            ),
+            // Not asked here. See `open_questions`.
+            DecisionKind::Artifact { .. } => return div(),
             DecisionKind::Tool { tool_name, .. } => (
                 format!("May I use {}?", tool_name.replace('_', " ")),
                 decision.title.clone(),
@@ -479,12 +475,8 @@ impl NomiBotApp {
                 "No",
             ),
         };
-        let artifact = match &decision.kind {
-            DecisionKind::Artifact { artifact_id, .. } => Some(artifact_id.clone()),
-            _ => None,
-        };
         let agree = decision.clone();
-        let mut row = actions().flex_wrap().child(
+        let row = actions().flex_wrap().child(
             button(
                 SharedString::from(format!("ws-yes-{index}")),
                 yes,
@@ -496,9 +488,8 @@ impl NomiBotApp {
                 this.state.decide(&agree, true);
                 cx.notify();
             })),
-        );
-        let to_change = artifact.clone();
-        row = row.child(
+        )
+        .child(
             button(
                 SharedString::from(format!("ws-no-{index}")),
                 no,
@@ -506,33 +497,11 @@ impl NomiBotApp {
                 None,
                 t,
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(artifact_id) = &to_change {
-                    this.start_changes(artifact_id, window, cx);
-                } else {
-                    this.state.decide(&decision, false);
-                    cx.notify();
-                }
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.decide(&decision, false);
+                cx.notify();
             })),
         );
-        // Only offered when another file is open.
-        let shown = self.state.organization.artifact.as_ref();
-        if let Some(id) = artifact.filter(|id| shown.map(|open| &open.artifact.id) != Some(id)) {
-            row = row.child(
-                button(
-                    SharedString::from(format!("ws-look-{index}")),
-                    "Show it",
-                    NvButtonVariant::Ghost,
-                    None,
-                    t,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.open_artifact(&id);
-                    this.state.show_result_tab(ResultTab::Preview);
-                    cx.notify();
-                })),
-            );
-        }
         div()
             .debug_selector(|| "decision".into())
             .w_full()
@@ -622,7 +591,17 @@ impl NomiBotApp {
             };
             exchange = exchange.child(speaker.child(steps));
         } else {
-            exchange = exchange.child(self.says_nomi(plan_message(plan), t).child(steps));
+            exchange = exchange.child(
+                self.says_nomi(
+                    if self.state.waits_its_turn(&plan.plan.id) {
+                        "Got it. The crew starts this when the work above is done."
+                    } else {
+                        plan_message(plan)
+                    },
+                    t,
+                )
+                .child(steps),
+            );
         }
         for step in &plan.steps {
             if let Some(answer) = self.workspace_answer(step, t, cx) {
@@ -696,7 +675,11 @@ impl NomiBotApp {
                     );
                 }
             } else {
-                let (label, tone) = step_label(step);
+                let (label, tone) = if self.state.waits_its_turn(&id) {
+                    ("Next", TaskStatus::Pending)
+                } else {
+                    step_label(step)
+                };
                 row = row.child(step_chip(label, tone, t));
             }
             card = card.child(row);
@@ -823,7 +806,7 @@ impl NomiBotApp {
                 cx.notify();
             }))
         };
-        let copy = |label: &'static str, cx: &mut Context<Self>| {
+        let copy = |label: &'static str, start: bool, cx: &mut Context<Self>| {
             let plan_id = id.clone();
             nv_button(
                 SharedString::from(format!("ws-copy-{id}")),
@@ -836,7 +819,7 @@ impl NomiBotApp {
             )
             .w_full()
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.state.copy_plan(&plan_id) {
+                if this.state.copy_plan(&plan_id, start) {
                     this.workspace_scroll.scroll_to_bottom();
                 }
                 cx.notify();
@@ -896,7 +879,7 @@ impl NomiBotApp {
                 }
                 Some(
                     self.says_nomi(plan_message(plan), t)
-                        .child(choices.child(copy("Change the plan", cx))),
+                        .child(choices.child(copy("Change the plan", false, cx))),
                 )
             }
             TaskStatus::Cancelled => Some(
@@ -909,12 +892,12 @@ impl NomiBotApp {
                         )
                         .w_full(),
                     )
-                    .child(copy("Change the plan", cx)),
+                    .child(copy("Change the plan", false, cx)),
             ),
-            TaskStatus::Succeeded if newest && self.state.project_decisions().is_empty() => Some(
+            TaskStatus::Succeeded if newest && self.state.open_questions().is_empty() => Some(
                 self.says_nomi("What next? Ask for a change below, or pick one.", t)
                     .child(
-                        list().child(copy("Do this again", cx)).child(
+                        list().child(copy("Do this again", true, cx)).child(
                             nv_button(
                                 "ws-new-project",
                                 "Start a different project",

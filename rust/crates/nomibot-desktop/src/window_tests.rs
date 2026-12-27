@@ -3,7 +3,6 @@
 use super::*;
 use crate::organization::OrganizationTab;
 use crate::state::WorkspaceHubTab;
-use crate::workspace::PlanAction;
 use gpui::{MouseButton, TestAppContext, VisualTestContext};
 
 fn open(cx: &mut TestAppContext) -> (Entity<NomiBotApp>, &mut VisualTestContext) {
@@ -152,27 +151,80 @@ fn a_project_is_made_from_what_is_typed(cx: &mut TestAppContext) {
         app.open_new_project(window, cx);
         app.state.choose_project_folder(parent.path().to_path_buf());
     });
-    cx.simulate_input("Catch falling beans");
-    app.update_in(cx, |app, window, cx| {
-        app.new_project_name_input
-            .update(cx, |input, cx| input.set_value("Coffee Catch", window, cx));
-        app.submit_new_project(window, cx);
+    cx.simulate_input("A small game");
+    cx.simulate_keystrokes("enter");
+    wait_for_project(&app, cx);
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.state.active_page, NavPage::Project);
+        assert_eq!(app.project_input.read(cx).value(), "");
+        let plan = &app.state.workspace.plans[0].plan;
+        assert_eq!(plan.description, "A small game");
+        assert_eq!(plan.status, nomibot_core::TaskStatus::InProgress);
     });
+    assert!(parent.path().join("small-game").is_dir());
+    assert!(cx.debug_bounds("chat").is_some() && cx.debug_bounds("result").is_some());
+}
+
+fn wait_for_project(app: &Entity<NomiBotApp>, cx: &mut VisualTestContext) {
     for _ in 0..200 {
         cx.run_until_parked();
         if !app.read_with(cx, |app, _| app.state.new_project.creating) {
-            break;
+            return;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    panic!("the project was never made");
+}
+
+#[gpui::test]
+fn a_request_that_cannot_start_is_kept_to_try_again(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.open_new_project(window, cx);
+        app.state.new_project.parent = None;
+    });
+    cx.simulate_input("A video about coffee");
+    cx.simulate_keystrokes("enter");
+    wait_for_project(&app, cx);
     app.read_with(cx, |app, cx| {
         assert_eq!(app.state.active_page, NavPage::Project);
-        assert_eq!(
-            app.project_input.read(cx).value().as_ref(),
-            "Catch falling beans"
-        );
+        assert_eq!(app.project_input.read(cx).value(), "A video about coffee");
+        assert!(app.state.status_banner.is_some());
     });
-    assert!(parent.path().join("coffee-catch").is_dir());
+}
+
+#[gpui::test]
+fn the_start_page_is_one_box_with_room_for_choices(cx: &mut TestAppContext) {
+    use crate::new_project::{FilesFrom, StartChoice};
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| app.open_new_project(window, cx));
+    cx.run_until_parked();
+    let start = cx.debug_bounds("start-box").unwrap();
+    assert!(start.size.width > px(500.0) && start.size.height < px(240.0), "{start:?}");
+    for (choice, files) in [
+        (StartChoice::Kind, FilesFrom::NewFolder),
+        (StartChoice::Folder, FilesFrom::ExistingFolder),
+        (StartChoice::Folder, FilesFrom::Repository),
+    ] {
+        for dark in [true, false] {
+            app.update(cx, |app, cx| {
+                app.state.dark_mode = dark;
+                app.state.new_project.open = Some(choice);
+                app.state.new_project.files = files;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let choices = cx.debug_bounds("start-choices").unwrap();
+            assert!(choices.size.width > px(500.0), "{choices:?}");
+            assert!(choices.origin.y >= start.origin.y + start.size.height);
+        }
+    }
+    // Escape closes the choices before anything else.
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.state.new_project.open.is_none());
+        assert_eq!(app.state.active_page, NavPage::NewProject);
+    });
 }
 
 #[gpui::test]
@@ -193,8 +245,11 @@ fn an_open_project_draws_its_chat_preview_and_code(cx: &mut TestAppContext) {
     cx.simulate_input("Check the numbers");
     app.update_in(cx, |app, window, cx| app.submit_project_request(window, cx));
     cx.run_until_parked();
-    let plan = app.read_with(cx, |app, cx| {
+    let plan = app.update(cx, |app, cx| {
         assert_eq!(app.project_input.read(cx).value().as_ref(), "");
+        let first = app.state.workspace.plans[0].plan.id.clone();
+        assert!(app.state.act_on_plan(&first, PlanAction::Stop));
+        assert!(app.state.copy_plan(&first, false));
         app.state.open_draft().unwrap().plan.id.clone()
     });
     app.update_in(cx, |app, window, cx| {
@@ -244,7 +299,7 @@ fn a_code_project_draws_its_run_card_and_console(cx: &mut TestAppContext) {
     app.update_in(cx, |app, window, cx| {
         app.state.open_new_project();
         app.state.new_project.parent = Some(parent.path().to_string_lossy().into_owned());
-        app.state.new_project.kind = nomibot_core::ProjectKind::App;
+        app.state.new_project.kind = Some(nomibot_core::ProjectKind::App);
         let job = app.state.start_new_project("Till", "").unwrap();
         let done = app.state.runtime.block_on(job).unwrap();
         assert!(app.state.finish_new_project(done));
@@ -380,7 +435,7 @@ fn a_long_request_is_readable_and_leaves_room_for_the_plan(cx: &mut TestAppConte
     assert!(request.size.height < px(160.0), "{request:?}");
 }
 
-/// Opens a project with a finished deck that waits for approval.
+/// Opens a project with a finished deck.
 fn open_review(cx: &mut TestAppContext) -> (Entity<NomiBotApp>, &mut VisualTestContext) {
     let (app, cx) = open_ready(cx);
     app.update_in(cx, |app, window, cx| {
@@ -391,15 +446,13 @@ fn open_review(cx: &mut TestAppContext) -> (Entity<NomiBotApp>, &mut VisualTestC
         app.state.skip_agent_setup();
         app.state.open_new_project();
         app.state.new_project.parent = None;
-        app.state.new_project.kind = nomibot_core::ProjectKind::Presentation;
+        app.state.new_project.kind = Some(nomibot_core::ProjectKind::Presentation);
         let job = app.state.start_new_project("Coffee", "").unwrap();
         let done = app.state.runtime.block_on(job).unwrap();
         assert!(app.state.finish_new_project(done));
         let id = app.state.organization.project_id.clone().unwrap();
         app.open_project(&id, window, cx);
         assert!(app.state.ask_project("Three slides about coffee"));
-        let plan = app.state.open_draft().unwrap().plan.id.clone();
-        assert!(app.state.act_on_plan(&plan, PlanAction::Start));
         let engine = app.state.engine.clone();
         app.state.runtime.block_on(async move {
             while engine.run_next_execution("w", 60_000).await.unwrap().is_some() {}
@@ -412,10 +465,9 @@ fn open_review(cx: &mut TestAppContext) -> (Entity<NomiBotApp>, &mut VisualTestC
 }
 
 #[gpui::test]
-fn approval_is_asked_once_and_changes_are_typed_in_the_chat(cx: &mut TestAppContext) {
+fn a_finished_file_asks_nothing_and_changes_are_typed_in_the_chat(cx: &mut TestAppContext) {
     let (app, cx) = open_review(cx);
-    let card = cx.debug_bounds("decision").unwrap();
-    assert!(card.size.width > px(300.0) && card.size.height < px(220.0), "{card:?}");
+    assert!(cx.debug_bounds("decision").is_none());
     assert!(cx.debug_bounds("file-decision").is_none());
 
     app.update_in(cx, |app, window, cx| {

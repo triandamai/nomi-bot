@@ -1,16 +1,44 @@
 use gpui::{
     div, prelude::*, px, relative, AnyElement, Context, Div, FontWeight, IntoElement, Window,
 };
-use gpui_component::input::Input;
+use gpui_component::input::{Enter, Input};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::IconName;
 
 use super::new_crew::field;
-use super::organization::{actions, button};
+use super::organization::button;
+use crate::ds::blocks::{nv_mascot, nv_prompt_composer, nv_starter_chip};
 use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
 use crate::ds::primitives::{nv_button, nv_choice_chip, NvButtonSize, NvButtonVariant};
 use crate::ds::shells::nv_scroll_y;
-use crate::ds::tokens::{NomiTokens, R_MD, TEXT_CONTROL, TEXT_META, TEXT_TITLE};
-use crate::new_project::{home_folder, short_path, FilesFrom, CODE_KINDS, CREATIVE_KINDS};
+use crate::ds::tokens::{CrewId, NomiTokens, R_LG, R_MD, TEXT_CONTROL, TEXT_META};
+use crate::new_project::{
+    home_folder, short_path, FilesFrom, StartChoice, CODE_KINDS, CREATIVE_KINDS,
+};
 use crate::NomiBotApp;
+
+const IDEAS: [(CrewId, &str, &str); 4] = [
+    (
+        CrewId::Koda,
+        "Make a small game",
+        "A small game where a cup catches falling coffee beans.",
+    ),
+    (
+        CrewId::Koda,
+        "Build a website",
+        "A one-page website for my cafe, with the menu and opening hours.",
+    ),
+    (
+        CrewId::Sora,
+        "Make slides",
+        "Five slides that introduce my cafe to new customers.",
+    ),
+    (
+        CrewId::Dana,
+        "Write a document",
+        "A one-page document that explains how we open the cafe each morning.",
+    ),
+];
 
 impl NomiBotApp {
     pub fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -46,13 +74,16 @@ impl NomiBotApp {
                         true,
                     ))
                 });
-                let _ = this.update_in(cx, |app, window, cx| {
+                let _ = this.update_in(cx, move |app, window, cx| {
+                    // Words that could not become work yet stay ready to send again.
+                    let waiting = matches!(&result, Ok(started) if started.problem.is_some());
                     if app.state.finish_new_project(result) {
-                        // What they already wrote is the first thing to ask the crew for.
                         app.project_input.update(cx, |input, cx| {
-                            input.set_value(about.trim().replace('\n', " "), window, cx);
+                            let words = if waiting { about.trim() } else { "" };
+                            input.set_value(words.to_owned(), window, cx);
                             input.focus(window, cx);
                         });
+                        app.workspace_scroll.scroll_to_bottom();
                     }
                     cx.notify();
                 });
@@ -94,116 +125,101 @@ impl NomiBotApp {
     pub fn render_new_project(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let form = &self.state.new_project;
-        let code = form.kind.is_code();
-
-        let mut families = nv_segmented_track(&t);
-        for (id, label, kinds, selected) in [
-            ("np-code", "Code", &CODE_KINDS, code),
-            ("np-creative", "Creative", &CREATIVE_KINDS, !code),
+        let kind = form.kind.and_then(|kind| {
+            let mut all = CODE_KINDS.iter().chain(&CREATIVE_KINDS);
+            all.find(|(known, _)| *known == kind).map(|(_, label)| *label)
+        });
+        let folder = match form.files {
+            FilesFrom::NewFolder => "New folder",
+            FilesFrom::ExistingFolder => "My folder",
+            FilesFrom::Repository => "Git repository",
+        };
+        let mut tools = div().flex().flex_1().min_w_0().items_center().gap(px(8.0));
+        for (id, label, choice) in [
+            (
+                "np-kind",
+                format!("Type: {}", kind.unwrap_or("Nomi chooses")),
+                StartChoice::Kind,
+            ),
+            ("np-folder", format!("Files: {folder}"), StartChoice::Folder),
         ] {
-            let first = kinds[0].0;
-            families = families.child(nv_segmented_option(id, label, None, selected, &t).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    if !selected {
-                        this.state.new_project.kind = first;
-                    }
+            let open = form.open == Some(choice);
+            tools = tools.child(nv_choice_chip(id, label, None, open, &t).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.state.new_project.open = (!open).then_some(choice);
                     cx.notify();
-                }),
-            ));
+                },
+            )));
         }
-        let mut kinds = div().flex().flex_wrap().gap(px(8.0));
-        for (kind, label) in if code { CODE_KINDS } else { CREATIVE_KINDS } {
-            kinds = kinds.child(
-                nv_choice_chip(
-                    format!("np-kind-{}", kind.label()),
-                    label,
-                    None,
-                    form.kind == kind,
-                    &t,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.new_project.kind = kind;
-                    cx.notify();
-                })),
-            );
-        }
+        let send = nv_button(
+            "np-create",
+            "",
+            NvButtonVariant::Primary,
+            NvButtonSize::Lg,
+            Some(IconName::ArrowUp),
+            None,
+            &t,
+        )
+        .when(form.creating, |button| button.opacity(0.6))
+        .tooltip(|window, cx| Tooltip::new("Start").build(window, cx))
+        .on_click(cx.listener(|this, _, window, cx| this.submit_new_project(window, cx)));
+        let composer = nv_prompt_composer(
+            form.creating,
+            None,
+            Input::new(&self.new_project_about_input)
+                .appearance(false)
+                .into_any_element(),
+            tools.into_any_element(),
+            send.into_any_element(),
+            true,
+            &t,
+        )
+        .debug_selector(|| "start-box".into())
+        .flex_shrink_0()
+        // Enter sends. The field would add a line instead.
+        .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+            this.submit_new_project(window, cx);
+            cx.stop_propagation();
+        }));
 
+        let below = if form.creating {
+            div()
+                .text_size(px(TEXT_CONTROL))
+                .text_color(t.text_2)
+                .child(match form.files {
+                    FilesFrom::Repository => "Copying the repository. This can take a few minutes.",
+                    _ => "Getting your crew together…",
+                })
+        } else {
+            match form.open {
+                Some(StartChoice::Kind) => self.start_choices(self.new_project_kinds(&t, cx), &t),
+                Some(StartChoice::Folder) => {
+                    self.start_choices(self.new_project_folder(&t, cx), &t)
+                }
+                None => self.start_ideas(&t, cx),
+            }
+        };
         let content = div()
             .w_full()
-            .max_w(px(560.0))
+            .max_w(px(760.0))
             .mx_auto()
             .px(px(28.0))
-            .py(px(40.0))
+            .pt(px(72.0))
+            .pb(px(40.0))
             .flex()
             .flex_col()
+            .items_center()
             .gap(px(20.0))
+            .child(nv_mascot(CrewId::Nomi, 56.0))
             .child(
                 div()
-                    .text_size(px(TEXT_TITLE))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(28.0))
+                    .font_weight(FontWeight::BOLD)
                     .text_color(t.text)
-                    .child("New project"),
+                    .child("What should we make?"),
             )
-            .child(field("What kind of project is it?", families, &t).child(kinds))
-            .child(field(
-                "What should it be?",
-                Input::new(&self.new_project_about_input),
-                &t,
-            ))
-            .child(field(
-                "Project name",
-                Input::new(&self.new_project_name_input),
-                &t,
-            ))
-            .child(self.new_project_folder(&t, cx))
-            .child(
-                div()
-                    .text_size(px(TEXT_META))
-                    .line_height(relative(1.5))
-                    .text_color(t.text_2)
-                    .child(if code {
-                        "An engineer, a QA engineer, and a reviewer join this project."
-                    } else {
-                        "The Studio crew joins this project: writers, designers, and a reviewer."
-                    }),
-            )
-            .child(
-                actions()
-                    .child(
-                        nv_button(
-                            "np-create",
-                            match (form.creating, form.files) {
-                                (false, _) => "Create project",
-                                (true, FilesFrom::Repository) => "Copying the repository…",
-                                (true, _) => "Creating…",
-                            },
-                            NvButtonVariant::Primary,
-                            NvButtonSize::Md,
-                            None,
-                            None,
-                            &t,
-                        )
-                        .when(form.creating, |button| button.opacity(0.6))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.submit_new_project(window, cx)),
-                        ),
-                    )
-                    .child(
-                        nv_button(
-                            "np-cancel",
-                            "Cancel",
-                            NvButtonVariant::Ghost,
-                            NvButtonSize::Md,
-                            None,
-                            None,
-                            &t,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.open_organization(this.state.organization.tab);
-                            cx.notify();
-                        })),
-                    ),
-            );
+            .child(composer)
+            .child(below);
 
         div()
             .flex_1()
@@ -218,6 +234,66 @@ impl NomiBotApp {
                 &self.new_project_scroll,
                 content,
             ))
+    }
+
+    /// Requests to start from. They fill the box, so nothing is sent before it is read.
+    fn start_ideas(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+        let mut ideas = div()
+            .flex()
+            .flex_shrink_0()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(8.0));
+        for (crew, label, request) in IDEAS {
+            ideas = ideas.child(nv_starter_chip(label, crew, label, t).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.new_project_about_input.update(cx, |input, cx| {
+                        input.set_value(request, window, cx);
+                        input.focus(window, cx);
+                    });
+                    cx.notify();
+                },
+            )));
+        }
+        ideas
+    }
+
+    fn start_choices(&self, choices: Div, t: &NomiTokens) -> Div {
+        choices
+            .debug_selector(|| "start-choices".into())
+            .w_full()
+            .flex_shrink_0()
+            .p(px(18.0))
+            .rounded(px(R_LG))
+            .bg(t.surface)
+            .border_1()
+            .border_color(t.border)
+    }
+
+    fn new_project_kinds(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+        let chosen = self.state.new_project.kind;
+        let mut kinds = div().flex().flex_wrap().gap(px(8.0));
+        let all = CODE_KINDS.iter().chain(&CREATIVE_KINDS);
+        for (kind, label) in [(None, "Nomi chooses")]
+            .into_iter()
+            .chain(all.map(|(kind, label)| (Some(*kind), *label)))
+        {
+            let id = format!("np-kind-{label}");
+            kinds = kinds.child(
+                nv_choice_chip(id, label, None, chosen == kind, t).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.state.new_project.kind = kind;
+                        this.state.new_project.open = None;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        field("What kind of project is it?", kinds, t).child(field(
+            "Project name (optional)",
+            Input::new(&self.new_project_name_input),
+            t,
+        ))
     }
 
     fn new_project_folder(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
