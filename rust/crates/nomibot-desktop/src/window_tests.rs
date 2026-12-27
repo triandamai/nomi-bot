@@ -165,6 +165,66 @@ fn a_project_is_made_from_what_is_typed(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("chat").is_some() && cx.debug_bounds("result").is_some());
 }
 
+#[gpui::test]
+fn home_starts_a_project_without_a_click(cx: &mut TestAppContext) {
+    use crate::new_project::StartChoice;
+    let (app, cx) = open_ready(cx);
+    let parent = tempfile::tempdir().unwrap();
+    app.update_in(cx, |app, window, cx| {
+        app.state.choose_project_folder(parent.path().to_path_buf());
+        app.new_project_name_input
+            .update(cx, |input, cx| input.set_value("Bean Drop", window, cx));
+        app.state.new_project.open = Some(StartChoice::Kind);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let start = cx.debug_bounds("start-box").unwrap();
+    let choices = cx.debug_bounds("start-choices").unwrap();
+    assert!(start.size.width > px(500.0) && start.size.height < px(240.0), "{start:?}");
+    assert!(choices.origin.y >= start.origin.y + start.size.height);
+    // Escape closes the choices and stays on Home.
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.state.new_project.open.is_none());
+        assert_eq!(app.state.active_page, NavPage::Home);
+    });
+
+    // Nothing was clicked: the box is ready for typing.
+    cx.simulate_input("A small game");
+    cx.simulate_keystrokes("enter");
+    wait_for_project(&app, cx);
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.active_page, NavPage::Project);
+        assert_eq!(app.state.selected_project().unwrap().project.name, "Bean Drop");
+        assert_eq!(app.state.workspace.plans[0].plan.description, "A small game");
+    });
+    assert!(cx.debug_bounds("chat").is_some() && cx.debug_bounds("result").is_some());
+
+    // The next request starts clean, and typing works again after coming back.
+    cx.simulate_keystrokes("secondary-1");
+    cx.run_until_parked();
+    cx.simulate_input("Hi");
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.new_project_about_input.read(cx).value(), "Hi");
+        assert_eq!(app.new_project_name_input.read(cx).value(), "");
+    });
+}
+
+#[gpui::test]
+fn a_question_goes_from_home_to_the_crew(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    let ask = cx.debug_bounds("home-question").unwrap().center();
+    cx.simulate_click(ask, Default::default());
+    cx.run_until_parked();
+    cx.simulate_input("What time is it in Jakarta?");
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.state.active_page, NavPage::Chats);
+        assert_eq!(app.composer.read(cx).value(), "What time is it in Jakarta?");
+        assert!(app.state.organization.overview.is_none());
+    });
+}
+
 fn wait_for_project(app: &Entity<NomiBotApp>, cx: &mut VisualTestContext) {
     for _ in 0..200 {
         cx.run_until_parked();

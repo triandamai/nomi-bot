@@ -11,6 +11,7 @@ Starting a project took a form with a type, a description, a name, and a folder.
 ## Decision
 
 - New project is one message box. Sending it makes the project, opens it with the chat beside the result, and starts the crew (`begin_project` in the engine).
+- Home has the same box, ready for typing when the app opens. A plain question goes to the crew through a link under it.
 - The type comes from the request's own words. When they do not say, Scout picks one from the fixed list, within 15 seconds. Without an answer it is a document, which needs no extra account. A person can still choose the type, name, and folder under the box.
 - Every message in a project starts at once (`AssignWork`). A plan waits for Start only when the person chose "Change the plan".
 - In a creative project, a message about the finished file makes its next version. Naming another kind of file makes a new one.

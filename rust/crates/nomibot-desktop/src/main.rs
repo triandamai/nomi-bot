@@ -73,6 +73,8 @@ pub struct NomiBotApp {
     pub inspector_scroll: ScrollHandle,
     pub agent_setup_scroll: ScrollHandle,
     pub permission_overlay: Option<AnyWindowHandle>,
+    /// The page drawn last, to notice when another one opens.
+    shown_page: Option<NavPage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -322,6 +324,7 @@ impl NomiBotApp {
             inspector_scroll: ScrollHandle::new(),
             agent_setup_scroll: ScrollHandle::new(),
             permission_overlay: None,
+            shown_page: None,
             _subscriptions: vec![
                 sub_name,
                 sub_composer,
@@ -553,6 +556,16 @@ impl Render for NomiBotApp {
 
         #[cfg(target_os = "macos")]
         self.sync_web_view(window, cx);
+
+        let page = self.state.active_page;
+        let opened = self.shown_page.replace(page) != Some(page);
+        if opened && matches!(page, NavPage::Home | NavPage::NewProject) {
+            // Typing works right away, however the page was opened.
+            cx.defer_in(window, |this, window, cx| {
+                this.new_project_about_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+            });
+        }
 
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let stage = match self.state.active_page {

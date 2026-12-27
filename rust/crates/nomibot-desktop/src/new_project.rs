@@ -45,6 +45,8 @@ pub struct NewProjectState {
     pub repository: String,
     /// Copying a repository can take minutes.
     pub creating: bool,
+    /// The page the request was sent from.
+    pub sent_from: Option<NavPage>,
     /// Where a new folder is made. Without one, Nomi keeps it with its data.
     pub parent: Option<String>,
     pub existing: Option<String>,
@@ -58,6 +60,7 @@ impl Default for NewProjectState {
             files: FilesFrom::NewFolder,
             repository: String::new(),
             creating: false,
+            sent_from: None,
             parent: home_folder().map(|home| home.join("Nomi").to_string_lossy().into_owned()),
             existing: None,
         }
@@ -149,6 +152,7 @@ impl DesktopAppState {
         };
         let engine = self.engine.clone();
         self.new_project.creating = true;
+        self.new_project.sent_from = Some(self.active_page);
         self.status_banner = None;
         Some(
             self.runtime
@@ -167,12 +171,12 @@ impl DesktopAppState {
         else {
             return false;
         };
-        self.new_project = NewProjectState::default();
+        let sent_from = std::mem::take(&mut self.new_project).sent_from;
         self.toast_message = Some("Project created".into());
         let problem = problem.map(|error| error.user_message().to_owned());
         self.status_banner = problem.clone();
         // Someone who moved on to another page stays there.
-        if self.active_page != NavPage::NewProject {
+        if sent_from != Some(self.active_page) {
             return false;
         }
         let Ok(Some(project)) = self.engine.storage.get_project(&id) else {

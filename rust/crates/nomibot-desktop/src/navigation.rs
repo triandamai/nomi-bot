@@ -81,7 +81,7 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
             NavPage::Home,
             IconName::LayoutDashboard,
             "Home",
-            "Ask for something and see what needs you",
+            "Start something new and see what needs you",
         ),
         (
             NavPage::Organization,
@@ -304,7 +304,7 @@ impl DesktopAppState {
                     || self.organization.plan.take().is_some()
             }
             NavPage::Discover => self.organization.crew_preview.take().is_some(),
-            NavPage::NewProject => self.new_project.open.take().is_some(),
+            NavPage::Home | NavPage::NewProject => self.new_project.open.take().is_some(),
             NavPage::Project => {
                 self.workspace.changing.take().is_some() || self.workspace.web.take().is_some()
             }

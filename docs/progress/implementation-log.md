@@ -254,3 +254,13 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Looked at:** the start page with its choices, a queue of two requests, a question about a command, and finished slides, in pictures of the real app with sample data.
 - **Not verified:** a run with a real Claude Code, Codex, or Gemini account, so saving files with the new launch options is untested in practice. Windows and Linux.
 - **Checks after the final edit:** `rust/`: 355 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Home starts a project too
+
+- **Why:** the owner asked for the start box on Home as well.
+- **Design:** ADR 0029 (update), task P10.23. Home and New project draw the same box and share one form. What was typed is cleared only after the project exists.
+- **Moved:** the message box for chat, its attachments, and its model choice are on the Crew page, no longer on Home.
+- **Tests:** one state test and two window tests, seen failing first: typing on Home without a click makes the project and opens it, a finished project does not pull someone off another page, and the question link opens the crew's chat ready for typing.
+- **Looked at:** Home when empty, with work in progress, and with the type choices open, in pictures of the real app with sample data.
+- **Not verified:** a run with a real provider account. Windows and Linux.
+- **Checks after the final edit:** `rust/`: 358 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

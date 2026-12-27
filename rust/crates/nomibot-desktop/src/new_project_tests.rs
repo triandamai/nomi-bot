@@ -186,3 +186,23 @@ fn work_that_cannot_start_opens_the_project_and_says_why() {
     let reason = app.status_banner.as_deref();
     assert_eq!(reason, Some("Add an API key for OpenAI first."));
 }
+
+#[test]
+fn a_request_sent_from_home_opens_its_project() {
+    let parent = tempfile::tempdir().unwrap();
+    let mut app = DesktopAppState::boot_for_test();
+    assert_eq!(app.active_page, NavPage::Home);
+    app.choose_project_folder(parent.path().to_path_buf());
+    assert!(app.submit_new_project("", "Build a small game"));
+    assert_eq!(app.active_page, NavPage::Project);
+    assert_eq!(app.workspace.plans[0].plan.status, TaskStatus::InProgress);
+
+    // Sent from Home, but the person is somewhere else when it is ready.
+    app.open_home();
+    app.choose_project_folder(parent.path().to_path_buf());
+    let job = app.start_new_project("", "Write a report").unwrap();
+    app.open_new_project();
+    let result = app.runtime.block_on(job).unwrap();
+    assert!(!app.finish_new_project(result));
+    assert_eq!(app.active_page, NavPage::NewProject);
+}

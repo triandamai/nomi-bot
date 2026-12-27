@@ -2,13 +2,12 @@ use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, Context, Div, FontWeight,
     IntoElement, SharedString,
 };
-use gpui_component::input::Input;
 use gpui_component::{Icon, IconName};
 use nomibot_core::DecisionKind;
 
 use super::organization::{actions, button, list_card, section};
 use crate::ds::blocks::{
-    nv_mascot, nv_prompt_composer, nv_setting_row, nv_starter_chip, nv_state_banner, NvStateKind,
+    nv_mascot, nv_setting_row, nv_state_banner, NvStateKind,
 };
 use crate::ds::primitives::{nv_button, NvButtonSize, NvButtonVariant};
 use crate::ds::shells::{nv_scroll_y, nv_top_bar};
@@ -18,61 +17,9 @@ use crate::organization::{ago, artifact_kind_label};
 use crate::state::NavPage;
 use crate::NomiBotApp;
 
-const STARTERS: [(CrewId, &str, &str); 3] = [
-    (
-        CrewId::Dana,
-        "Plan my week",
-        "Help me plan my week. Ask me what matters most, then turn my answers into a short list.",
-    ),
-    (
-        CrewId::Sora,
-        "Write an announcement",
-        "Help me write a short announcement. Ask me what it is about and who will read it.",
-    ),
-    (
-        CrewId::Koda,
-        "Explain a file",
-        "I will attach a file. Tell me what is in it and what I should pay attention to.",
-    ),
-];
-
 impl NomiBotApp {
     pub fn render_home_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
-
-        let (tools, send) = self.render_composer_toolbars("Ask Nomi", cx);
-        let composer = nv_prompt_composer(
-            !self.state.streaming_draft.is_empty(),
-            self.render_attachments_strip(cx),
-            Input::new(&self.composer)
-                .appearance(false)
-                .into_any_element(),
-            tools,
-            send,
-            true,
-            &t,
-        );
-
-        let mut starters = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_center()
-            .gap(px(8.0));
-        for (crew, label, prompt) in STARTERS {
-            starters = starters.child(
-                nv_starter_chip(SharedString::from(label), crew, label, &t).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        // Fills the box, so nothing is sent before the person has read it.
-                        this.composer.update(cx, |input, cx| {
-                            input.set_value(prompt, window, cx);
-                            input.focus(window, cx);
-                        });
-                        cx.notify();
-                    },
-                )),
-            );
-        }
 
         let content = div()
             .w_full()
@@ -93,8 +40,8 @@ impl NomiBotApp {
                     .text_color(t.text)
                     .child("What do you need done?"),
             )
-            .child(div().w_full().flex_shrink_0().child(composer))
-            .child(starters)
+            .child(self.start_box(&t, cx))
+            .child(self.home_question(&t, cx))
             .child(self.home_work(&t, cx));
 
         div()
@@ -126,6 +73,28 @@ impl NomiBotApp {
                 &t,
             ))
             .child(nv_scroll_y("home-scroll", &self.home_scroll, content))
+    }
+
+    /// The box above makes something. A question goes to the crew instead.
+    fn home_question(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+        div()
+            .debug_selector(|| "home-question".into())
+            .flex_shrink_0()
+            .child(
+                button(
+                    "home-question",
+                    "Just a question? Ask your crew",
+                    NvButtonVariant::Ghost,
+                    None,
+                    t,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.state.go_to(NavPage::Chats);
+                    this.composer
+                        .update(cx, |input, cx| input.focus(window, cx));
+                    cx.notify();
+                })),
+            )
     }
 
     fn home_actions(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
@@ -228,7 +197,7 @@ impl NomiBotApp {
             return page.child(nv_state_banner(
                 NvStateKind::Empty,
                 "Nothing in progress",
-                Some("Work you start in a project shows up here, along with anything that needs your approval.".into()),
+                Some("Work you start shows up here, along with anything that needs your approval.".into()),
                 Some(
                     button("home-projects", "Go to projects", NvButtonVariant::Secondary, None, t)
                         .on_click(cx.listener(|this, _, _, cx| {

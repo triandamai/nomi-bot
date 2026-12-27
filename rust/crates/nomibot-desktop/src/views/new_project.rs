@@ -48,17 +48,20 @@ impl NomiBotApp {
             cx.notify();
             return;
         }
+        self.clear_start_box(window, cx);
+        self.new_project_about_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn clear_start_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for input in [
+            &self.new_project_about_input,
             &self.new_project_name_input,
             &self.new_project_repository_input,
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
-        self.new_project_about_input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-            input.focus(window, cx);
-        });
-        cx.notify();
     }
 
     pub fn submit_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -77,6 +80,9 @@ impl NomiBotApp {
                 let _ = this.update_in(cx, move |app, window, cx| {
                     // Words that could not become work yet stay ready to send again.
                     let waiting = matches!(&result, Ok(started) if started.problem.is_some());
+                    if result.is_ok() {
+                        app.clear_start_box(window, cx);
+                    }
                     if app.state.finish_new_project(result) {
                         app.project_input.update(cx, |input, cx| {
                             let words = if waiting { about.trim() } else { "" };
@@ -122,8 +128,9 @@ impl NomiBotApp {
         .detach();
     }
 
-    pub fn render_new_project(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = NomiTokens::for_mode(self.state.dark_mode);
+    /// The box that starts a project, with its choices or ideas below it. Home and New project
+    /// share it.
+    pub fn start_box(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
         let form = &self.state.new_project;
         let kind = form.kind.and_then(|kind| {
             let mut all = CODE_KINDS.iter().chain(&CREATIVE_KINDS);
@@ -144,7 +151,7 @@ impl NomiBotApp {
             ("np-folder", format!("Files: {folder}"), StartChoice::Folder),
         ] {
             let open = form.open == Some(choice);
-            tools = tools.child(nv_choice_chip(id, label, None, open, &t).on_click(cx.listener(
+            tools = tools.child(nv_choice_chip(id, label, None, open, t).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.state.new_project.open = (!open).then_some(choice);
                     cx.notify();
@@ -158,7 +165,7 @@ impl NomiBotApp {
             NvButtonSize::Lg,
             Some(IconName::ArrowUp),
             None,
-            &t,
+            t,
         )
         .when(form.creating, |button| button.opacity(0.6))
         .tooltip(|window, cx| Tooltip::new("Start").build(window, cx))
@@ -172,7 +179,7 @@ impl NomiBotApp {
             tools.into_any_element(),
             send.into_any_element(),
             true,
-            &t,
+            t,
         )
         .debug_selector(|| "start-box".into())
         .flex_shrink_0()
@@ -192,13 +199,26 @@ impl NomiBotApp {
                 })
         } else {
             match form.open {
-                Some(StartChoice::Kind) => self.start_choices(self.new_project_kinds(&t, cx), &t),
+                Some(StartChoice::Kind) => self.start_choices(self.new_project_kinds(t, cx), t),
                 Some(StartChoice::Folder) => {
-                    self.start_choices(self.new_project_folder(&t, cx), &t)
+                    self.start_choices(self.new_project_folder(t, cx), t)
                 }
-                None => self.start_ideas(&t, cx),
+                None => self.start_ideas(t, cx),
             }
         };
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(20.0))
+            .child(composer)
+            .child(below)
+    }
+
+    pub fn render_new_project(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = NomiTokens::for_mode(self.state.dark_mode);
         let content = div()
             .w_full()
             .max_w(px(760.0))
@@ -218,8 +238,7 @@ impl NomiBotApp {
                     .text_color(t.text)
                     .child("What should we make?"),
             )
-            .child(composer)
-            .child(below);
+            .child(self.start_box(&t, cx));
 
         div()
             .flex_1()
