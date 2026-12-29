@@ -171,7 +171,7 @@ export async function finishGithub(visit: Visit, search: URLSearchParams, agent:
 			platform: 'web',
 		}, OAuthSessionSchema);
 		keep(visit, session);
-		return go('/notes');
+		return go('/home');
 	} catch (error) {
 		return backTo(trip.app, 'problem', keyOf(error));
 	}

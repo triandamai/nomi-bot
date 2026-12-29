@@ -49,7 +49,7 @@ const back = (state: string, more = 'code=theirs') => new URLSearchParams(`state
 test('this browser is signed in, and the cookie of the trip is gone', async () => {
 	const { jar, visit, response, state } = await begin();
 	expect(to(response)).toBe('https://google.example/auth');
-	expect(to(await finish(visit, back(state), 'Firefox'))).toBe('/notes');
+	expect(to(await finish(visit, back(state), 'Firefox'))).toBe('/home');
 	expect(asked).toEqual(['StartGoogle', 'ConfirmGoogle', 'SignInWithGoogle']);
 	expect(Object.fromEntries(jar)).toEqual({ access: 'a', refresh: 'r' });
 });

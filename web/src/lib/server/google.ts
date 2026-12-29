@@ -126,7 +126,7 @@ export async function finish(visit: Visit, search: URLSearchParams, agent: strin
 		const device = { name: browserName(agent), platform: 'web' };
 		const session = await ask(visit, 'SignInWithGoogle', SignInWithGoogleRequestSchema, { code, verifier: trip.secret, device }, SessionSchema);
 		keep(visit, session);
-		return go('/notes');
+		return go('/home');
 	} catch (error) {
 		return backTo(trip.app, 'problem', keyOf(error));
 	}

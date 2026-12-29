@@ -105,7 +105,7 @@ test('GitHub OAuth Protobuf RPC flow sets session cookies and clears the trip co
 	const state = (JSON.parse(jar.get('github')!) as { state: string }).state;
 
 	const finished = await finishGithub(visit, new URLSearchParams(`state=${state}&code=gh-code`), 'Chrome');
-	expect(finished.headers.get('location')).toBe('/notes');
+	expect(finished.headers.get('location')).toBe('/home');
 	expect(called).toEqual(['StartOAuth', 'ConfirmOAuth', 'SignInWithOAuth']);
 	expect(Object.fromEntries(jar)).toEqual({ access: 'acc-1', refresh: 'ref-1' });
 });

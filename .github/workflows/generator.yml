@@ -31,8 +31,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: 0
   FIELDS: >-
-    title:text, total:money, count:int, paid:bool, due:date, starts_at:datetime, status:enum(new|in_progress), source:ref(notes),
-    note:text?, tip:money?, seats:int?, sent:bool?, until:date?, ended_at:datetime?, kind:enum(a|b)?, other:ref(notes)?, parent:ref(samples)?
+    title:text, total:money, count:int, paid:bool, due:date, starts_at:datetime, status:enum(new|in_progress), source:ref(projects),
+    note:text?, tip:money?, seats:int?, sent:bool?, until:date?, ended_at:datetime?, kind:enum(a|b)?, other:ref(projects)?, parent:ref(samples)?
 
 jobs:
   rust:
