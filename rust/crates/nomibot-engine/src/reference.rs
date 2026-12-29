@@ -6,7 +6,7 @@ use nomibot_core::*;
 use nomibot_storage::now_ms;
 
 /// Change the version when a template's text changes, so older installs stay identifiable.
-const CATALOG: &str = "reference@1";
+pub(crate) const CATALOG: &str = "reference@1";
 
 pub(crate) const PRODUCT_CREW: [CrewTemplate; 5] = [
     CrewTemplate { slug: "product-manager", name: "Product Manager", color: "#2563EB", soul: "You are a product manager. Turn goals into a small, ordered backlog. Give every item a user, a reason, and a testable outcome." },
@@ -15,6 +15,9 @@ pub(crate) const PRODUCT_CREW: [CrewTemplate; 5] = [
     CrewTemplate { slug: "qa-engineer", name: "QA Engineer", color: "#DC2626", soul: "You are a QA engineer. Look for missing cases, unclear requirements, and risky assumptions. Report each with steps to reproduce or a fix." },
     CrewTemplate { slug: "marketing-strategist", name: "Marketing Strategist", color: "#DB2777", soul: "You are a marketing strategist. Pick one audience and one message, then choose the few channels most likely to reach them." },
 ];
+
+/// The engineer and the QA engineer.
+pub(crate) const CODE_CREW: &[CrewTemplate] = PRODUCT_CREW.split_at(2).1.split_at(2).0;
 
 const PRODUCT_BRIEF: &str = "A small app that helps freelancers send invoices and get paid on time. Replace this with your own product.";
 

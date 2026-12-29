@@ -756,3 +756,42 @@ fn parse_cli_stream_line_handles_claude_codex_gemini_opencode_and_acp() {
         Some(CliStreamEvent::TextDelta("acp!".into()))
     );
 }
+
+#[test]
+fn project_work_may_save_files_in_its_folder_but_never_skips_all_checks() {
+    use nomibot_agent::{build_cli_invocation, build_project_invocation};
+    let build = |flavor, level| {
+        build_project_invocation(flavor, None, "build it", "/tmp", "default", level).args
+    };
+    let has = |args: &[String], pair: [&str; 2]| args.windows(2).any(|w| w == pair);
+
+    for level in [PermissionLevel::Confined, PermissionLevel::FullAccess] {
+        let claude = build(AcpFlavor::ClaudeCode, level);
+        assert!(has(&claude, ["--permission-mode", "acceptEdits"]));
+        let codex = build(AcpFlavor::Codex, level);
+        assert_eq!(codex[0], "exec");
+        assert!(has(&codex, ["--sandbox", "workspace-write"]));
+        assert!(codex.contains(&"--skip-git-repo-check".to_owned()));
+        let gemini = build(AcpFlavor::GeminiCli, level);
+        assert!(has(&gemini, ["--approval-mode", "auto_edit"]));
+        for args in [&claude, &codex] {
+            assert_eq!(args.last().unwrap(), "build it");
+        }
+        for args in [claude, codex, gemini] {
+            let all = args.join(" ").to_lowercase();
+            assert!(!all.contains("bypass") && !all.contains("yolo") && !all.contains("danger"));
+        }
+    }
+    // Someone who wants to be asked first is not overruled, and neither is their own command.
+    let plain = build_cli_invocation(AcpFlavor::ClaudeCode, None, "build it", "/tmp", "default");
+    assert_eq!(build(AcpFlavor::ClaudeCode, PermissionLevel::Ask), plain.args);
+    let own = build_project_invocation(
+        AcpFlavor::ClaudeCode,
+        Some("sh fake.sh"),
+        "x",
+        "/tmp",
+        "default",
+        PermissionLevel::Confined,
+    );
+    assert_eq!(own.args, ["fake.sh"]);
+}

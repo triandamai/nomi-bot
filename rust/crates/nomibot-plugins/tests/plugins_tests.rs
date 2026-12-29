@@ -341,3 +341,76 @@ async fn markdown_vault_memory_backend_roundtrips() {
     assert_eq!(hits.len(), 1);
     assert!(vault.remove("note-1").await.unwrap());
 }
+
+#[cfg(unix)]
+#[test]
+fn confined_paths_cannot_leave_through_links_or_dots() {
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret"), "s").unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let link = |to: &std::path::Path, name: &str| {
+        std::os::unix::fs::symlink(to, ws.path().join(name)).unwrap()
+    };
+    link(outside.path(), "dir");
+    link(&outside.path().join("secret"), "file");
+    link(&outside.path().join("not-yet"), "dangling");
+    std::fs::create_dir(ws.path().join("src")).unwrap();
+    link(&ws.path().join("src"), "inside");
+
+    let dots = format!("{}/../elsewhere", ws.path().display());
+    for bad in ["dir/secret", "dir/new/file", "file", "dangling", &dots] {
+        assert!(resolve_safe_path(ws.path(), bad, true).is_err(), "{bad}");
+    }
+    for good in [".", "src/new/file.js", "inside/file.js"] {
+        assert!(resolve_safe_path(ws.path(), good, true).is_ok(), "{good}");
+    }
+    assert!(resolve_safe_path(ws.path(), "dir/secret", false).is_ok());
+}
+
+#[tokio::test]
+async fn long_text_in_any_language_is_cut_without_crashing() {
+    let storage = Storage::open_in_memory().unwrap();
+    let tools = ToolRegistry::new();
+    let skills = Arc::new(SkillEngine::new(storage.clone(), vec![]));
+    register_builtin_tools(&tools, storage.clone(), skills);
+    let ws = tempfile::tempdir().unwrap();
+    let text = format!("a{}", "é".repeat(20_000));
+    for name in ["long.txt", "AGENTS.md"] {
+        std::fs::write(ws.path().join(name), &text).unwrap();
+    }
+    let ctx = test_ctx(ws.path().to_path_buf(), true);
+    let read = tools
+        .execute("read_file", &ctx, json!({"path": "long.txt"}))
+        .await;
+    assert!(read.text.ends_with("…(truncated)"));
+    let ran = tools
+        .execute("run_command", &ctx, json!({"command": "cat long.txt"}))
+        .await;
+    assert!(ran.text.ends_with("…(truncated)"));
+
+    let request = ContextRequest {
+        agent_id: "a".into(),
+        conversation_id: "c".into(),
+        thread_id: "t".into(),
+        workspace_dir: ws.path().to_path_buf(),
+    };
+    let rules = |blocks: Vec<ContextBlock>| {
+        blocks
+            .into_iter()
+            .find(|b| b.provider_id == "workspace_rules")
+    };
+    let registry = ContextRegistry::new();
+    register_default_context_providers(&registry, storage.clone());
+    assert!(rules(registry.assemble(&storage, &request).await).is_some());
+
+    #[cfg(unix)]
+    {
+        // A rules file that links elsewhere must not be put into the prompt.
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), "s").unwrap();
+        std::fs::remove_file(ws.path().join("AGENTS.md")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret"), ws.path().join("AGENTS.md"))
+            .unwrap();
+        assert!(rules(registry.assemble(&storage, &request).await).is_none());
+    }
+}

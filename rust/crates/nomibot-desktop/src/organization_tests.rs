@@ -6,6 +6,30 @@ fn app() -> DesktopAppState {
     app
 }
 
+/// A project with only a name, for tests that are about something else.
+impl DesktopAppState {
+    pub fn create_project(&mut self, name: &str) -> bool {
+        let Some(organization_id) = self.organization.selected_id.clone() else {
+            return self.refuse("Create an organization first.");
+        };
+        let command = Command::StartProject {
+            draft: ProjectDraft {
+                organization_id,
+                department_id: None,
+                name: name.trim().into(),
+                description: String::new(),
+                kind: None,
+                folder: ProjectFolder::New { parent: None },
+            },
+        };
+        let Some(id) = self.organization_command(command, "Project created") else {
+            return false;
+        };
+        self.select_project(&id);
+        true
+    }
+}
+
 fn app_with_project() -> DesktopAppState {
     let mut app = app();
     assert!(app.create_organization("Acme"));
@@ -317,4 +341,11 @@ fn automations_say_when_they_need_someone_on_any_page() {
         app.status_banner.as_deref(),
         Some("Check the numbers is waiting for your approval.")
     );
+}
+
+#[test]
+fn a_new_project_has_a_folder_for_its_whole_crew() {
+    let app = app_with_project();
+    let folder = app.selected_project().unwrap().project.folder.clone();
+    assert!(std::path::Path::new(&folder.unwrap()).is_dir());
 }

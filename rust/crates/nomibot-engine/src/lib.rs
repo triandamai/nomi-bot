@@ -7,10 +7,15 @@ mod crew;
 mod overview;
 mod packages;
 mod production;
+mod project_files;
+mod project_run;
+mod projects;
 mod reference;
 mod studio;
 
 pub use crew::base_name;
+pub use projects::{ProjectRequest, StartedProject};
+pub use project_run::{is_local_address, ProjectRun, RunState, RunTarget};
 
 use async_trait::async_trait;
 use nomibot_agent::{
@@ -80,6 +85,7 @@ pub struct NomiBotEngine {
     override_provider: Option<Arc<dyn LlmProvider>>,
     started_at_ms: u64,
     active_pairing: Arc<Mutex<Option<(String, u64)>>>,
+    project_runs: project_run::ProjectRuns,
 }
 
 impl NomiBotEngine {
@@ -162,6 +168,7 @@ impl NomiBotEngine {
             live_tx,
             phases: Arc::new(Mutex::new(HashMap::new())),
             cancel_flags: Arc::new(Mutex::new(HashMap::new())),
+            project_runs: Default::default(),
             override_provider,
             started_at_ms: now_ms(),
             active_pairing: Arc::new(Mutex::new(None)),
@@ -323,6 +330,21 @@ impl NomiBotEngine {
     /// Tells an agent still working on a task to stop.
     fn stop_task(&self, task_id: &str) {
         self.cancel_flag_for(task_id).store(true, Ordering::Relaxed);
+    }
+
+    /// Lets the steps of a stopped plan run again. An agent that is still stopping keeps its own
+    /// request to stop.
+    fn forget_stop_requests(&self, plan_id: &str) -> Result<(), CoreError> {
+        let stopped =
+            |task: &Task| matches!(task.status, TaskStatus::Failed | TaskStatus::Cancelled);
+        if self.storage.get_task(plan_id)?.as_ref().is_some_and(stopped) {
+            let steps = self.storage.list_task_children(plan_id)?;
+            let mut flags = self.cancel_flags.lock().unwrap();
+            for step in steps {
+                flags.remove(&step.id);
+            }
+        }
+        Ok(())
     }
 
     fn publish_event(&self, event: DomainEventEnvelope) {
@@ -504,7 +526,7 @@ impl NomiBotEngine {
                 "Execution tasks must be assigned to an agent.",
             ));
         }
-        let agent = self
+        let mut agent = self
             .storage
             .get_agent(&assignee.participant_id)?
             .ok_or_else(|| {
@@ -527,10 +549,12 @@ impl NomiBotEngine {
                 .join("\n");
             format!("\n\nDelegated task status:\n{summaries}")
         };
+        let folder = self.enter_project_folder(&task.project_id, &mut agent);
         let user_text = format!(
-            "Task: {}\n\n{}{}{}",
+            "Task: {}\n\n{}{}{}{}",
             task.title,
             task.description,
+            folder.as_deref().unwrap_or_default(),
             child_context,
             self.task_reference(&task, &agent.id)?
         );
@@ -560,7 +584,10 @@ impl NomiBotEngine {
             }),
             cancel_flag,
         };
-        let mut result = runtime.run_turn(input).await;
+        let mut result = match folder {
+            Ok(_) => runtime.run_turn(input).await,
+            Err(error) => Err(error),
+        };
         if let Ok(TurnOutcome::Reply { text, blocks, .. }) = &result {
             // Save the reply first so a failed production can be understood and retried.
             let message = make_assistant_message(
@@ -1272,6 +1299,32 @@ impl NomiBotEngine {
                     result: CommandResult::Created { id: project.id },
                 })
             }
+            Command::StartProject { draft } => {
+                let (project, event) = self
+                    .start_project(&draft, projects::CLONE_PROTOCOLS)
+                    .await?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                // The project is saved, so a problem here must not look like nothing was made.
+                if let Err(error) = self.staff_project(&project) {
+                    tracing::warn!("project crew not added: {}", error.user_message());
+                }
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Created { id: project.id },
+                })
+            }
+            Command::SetProjectFolder { project_id, folder } => {
+                let event = self.set_project_folder(&project_id, &folder)?;
+                let committed_seq = event.seq;
+                self.publish_event(event);
+                Ok(CommandOutcome {
+                    command_id: env.command_id,
+                    committed_seq,
+                    result: CommandResult::Ack,
+                })
+            }
             Command::SetProjectContext {
                 project_id,
                 expected_revision,
@@ -1540,6 +1593,7 @@ impl NomiBotEngine {
             | Command::AssignTask { .. }
             | Command::SetTaskStatus { .. }
             | Command::AddTaskDependency { .. }
+            | Command::UpdateTaskPlan { .. }
             | Command::CreateTaskPlan { .. }) => self.apply_task(env.command_id, &command),
             Command::StartTaskPlan { task_id } => {
                 self.check_plan_can_run(&task_id)?;
@@ -1559,6 +1613,25 @@ impl NomiBotEngine {
             } => {
                 self.delete_organization(&organization_id, remove_unused_crew)?;
                 self.acknowledge(env.command_id)
+            }
+            Command::ResumeTaskPlan { task_id } => {
+                self.check_plan_can_run(&task_id)?;
+                self.forget_stop_requests(&task_id)?;
+                self.apply_task(env.command_id, &Command::ResumeTaskPlan { task_id })
+            }
+            Command::ProposeWork {
+                project_id,
+                instruction,
+            } => {
+                let plan = self.assignment_plan(&project_id, &instruction)?;
+                self.apply_task(
+                    env.command_id,
+                    &Command::CreateTaskPlan {
+                        project_id,
+                        plan,
+                        start: false,
+                    },
+                )
             }
             Command::AssignWork {
                 project_id,
@@ -2877,6 +2950,12 @@ impl NomiBotEngine {
             SnapshotQuery::PlanDetail { task_id } => {
                 SnapshotData::PlanDetail(self.plan_detail(&task_id)?)
             }
+            SnapshotQuery::ProjectFiles { project_id } => {
+                SnapshotData::ProjectFiles(self.project_files(&project_id)?)
+            }
+            SnapshotQuery::ProjectFile { project_id, path } => {
+                SnapshotData::ProjectFile(self.project_file(&project_id, &path)?)
+            }
             SnapshotQuery::CrewCatalog { search } => {
                 SnapshotData::CrewCatalog(self.crew_catalog(search.as_deref())?)
             }
@@ -3176,10 +3255,20 @@ impl GatewayEnginePort for EngineGatewayAdapter {
     }
     async fn dispatch(&self, env: CommandEnvelope) -> Result<CommandOutcome, CoreError> {
         self.authorize(env.command.acting_participant())?;
+        if env.command.names_host_folder() {
+            return Err(CoreError::permission_denied(
+                "Choose the folder on the computer that runs Nomi.",
+            ));
+        }
         self.0.dispatch_command(env).await
     }
     async fn query(&self, query: SnapshotQuery) -> Result<SnapshotResponse, CoreError> {
         self.authorize(query.acting_participant())?;
+        if query.reads_host_files() {
+            return Err(CoreError::permission_denied(
+                "Open project files on the computer that runs Nomi.",
+            ));
+        }
         self.0.query_snapshot(query)
     }
     fn subscribe_events(&self) -> broadcast::Receiver<DomainEventEnvelope> {

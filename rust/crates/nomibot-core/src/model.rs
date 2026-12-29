@@ -698,6 +698,79 @@ pub struct Project {
     pub context_revision: u64,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    #[serde(default)]
+    pub kind: Option<ProjectKind>,
+    /// Where the whole crew works. Without one, each agent uses its own folder.
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectKind {
+    Game,
+    App,
+    Website,
+    Software,
+    Presentation,
+    Video,
+    Design,
+    Document,
+}
+
+impl ProjectKind {
+    pub const ALL: [Self; 8] = [
+        Self::Game,
+        Self::App,
+        Self::Website,
+        Self::Software,
+        Self::Presentation,
+        Self::Video,
+        Self::Design,
+        Self::Document,
+    ];
+
+    /// Used in sentences and in storage.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Game => "game",
+            Self::App => "app",
+            Self::Website => "website",
+            Self::Software => "software",
+            Self::Presentation => "presentation",
+            Self::Video => "video",
+            Self::Design => "design",
+            Self::Document => "document",
+        }
+    }
+
+    pub fn is_code(self) -> bool {
+        matches!(
+            self,
+            Self::Game | Self::App | Self::Website | Self::Software
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ProjectFolder {
+    /// Makes a folder named after the project. Without a parent, Nomi keeps it with its data.
+    New { parent: Option<String> },
+    /// Uses a folder that is already on this computer.
+    Existing { path: String },
+    /// Copies a Git repository into a folder made for it.
+    Repository { url: String, parent: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDraft {
+    pub organization_id: String,
+    pub department_id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub kind: Option<ProjectKind>,
+    pub folder: ProjectFolder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -945,4 +1018,71 @@ pub struct ExecutionAttempt {
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub finished_at_ms: Option<u64>,
+}
+
+impl ProjectDraft {
+    /// The folder a person named on the computer that runs Nomi.
+    pub fn host_folder(&self) -> Option<&str> {
+        self.folder.host_path()
+    }
+}
+
+impl ProjectFolder {
+    /// The place on this computer it names, if any.
+    pub fn host_path(&self) -> Option<&str> {
+        match self {
+            Self::New { parent } | Self::Repository { parent, .. } => parent.as_deref(),
+            Self::Existing { path } => Some(path),
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), crate::error::CoreError> {
+        match self.host_path() {
+            Some(path) if !std::path::Path::new(path).is_absolute() => Err(crate::error::CoreError::validation(
+                Some("folder"),
+                "Choose the full path of a folder.",
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Accepts `https://host/path`, `ssh://user@host/path`, and `user@host:path`. Anything else can
+/// read local files, run commands, or leave a password in the copied repository.
+pub(crate) fn is_repository_address(url: &str) -> bool {
+    let word = |text: &str, extra: &str| {
+        !text.is_empty()
+            && !text.starts_with('-')
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    let path = |text: &str| {
+        !text.starts_with('-')
+            && text.chars().any(|c| c.is_ascii_alphanumeric())
+            && text
+                .chars()
+                .all(|c| !c.is_whitespace() && !c.is_control() && !"?#@\\".contains(c))
+    };
+    let host = |text: &str| match text.split_once(':') {
+        Some((name, port)) => word(name, ".-") && port.parse::<u16>().is_ok(),
+        None => word(text, ".-"),
+    };
+    let user_and = |text: &str, host_ok: &dyn Fn(&str) -> bool| match text.split_once('@') {
+        Some((user, rest)) => word(user, "._-") && host_ok(rest),
+        None => host_ok(text),
+    };
+    if url.len() > 500 {
+        return false;
+    }
+    if let Some(rest) = url.strip_prefix("https://") {
+        rest.split_once('/').is_some_and(|(h, p)| host(h) && path(p))
+    } else if let Some(rest) = url.strip_prefix("ssh://") {
+        rest.split_once('/')
+            .is_some_and(|(h, p)| user_and(h, &host) && path(p))
+    } else {
+        url.split_once(':').is_some_and(|(h, p)| {
+            h.contains('@') && user_and(h, &|name| word(name, ".-")) && path(p)
+        })
+    }
 }

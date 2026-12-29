@@ -21,6 +21,8 @@ use crate::ds::tokens::CrewId;
 use crate::home::HomeState;
 use crate::navigation::NoticeTimes;
 use crate::new_crew::NewCrewState;
+use crate::new_project::NewProjectState;
+use crate::workspace::WorkspaceState;
 use crate::organization::OrganizationState;
 use crate::permissions::{ComputerPermissionsState, PERMISSIONS_COMPLETED_META_KEY};
 use crate::profile::{
@@ -57,6 +59,8 @@ pub struct ComposerAttachment {
 pub enum NavPage {
     Home,
     NewCrew,
+    NewProject,
+    Project,
     ShowcaseSession,
     Chats,
     Channels,
@@ -180,6 +184,8 @@ pub struct DesktopAppState {
     pub model_picker_for_new_crew: bool,
     pub model_picker_cache: HashMap<ModelPickerProvider, ModelFetchState>,
     pub new_crew: NewCrewState,
+    pub new_project: NewProjectState,
+    pub workspace: WorkspaceState,
     pub cli_subscriptions: Vec<CliSubscriptionStatus>,
     pub selected_provider_preset: ProviderKind,
 
@@ -355,6 +361,8 @@ impl DesktopAppState {
             model_picker_for_new_crew: false,
             model_picker_cache: HashMap::new(),
             new_crew: NewCrewState::default(),
+            new_project: NewProjectState::default(),
+            workspace: WorkspaceState::default(),
             cli_subscriptions: detect_cli_subscriptions(),
             selected_provider_preset: ProviderKind::Anthropic,
             selected_agent_id: "atlas".into(),
@@ -978,7 +986,7 @@ impl DesktopAppState {
     }
 
     /// Reports a finished command and reloads what is on screen.
-    pub fn settle(&mut self, res: &Result<CommandOutcome, CoreError>) {
+    pub fn settle<T>(&mut self, res: &Result<T, CoreError>) {
         match res {
             Ok(_) => {
                 self.status_banner = None;

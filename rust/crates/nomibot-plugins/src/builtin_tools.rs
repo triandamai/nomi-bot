@@ -18,16 +18,41 @@ pub fn resolve_safe_path(workspace_dir: &Path, raw: &str, confined: bool) -> Res
         return Err("Path is required.".into());
     }
     let candidate = Path::new(trimmed);
-    if candidate.is_absolute() {
-        if confined && !candidate.starts_with(workspace_dir) {
-            return Err("Path is outside this agent's workspace.".into());
-        }
-        return Ok(candidate.to_path_buf());
+    if confined && candidate.is_absolute() && !candidate.starts_with(workspace_dir) {
+        return Err(OUTSIDE.into());
     }
     if confined && candidate.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("Parent directory traversal ('..') is blocked in confined mode.".into());
     }
-    Ok(workspace_dir.join(candidate))
+    // Joining an absolute path gives that path.
+    let path = workspace_dir.join(candidate);
+    if confined && leaves_through_link(workspace_dir, &path) {
+        return Err(OUTSIDE.into());
+    }
+    Ok(path)
+}
+
+const OUTSIDE: &str = "Path is outside this agent's workspace.";
+
+/// Follows links in the part of `path` that already exists. A link to nothing also
+/// counts as leaving, because writing to it would create the file it points at.
+fn leaves_through_link(workspace_dir: &Path, path: &Path) -> bool {
+    let Ok(root) = workspace_dir.canonicalize() else {
+        // Nothing is there yet, so there are no links to follow.
+        return false;
+    };
+    path.ancestors()
+        .find(|p| p.symlink_metadata().is_ok())
+        .is_none_or(|p| !p.canonicalize().is_ok_and(|real| real.starts_with(&root)))
+}
+
+/// The start of `text`, at most `max` bytes, without splitting a character.
+pub(crate) fn cut(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 pub fn register_builtin_tools(registry: &ToolRegistry, storage: Storage, skills: Arc<SkillEngine>) {
@@ -70,7 +95,7 @@ impl ToolPlugin for ReadFileTool {
         };
         match tokio::fs::read_to_string(&path).await {
             Ok(text) => {
-                let capped = if text.len() > 32_000 { format!("{}\n…(truncated)", &text[..32_000]) } else { text };
+                let capped = if text.len() > 32_000 { format!("{}\n…(truncated)", cut(&text, 32_000)) } else { text };
                 ToolOutcome::ok(capped)
             }
             Err(e) => ToolOutcome::err(format!("Could not read file: {e}")),
@@ -226,7 +251,7 @@ impl ToolPlugin for RunCommandTool {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 let combined = format!("{stdout}{}", if stderr.is_empty() { String::new() } else { format!("\n{stderr}") });
-                let capped = if combined.len() > 20_000 { format!("{}\n…(truncated)", &combined[..20_000]) } else { combined };
+                let capped = if combined.len() > 20_000 { format!("{}\n…(truncated)", cut(&combined, 20_000)) } else { combined };
                 if out.status.success() {
                     ToolOutcome::ok(if capped.trim().is_empty() { "(ok, no output)".into() } else { capped })
                 } else {

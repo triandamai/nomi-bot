@@ -348,3 +348,93 @@ pub fn slides_to_html(title: &str, source: &str) -> String {
         .collect();
     html_page(title, SLIDES_CSS, &body)
 }
+
+/// One block on a slide, as plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlidePart {
+    Heading(u8, String),
+    Text(String),
+    /// The bullet or number, then the words.
+    Item(String, String),
+    Quote(String),
+    Code(String),
+}
+
+/// Undoes `inline_html`. The words were escaped, so every tag in here was added by Nomi.
+fn plain_text(html: &str) -> String {
+    let mut text = html.to_owned();
+    for tag in ["<br>", "<strong>", "</strong>", "<code>", "</code>"] {
+        text = text.replace(tag, "");
+    }
+    for (escaped, plain) in [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        // Last, so an escaped "&lt;" in the words stays as it was written.
+        ("&amp;", "&"),
+    ] {
+        text = text.replace(escaped, plain);
+    }
+    mask_secrets_in_text(text.trim_end())
+}
+
+fn slide_parts(mut html: &str) -> Vec<SlidePart> {
+    const BLOCKS: [(&str, &str); 10] = [
+        ("<h1>", "</h1>"),
+        ("<h2>", "</h2>"),
+        ("<h3>", "</h3>"),
+        ("<h4>", "</h4>"),
+        ("<h5>", "</h5>"),
+        ("<h6>", "</h6>"),
+        ("<p>", "</p>"),
+        ("<li>", "</li>"),
+        ("<blockquote>", "</blockquote>"),
+        ("<pre><code>", "</code></pre>"),
+    ];
+    let mut parts = Vec::new();
+    let mut number: Option<usize> = None;
+    while let Some(start) = html.find('<') {
+        html = &html[start..];
+        let block = BLOCKS.iter().enumerate().find_map(|(index, (open, close))| {
+            let inside = html.strip_prefix(open)?;
+            let end = inside.find(close)?;
+            Some((index, &inside[..end], &inside[end + close.len()..]))
+        });
+        let Some((index, inside, rest)) = block else {
+            if html.starts_with("<ol>") {
+                number = Some(0);
+            } else if html.starts_with("<ul>") {
+                number = None;
+            }
+            html = &html[1..];
+            continue;
+        };
+        html = rest;
+        let text = plain_text(inside);
+        parts.push(match index {
+            0..=5 => SlidePart::Heading(index as u8 + 1, text),
+            6 => SlidePart::Text(text),
+            7 => {
+                number = number.map(|n| n + 1);
+                SlidePart::Item(number.map_or("•".into(), |n| format!("{n}.")), text)
+            }
+            8 => SlidePart::Quote(text),
+            _ => SlidePart::Code(text),
+        });
+    }
+    parts
+}
+
+/// Reads back a deck made by `slides_to_html`, so it can be drawn without running any HTML.
+/// Returns nothing for other pages.
+pub fn slides_from_html(html: &str) -> Option<Vec<Vec<SlidePart>>> {
+    let (_, body) = html.split_once(SLIDES_CSS)?;
+    let slides: Vec<_> = body
+        .split("<section>")
+        .skip(1)
+        .map(|slide| slide_parts(slide.split("</section>").next().unwrap_or(slide)))
+        .filter(|parts| !parts.is_empty())
+        .collect();
+    (!slides.is_empty()).then_some(slides)
+}

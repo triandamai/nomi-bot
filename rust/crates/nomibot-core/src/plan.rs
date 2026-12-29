@@ -122,6 +122,55 @@ impl TaskPlanDraft {
         self.execution_order().map(|_| ())
     }
 
+    /// Leaves out a step. Steps that waited for it wait for what it waited for.
+    pub fn without_step(mut self, key: &str) -> Self {
+        let Some(index) = self.steps.iter().position(|s| s.key == key) else {
+            return self;
+        };
+        let removed = self.steps.remove(index);
+        for step in &mut self.steps {
+            if let Some(at) = step.depends_on.iter().position(|d| d == key) {
+                step.depends_on.remove(at);
+                for earlier in &removed.depends_on {
+                    if !step.depends_on.contains(earlier) {
+                        step.depends_on.push(earlier.clone());
+                    }
+                }
+            }
+            if let Some(deliverable) = &mut step.deliverable {
+                if deliverable.revises_step.as_deref() == Some(key) {
+                    deliverable.revises_step = None;
+                }
+            }
+        }
+        self
+    }
+
+    /// Adds a last step, done by whoever has the step before it.
+    pub fn with_step(mut self, title: &str) -> Self {
+        let waits_for = |key: &String| self.steps.iter().any(|s| s.depends_on.contains(key));
+        let depends_on = self
+            .steps
+            .iter()
+            .map(|s| s.key.clone())
+            .filter(|key| !waits_for(key))
+            .collect();
+        let mut number = self.steps.len() + 1;
+        while self.steps.iter().any(|s| s.key == format!("step-{number}")) {
+            number += 1;
+        }
+        self.steps.push(TaskPlanStep {
+            key: format!("step-{number}"),
+            title: title.trim().into(),
+            description: self.description.clone(),
+            priority: TaskPriority::Normal,
+            assignee: self.steps.last().and_then(|s| s.assignee.clone()),
+            depends_on,
+            deliverable: None,
+        });
+        self
+    }
+
     /// Step indexes ordered so every step follows the steps it depends on.
     pub fn execution_order(&self) -> Result<Vec<usize>, CoreError> {
         let index: HashMap<&str, usize> = self

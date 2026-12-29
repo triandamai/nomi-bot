@@ -1000,6 +1000,142 @@ pub(crate) fn create_plan(
         ),
         "save task plan",
     )?;
+    events.extend(create_plan_steps(
+        tx,
+        command_id,
+        project_id,
+        &parent.id,
+        plan,
+        timestamp_ms,
+    )?);
+    if start {
+        events.extend(set_task_status_and_dispatch_ready_children(
+            tx,
+            command_id,
+            &parent.id,
+            TaskStatus::InProgress,
+            timestamp_ms,
+        )?);
+    }
+    Ok((parent.id, events))
+}
+
+fn require_plan(conn: &Connection, task_id: &str) -> Result<Task, CoreError> {
+    if !is_plan(conn, task_id)? {
+        return Err(CoreError::not_found("plan", task_id, "Plan not found."));
+    }
+    require_task(conn, task_id)
+}
+
+/// Nothing has run yet, so the old steps have no history to keep.
+fn update_plan(
+    tx: &Transaction<'_>,
+    command_id: &str,
+    task_id: &str,
+    plan: &TaskPlanDraft,
+    timestamp_ms: u64,
+) -> Result<Vec<DomainEventEnvelope>, CoreError> {
+    let current = require_plan(tx, task_id)?;
+    if current.status != TaskStatus::Pending {
+        return Err(CoreError::conflict(
+            "This plan has already started, so its steps can't change.",
+            None,
+        ));
+    }
+    db(
+        tx.execute(
+            "DELETE FROM tasks WHERE parent_task_id = ?1",
+            params![task_id],
+        ),
+        "replace plan steps",
+    )?;
+    db(
+        tx.execute(
+            "UPDATE tasks SET title = ?2, description = ?3, updated_at_ms = ?4 WHERE id = ?1",
+            params![task_id, plan.title, plan.description, timestamp_ms as i64],
+        ),
+        "update plan",
+    )?;
+    create_plan_steps(
+        tx,
+        command_id,
+        &current.project_id,
+        task_id,
+        plan,
+        timestamp_ms,
+    )
+}
+
+/// Puts unfinished steps back in line and starts the plan again.
+fn resume_plan(
+    tx: &Transaction<'_>,
+    command_id: &str,
+    task_id: &str,
+    timestamp_ms: u64,
+) -> Result<Vec<DomainEventEnvelope>, CoreError> {
+    let plan = require_plan(tx, task_id)?;
+    if !matches!(plan.status, TaskStatus::Failed | TaskStatus::Cancelled) {
+        return Err(CoreError::conflict(
+            "Only a plan that stopped can carry on.",
+            None,
+        ));
+    }
+    let stopped = {
+        let mut statement = db(
+            tx.prepare(
+                "SELECT id FROM tasks
+                 WHERE (id = ?1 OR parent_task_id = ?1) AND status IN ('failed', 'cancelled')
+                 ORDER BY created_at_ms, rowid",
+            ),
+            "find stopped steps",
+        )?;
+        let rows = db(
+            statement.query_map(params![task_id], |row| row.get::<_, String>(0)),
+            "find stopped steps",
+        )?;
+        db(rows.collect::<Result<Vec<_>, _>>(), "find stopped steps")?
+    };
+    let mut events = Vec::new();
+    for id in stopped {
+        let from = require_task(tx, &id)?.status;
+        db(
+            tx.execute(
+                "UPDATE tasks SET status = 'pending', updated_at_ms = ?2 WHERE id = ?1",
+                params![id, timestamp_ms as i64],
+            ),
+            "reopen step",
+        )?;
+        events.push(append_event_to_connection_with_metadata(
+            tx,
+            DomainEvent::TaskStatusChanged {
+                task_id: id,
+                from,
+                to: TaskStatus::Pending,
+            },
+            timestamp_ms,
+            Some(&plan.correlation_id),
+            Some(command_id),
+        )?);
+    }
+    events.extend(set_task_status_and_dispatch_ready_children(
+        tx,
+        command_id,
+        task_id,
+        TaskStatus::InProgress,
+        timestamp_ms,
+    )?);
+    Ok(events)
+}
+
+fn create_plan_steps(
+    tx: &Transaction<'_>,
+    command_id: &str,
+    project_id: &str,
+    plan_id: &str,
+    plan: &TaskPlanDraft,
+    timestamp_ms: u64,
+) -> Result<Vec<DomainEventEnvelope>, CoreError> {
+    let mut events = Vec::new();
     let mut ids = std::collections::HashMap::new();
     for index in plan.execution_order()? {
         let step = &plan.steps[index];
@@ -1008,7 +1144,7 @@ pub(crate) fn create_plan(
             command_id,
             NewTask {
                 project_id,
-                parent_task_id: Some(&parent.id),
+                parent_task_id: Some(plan_id),
                 title: &step.title,
                 description: &step.description,
                 priority: step.priority,
@@ -1063,16 +1199,7 @@ pub(crate) fn create_plan(
         }
         ids.insert(step.key.as_str(), task.id);
     }
-    if start {
-        events.extend(set_task_status_and_dispatch_ready_children(
-            tx,
-            command_id,
-            &parent.id,
-            TaskStatus::InProgress,
-            timestamp_ms,
-        )?);
-    }
-    Ok((parent.id, events))
+    Ok(events)
 }
 
 fn would_create_dependency_cycle(
@@ -1324,6 +1451,14 @@ impl Storage {
                         create_plan(&tx, command_id, project_id, plan, *start, timestamp_ms)?;
                     (CommandResult::Created { id: task_id }, events)
                 }
+                Command::UpdateTaskPlan { task_id, plan } => (
+                    CommandResult::Ack,
+                    update_plan(&tx, command_id, task_id, plan, timestamp_ms)?,
+                ),
+                Command::ResumeTaskPlan { task_id } => (
+                    CommandResult::Ack,
+                    resume_plan(&tx, command_id, task_id, timestamp_ms)?,
+                ),
                 Command::StartTaskPlan { task_id } => {
                     if !is_plan(&tx, task_id)? {
                         return Err(CoreError::not_found("plan", task_id, "Plan not found."));

@@ -184,6 +184,15 @@ pub enum Command {
         name: String,
         description: String,
     },
+    /// Creates a project with a type and a folder its whole crew works in.
+    StartProject {
+        draft: crate::model::ProjectDraft,
+    },
+    /// Gives a project made before folders existed one its whole crew works in.
+    SetProjectFolder {
+        project_id: String,
+        folder: crate::model::ProjectFolder,
+    },
     CreateTask {
         project_id: String,
         title: String,
@@ -304,6 +313,20 @@ pub enum Command {
     AssignWork {
         project_id: String,
         instruction: String,
+    },
+    /// Plans work from a plain request, and waits for a person to start it.
+    ProposeWork {
+        project_id: String,
+        instruction: String,
+    },
+    /// Replaces the steps of a plan that has not started.
+    UpdateTaskPlan {
+        task_id: String,
+        plan: TaskPlanDraft,
+    },
+    /// Carries on with a plan that failed or was stopped. Finished steps stay finished.
+    ResumeTaskPlan {
+        task_id: String,
     },
 
     // Studio
@@ -574,9 +597,25 @@ impl Command {
         }
     }
 
+    /// Whether this names a folder, or downloads with the accounts, of the computer that runs Nomi.
+    pub fn names_host_folder(&self) -> bool {
+        match self {
+            Self::StartProject {
+                draft: crate::model::ProjectDraft { folder, .. },
+            }
+            | Self::SetProjectFolder { folder, .. } => {
+                folder.host_path().is_some()
+                    || matches!(folder, crate::model::ProjectFolder::Repository { .. })
+            }
+            _ => false,
+        }
+    }
+
     fn minimum_schema_version(&self) -> u16 {
         match self {
             Self::CreateCrewMember { .. }
+            | Self::StartProject { .. }
+            | Self::SetProjectFolder { .. }
             | Self::ExportArtifact { .. }
             | Self::InstallReferenceOrganization { .. }
             | Self::DeleteOrganization { .. }
@@ -587,6 +626,9 @@ impl Command {
             | Self::StartStudioProduction { .. }
             | Self::UpdateStudioSettings { .. }
             | Self::AssignWork { .. }
+            | Self::ProposeWork { .. }
+            | Self::UpdateTaskPlan { .. }
+            | Self::ResumeTaskPlan { .. }
             | Self::PublishCrew { .. }
             | Self::ImportCrewPackage { .. }
             | Self::InstallCrewPackage { .. }
@@ -674,13 +716,30 @@ impl Command {
                 department_id,
                 name,
                 description,
-            } => {
-                require_non_empty("organization_id", organization_id)?;
-                if let Some(department_id) = department_id {
-                    require_non_empty("department_id", department_id)?;
+            } => validate_project(organization_id, department_id.as_deref(), name, description),
+            Self::SetProjectFolder { folder, .. } => match folder {
+                crate::model::ProjectFolder::Repository { .. } => Err(CoreError::validation(
+                    Some("folder"),
+                    "Start a new project to copy a repository.",
+                )),
+                _ => folder.validate(),
+            },
+            Self::StartProject { draft } => {
+                validate_project(
+                    &draft.organization_id,
+                    draft.department_id.as_deref(),
+                    &draft.name,
+                    &draft.description,
+                )?;
+                if let crate::model::ProjectFolder::Repository { url, .. } = &draft.folder {
+                    if !crate::model::is_repository_address(url) {
+                        return Err(CoreError::validation(
+                            Some("repository"),
+                            "Use an address like https://github.com/name/project, without a password in it.",
+                        ));
+                    }
                 }
-                validate_named_value("name", name, 120)?;
-                validate_text_limit("description", description, 2_000)
+                draft.folder.validate()
             }
             Self::CreateTask {
                 project_id,
@@ -743,7 +802,16 @@ impl Command {
                 require_non_empty("project_id", project_id)?;
                 plan.validate()
             }
+            Self::UpdateTaskPlan { task_id, plan } => {
+                require_non_empty("task_id", task_id)?;
+                plan.validate()
+            }
+            Self::ResumeTaskPlan { task_id } => require_non_empty("task_id", task_id),
             Self::AssignWork {
+                project_id,
+                instruction,
+            }
+            | Self::ProposeWork {
                 project_id,
                 instruction,
             } => {
@@ -1170,6 +1238,20 @@ fn validate_artifact_command_content(media_type: &str, content: &[u8]) -> Result
         ));
     }
     Ok(())
+}
+
+fn validate_project(
+    organization_id: &str,
+    department_id: Option<&str>,
+    name: &str,
+    description: &str,
+) -> Result<(), CoreError> {
+    require_non_empty("organization_id", organization_id)?;
+    if let Some(department_id) = department_id {
+        require_non_empty("department_id", department_id)?;
+    }
+    validate_named_value("name", name, 120)?;
+    validate_text_limit("description", description, 2_000)
 }
 
 fn validate_named_value(field: &str, value: &str, max_chars: usize) -> Result<(), CoreError> {

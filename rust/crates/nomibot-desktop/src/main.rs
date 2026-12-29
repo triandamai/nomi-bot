@@ -2,12 +2,15 @@ mod ds;
 mod home;
 mod navigation;
 mod new_crew;
+mod new_project;
 mod organization;
 mod permissions;
 mod profile;
 mod shortcuts;
 mod state;
 mod views;
+mod web_view;
+mod workspace;
 
 use ds::assets::NomiAssets;
 use ds::shells::nv_app_shell;
@@ -32,6 +35,11 @@ pub struct NomiBotApp {
     pub command_search_input: Entity<InputState>,
     pub new_crew_name_input: Entity<InputState>,
     pub new_crew_purpose_input: Entity<InputState>,
+    pub new_project_name_input: Entity<InputState>,
+    pub new_project_about_input: Entity<InputState>,
+    pub new_project_repository_input: Entity<InputState>,
+    pub project_input: Entity<InputState>,
+    pub plan_step_input: Entity<InputState>,
     pub tool_name_input: Entity<InputState>,
     pub tool_url_input: Entity<InputState>,
     pub memory_input: Entity<InputState>,
@@ -43,6 +51,18 @@ pub struct NomiBotApp {
     pub org_dialog_input: Entity<InputState>,
     pub home_scroll: ScrollHandle,
     pub new_crew_scroll: ScrollHandle,
+    pub new_project_scroll: ScrollHandle,
+    pub workspace_scroll: ScrollHandle,
+    pub slides_scroll: ScrollHandle,
+    pub changes_input: Entity<InputState>,
+    /// Kept when another project opens.
+    pub chat_width: f32,
+    /// Where a drag of the bar began, and the width then.
+    pub chat_drag: Option<(f32, f32)>,
+    pub split_focus: gpui::FocusHandle,
+    #[cfg(target_os = "macos")]
+    pub web_view: Option<(web_view::WebTarget, Entity<gpui_component::webview::WebView>)>,
+    pub run_scroll: gpui::UniformListScrollHandle,
     pub organization_scroll: ScrollHandle,
     pub showcase_list: ListState,
     pub chat_list: ListState,
@@ -53,6 +73,8 @@ pub struct NomiBotApp {
     pub inspector_scroll: ScrollHandle,
     pub agent_setup_scroll: ScrollHandle,
     pub permission_overlay: Option<AnyWindowHandle>,
+    /// The page drawn last, to notice when another one opens.
+    shown_page: Option<NavPage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -81,6 +103,27 @@ impl NomiBotApp {
             InputState::new(window, cx)
                 .auto_grow(2, 6)
                 .placeholder("Plan trips, compare options, or help with everyday work.")
+        });
+        let new_project_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Nomi picks one if you leave this empty"));
+        let project_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .auto_grow(2, 6)
+                .placeholder("Ask for a change or a new idea")
+        });
+        let changes_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .auto_grow(3, 8)
+                .placeholder("Say what should be different")
+        });
+        let plan_step_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a step"));
+        let new_project_repository_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://github.com/name/project")
+        });
+        let new_project_about_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .auto_grow(3, 8)
+                .placeholder("Say it in your own words, then press Enter")
         });
         let tool_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("tool_slug (e.g. fetch_ip)"));
@@ -192,12 +235,40 @@ impl NomiBotApp {
                 }
             });
 
+        let sub_new_project = cx.subscribe_in(
+            &new_project_name_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_new_project(window, cx);
+                }
+            },
+        );
+        let sub_new_project_repository = cx.subscribe_in(
+            &new_project_repository_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_new_project(window, cx);
+                }
+            },
+        );
+        let sub_plan_step =
+            cx.subscribe_in(&plan_step_input, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_plan_step(window, cx);
+                }
+            });
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(80))
                     .await;
                 let ok = this.update(cx, |app, cx| {
+                    if app.state.poll_project_run() {
+                        app.scroll_console();
+                        cx.notify();
+                    }
                     if app.state.drain_streams() {
                         cx.notify();
                     }
@@ -217,6 +288,11 @@ impl NomiBotApp {
             command_search_input,
             new_crew_name_input,
             new_crew_purpose_input,
+            new_project_name_input,
+            new_project_about_input,
+            new_project_repository_input,
+            project_input,
+            plan_step_input,
             tool_name_input,
             tool_url_input,
             memory_input,
@@ -228,6 +304,16 @@ impl NomiBotApp {
             org_dialog_input,
             home_scroll: ScrollHandle::new(),
             new_crew_scroll: ScrollHandle::new(),
+            new_project_scroll: ScrollHandle::new(),
+            workspace_scroll: ScrollHandle::new(),
+            slides_scroll: ScrollHandle::new(),
+            changes_input,
+            chat_width: 400.0,
+            chat_drag: None,
+            split_focus: cx.focus_handle(),
+            #[cfg(target_os = "macos")]
+            web_view: None,
+            run_scroll: gpui::UniformListScrollHandle::new(),
             organization_scroll: ScrollHandle::new(),
             showcase_list: ListState::new(0, ListAlignment::Top, px(220.0)),
             chat_list: ListState::new(0, ListAlignment::Bottom, px(220.0)),
@@ -238,6 +324,7 @@ impl NomiBotApp {
             inspector_scroll: ScrollHandle::new(),
             agent_setup_scroll: ScrollHandle::new(),
             permission_overlay: None,
+            shown_page: None,
             _subscriptions: vec![
                 sub_name,
                 sub_composer,
@@ -246,6 +333,9 @@ impl NomiBotApp {
                 sub_memory,
                 sub_new_crew,
                 sub_new_crew_purpose,
+                sub_new_project,
+                sub_new_project_repository,
+                sub_plan_step,
             ]
             .into_iter()
             .chain(org_subscriptions)
@@ -464,10 +554,25 @@ impl Render for NomiBotApp {
             return self.render_agent_setup_screen(window, cx).into_any_element();
         }
 
+        #[cfg(target_os = "macos")]
+        self.sync_web_view(window, cx);
+
+        let page = self.state.active_page;
+        let opened = self.shown_page.replace(page) != Some(page);
+        if opened && matches!(page, NavPage::Home | NavPage::NewProject) {
+            // Typing works right away, however the page was opened.
+            cx.defer_in(window, |this, window, cx| {
+                this.new_project_about_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+            });
+        }
+
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let stage = match self.state.active_page {
             NavPage::Home => self.render_home_stage(cx).into_any_element(),
             NavPage::NewCrew => self.render_new_crew(cx).into_any_element(),
+            NavPage::NewProject => self.render_new_project(cx).into_any_element(),
+            NavPage::Project => self.render_workspace(window, cx).into_any_element(),
             NavPage::ShowcaseSession => self.render_showcase_session(cx).into_any_element(),
             NavPage::Chats | NavPage::Channels => {
                 self.render_chat_stage(window, cx).into_any_element()
@@ -502,6 +607,7 @@ impl Render for NomiBotApp {
                 rail,
                 stage,
                 right_panel,
+                self.state.active_page != NavPage::Project,
                 &t,
             ));
 
@@ -543,6 +649,13 @@ fn main() {
             )
             .expect("failed to open NomiBot window");
             if let Some(app) = app {
+                // Projects someone started must not keep running after Nomi closes.
+                let engine = app.read(cx).state.engine.clone();
+                cx.on_app_quit(move |_| {
+                    engine.stop_all_project_runs();
+                    async {}
+                })
+                .detach();
                 shortcuts::install(app.downgrade(), window.into(), cx);
             }
         });

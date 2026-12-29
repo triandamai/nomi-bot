@@ -14,6 +14,15 @@ pub const R_PILL: f32 = 999.0;
 
 pub const TEXT_KPI: f32 = 24.0;
 pub const TEXT_TITLE: f32 = 15.0;
+/// For code and console text. A name that is not installed falls back to an ordinary font.
+pub const FONT_CODE: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(target_os = "windows") {
+    "Consolas"
+} else {
+    "monospace"
+};
+
 pub const TEXT_BODY: f32 = 14.0;
 pub const TEXT_CONTROL: f32 = 13.0;
 pub const TEXT_META: f32 = 12.0;

@@ -626,3 +626,89 @@ fn reducer_helpers_work_deterministically() {
     };
     assert!(validate_custom_tool(&tool).is_ok());
 }
+
+#[test]
+fn only_plain_https_and_ssh_repositories_are_accepted() {
+    let command = |url: &str| Command::StartProject {
+        draft: ProjectDraft {
+            organization_id: "o".into(),
+            department_id: None,
+            name: "Game".into(),
+            description: String::new(),
+            kind: None,
+            folder: ProjectFolder::Repository {
+                url: url.into(),
+                parent: None,
+            },
+        },
+    };
+    for good in [
+        "https://github.com/sari/game.git",
+        "https://git.example.com:8443/team/game",
+        "git@github.com:sari/game.git",
+        "ssh://git@example.com:22/sari/game.git",
+    ] {
+        assert!(command(good).validate().is_ok(), "{good}");
+        assert!(command(good).names_host_folder());
+    }
+    for bad in [
+        "",
+        "http://example.com/game",
+        "file:///etc",
+        "/Users/sari/game",
+        "ext::sh -c whoami",
+        "--upload-pack=whoami",
+        "git@-oProxyCommand=whoami:x",
+        "ssh://-oProxyCommand=whoami/x",
+        "https://sari:token@github.com/sari/game",
+        "https://token@github.com/sari/game",
+        "ssh://git:password@example.com/game",
+        "https://github.com/sari/game?token=1",
+        "https://github.com",
+        "https:///game",
+        "https://github.com/a b",
+        "https://github.com/a\n",
+    ] {
+        assert!(command(bad).validate().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_request_says_what_kind_of_project_it_is() {
+    use nomibot_core::{project_kind_for, ProjectKind};
+    for (request, kind) in [
+        ("Build a video game with a cup", Some(ProjectKind::Game)),
+        ("Buatkan gim menangkap kopi", Some(ProjectKind::Game)),
+        ("A landing page for my cafe", Some(ProjectKind::Website)),
+        ("Design a website that shows a video", Some(ProjectKind::Website)),
+        ("Aplikasi kasir untuk warung", Some(ProjectKind::App)),
+        ("A Python script that renames photos", Some(ProjectKind::Software)),
+        ("Slides about our new app", Some(ProjectKind::Presentation)),
+        ("Buat presentasi video kopi", Some(ProjectKind::Presentation)),
+        ("A short trailer", Some(ProjectKind::Video)),
+        ("A logo for our video channel", Some(ProjectKind::Design)),
+        ("Laporan penjualan bulan ini", Some(ProjectKind::Document)),
+        // Whole words only, and unclear requests are not guessed here.
+        ("Happy gameplan imagery", None),
+        ("Help me convince investors", None),
+    ] {
+        assert_eq!(project_kind_for(request), kind, "{request}");
+    }
+}
+
+#[test]
+fn a_project_is_named_after_its_request() {
+    use nomibot_core::project_title;
+    for (request, title) in [
+        ("Build a small game where a cup catches beans", "Small game"),
+        ("Please make me a presentation about our coffee.", "Presentation about our coffee"),
+        ("Buatkan aplikasi kasir untuk warung kopi saya di Bandung", "Aplikasi kasir untuk warung kopi saya"),
+        ("I want a website", "Website"),
+        ("Café menu\nwith many prices", "Café menu"),
+        ("make", "Make"),
+        ("???", "New project"),
+    ] {
+        assert_eq!(project_title(request), title, "{request}");
+    }
+    assert!(project_title(&"é".repeat(400)).chars().count() <= 60);
+}

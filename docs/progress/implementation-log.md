@@ -175,3 +175,92 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Changed tests:** `studio_projects_filter_create_and_open_session` protected the removed Studio list; its Settings checks stay as `settings_open_on_the_tab_that_was_asked_for`. The shortcut test follows the new order. One check in `home_tests.rs` read the removed list.
 - **Not verified:** how the side bar and pages look.
 - **Checks after the final edit:** `rust/`: 259 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Project type and shared folder
+
+- **Design:** ADR 0025. Schema v14. Tasks P10.1 to P10.5; P10.6 to P10.14 are not started.
+- **Tests:** `project_folder_tests.rs` (7 tests) covers new and chosen folders, a restart, two agents sharing files, a missing folder, unsafe and overlapping folders, removal, and paired devices. `projects.rs` (2 tests) covers folder rules and names. One storage test upgrades from schema v13, and one desktop test checks a new project's folder.
+- **Bugs found on the way:** a link or `..` in a path could lead a confined agent's file tools outside its folder, and cutting long text in the middle of a non-English letter crashed the tool. Two tests in `plugins_tests.rs` failed first and now pass.
+- **Not verified:** a run with a real provider account in a real project folder, and Windows paths.
+- **Checks after the final edit:** `rust/`: 272 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## New project page
+
+- **Design:** ADR 0025, task P10.6. The page asks for Code or Creative, a type, what it should be, a name, and a folder. Afterwards Work or Studio opens with the description already filled in as the first request.
+- **Tests:** `new_project_tests.rs` (6 tests), one window test that types a project, and one engine test for the crew and context.
+- **Changed tests:** the name-only dialog is gone, so the Escape test opens the organization dialog instead; its checks are the same. Tests that need a plain project use a helper in `organization_tests.rs`.
+- **Not verified:** how the page looks, and the folder picker, which tests cannot press.
+
+## Projects from a Git repository
+
+- **Design:** ADR 0025, task P10.7. Copying runs in the background, so the window stays usable.
+- **Tests:** accepted and refused addresses, copying a local test repository, a failed copy that leaves nothing behind, a taken name, paired devices, and the form keeping what was typed.
+- **Not verified:** a copy from GitHub or another host, a private repository, and the 10-minute limit.
+
+## Project workspace
+
+- **Design:** ADR 0026, tasks P10.8 to P10.11, P10.13, and P10.14. P10.10b (slides and video inside the app) is not done.
+- **Tests:** `plan_control_tests.rs` (5 tests), one engine test for listing and reading files, `workspace_tests.rs` (6 tests), and a window test that types a request, adds a step, and draws both tabs in both themes. The desktop tests were written together with the page, not before it.
+- **Changed tests:** a new project now opens its workspace, so three tests expect that page instead of Work or Studio. The creative test keeps its checks on Studio's file type and crew.
+- **Not verified:** how the page looks, dragging the bar, "Use another model" by hand, and a run with a real provider account.
+- **Checks after the final edit:** `rust/`: 298 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Running a code project
+
+- **Design:** ADR 0027, task P10.12. P10.12b (a running website inside the Preview tab) is not done.
+- **Tests:** `project_run_tests.rs` (5 tests, seen failing first) covers finding the command, links, output, stopping a program with its helper, limits, and a changed command. Three unit tests cover addresses, console text, and keys. Two desktop tests and a window test cover the page.
+- **Not verified:** how the card looks, a real `npm`, Cargo, or Go project, Windows, and opening the browser.
+- **Checks after the final edit:** `rust/`: 309 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Slides and video in the preview
+
+- **Design:** ADR 0026, task P10.10b. P10.10c (video inside the app) is not done.
+- **Bug fixed:** a presentation showed its HTML source instead of its slides, in projects and in Studio.
+- **Tests:** `slides_tests.rs` (3 tests) and two desktop tests, all seen failing first except the check that other pages are not slides, plus a window test.
+- **Not verified:** how slides look, and opening a real video in a player.
+- **Checks after the final edit:** `rust/`: 315 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Sites and video inside the project
+
+- **Design:** ADR 0028, tasks P10.10c and P10.12b. macOS only; other systems open the browser or player.
+- **Tests:** `web_view_tests.rs` (3 tests) and three desktop tests, seen failing first, plus a window test. Test windows have no system window, so these do not open the real view.
+- **Tried once by hand-written probe on macOS, not kept:** the real view loaded a page and a local server, played a video, and refused a hidden file, a file outside the folder, and another site.
+- **Not verified:** how it looks in the project page, resizing the bar beside it, and the hiding under dialogs in the real app.
+- **Checks after the final edit:** `rust/`: 321 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Project page follows the design
+
+- **Design:** ADR 0026 (update), task P10.15. P10.17 to P10.19 are not done.
+- **Bug fixed:** a long request in the project chat was squeezed into a narrow strip that nobody could read. Code and console text also used an ordinary font on macOS.
+- **Tests:** a window test measures the request and was seen failing first (28 by 2120 pixels). New tests cover approval and changes in the chat, typing and Enter, and resizing with the mouse and keys. Seven new state tests; five were written together with the code, not before it.
+- **Looked at:** 13 states of the page in the dark and light themes, and the slides in the smallest window, photographed from the real app with sample data by a temporary harness that is not kept.
+- **Not verified:** Windows and Linux, a run with a real provider account, and a site or video inside the new layout.
+- **Checks after the final edit:** `rust/`: 332 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## A folder for older projects
+
+- **Design:** ADR 0025, task P10.16.
+- **Tests:** three engine tests in `project_folder_tests.rs`, seen failing first: a folder is given once, unsafe or used folders are refused and leave nothing behind, and it waits until work has stopped. A desktop test, written together with the code, gives a folder and then lists a file in it.
+- **Looked at:** the Files tab of such a project in the light theme.
+- **Not verified:** the system's folder window by hand.
+- **Checks after the final edit:** `rust/`: 336 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## One message starts the work
+
+- **Why:** the owner found the flow had too many clicks and approvals.
+- **Design:** ADR 0029, tasks P10.20 to P10.22.
+- **Tests:** eight engine tests in `begin_project_tests.rs`, plus core, command-line, state, and window tests. Most were written before the code and could not compile without it. The tests for taking turns and for changing the same file were also seen failing with that code switched off.
+- **Changed tests, because the owner asked for this behavior:** a request now starts at once instead of waiting; a finished file is no longer asked about in the chat or on Home; a request without a name is enough to make a project. Plans that wait are still tested through "Change the plan".
+- **Looked at:** the start page with its choices, a queue of two requests, a question about a command, and finished slides, in pictures of the real app with sample data.
+- **Not verified:** a run with a real Claude Code, Codex, or Gemini account, so saving files with the new launch options is untested in practice. Windows and Linux.
+- **Checks after the final edit:** `rust/`: 355 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Home starts a project too
+
+- **Why:** the owner asked for the start box on Home as well.
+- **Design:** ADR 0029 (update), task P10.23. Home and New project draw the same box and share one form. What was typed is cleared only after the project exists.
+- **Moved:** the message box for chat, its attachments, and its model choice are on the Crew page, no longer on Home.
+- **Tests:** one state test and two window tests, seen failing first: typing on Home without a click makes the project and opens it, a finished project does not pull someone off another page, and the question link opens the crew's chat ready for typing.
+- **Looked at:** Home when empty, with work in progress, and with the type choices open, in pictures of the real app with sample data.
+- **Not verified:** a run with a real provider account. Windows and Linux.
+- **Checks after the final edit:** `rust/`: 358 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

@@ -92,8 +92,17 @@ impl DesktopAppState {
                     .map(|p| p.project.name.clone())
                     .unwrap_or_default()
             };
+            // These projects ask on their own page, and a finished file there needs no answer.
+            let has_page = |id: &str| {
+                let project = overview.projects.iter().find(|p| p.project.id == id);
+                project.is_some_and(|p| p.project.kind.is_some())
+            };
+            let needs_answer = |decision: &&PendingDecision| {
+                !matches!(decision.kind, DecisionKind::Artifact { .. })
+                    || !has_page(&decision.project_id)
+            };
             home.decisions
-                .extend(overview.decisions.iter().map(|decision| HomeDecision {
+                .extend(overview.decisions.iter().filter(needs_answer).map(|decision| HomeDecision {
                     organization_id: organization_id.clone(),
                     project: project(&decision.project_id),
                     decision: decision.clone(),
@@ -135,14 +144,34 @@ impl DesktopAppState {
 
     pub fn show_file(&mut self, organization_id: &str, artifact_id: &str) {
         self.show_organization(organization_id);
+        let overview = self.organization.overview.iter();
+        let project_id = overview
+            .flat_map(|o| &o.artifacts)
+            .find(|a| a.id == artifact_id)
+            .map(|a| a.project_id.clone());
+        if let Some(id) = project_id.filter(|id| self.has_own_page(id)) {
+            self.open_project(&id);
+        }
         self.open_artifact(artifact_id);
     }
 
     pub fn show_plan(&mut self, organization_id: &str, project_id: &str, plan_id: &str) {
         self.show_organization(organization_id);
+        if self.has_own_page(project_id) {
+            self.open_project(project_id);
+            return;
+        }
         self.select_project(project_id);
         self.organization.tab = OrganizationTab::Work;
         self.open_plan(plan_id);
+    }
+
+    /// Projects with a type open on their own page, with the chat beside the result.
+    fn has_own_page(&self, project_id: &str) -> bool {
+        let overview = self.organization.overview.iter();
+        overview
+            .flat_map(|o| &o.projects)
+            .any(|p| p.project.id == project_id && p.project.kind.is_some())
     }
 
     fn show_organization(&mut self, id: &str) {

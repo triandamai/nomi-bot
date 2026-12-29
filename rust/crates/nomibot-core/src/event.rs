@@ -66,6 +66,10 @@ pub enum DomainEvent {
         organization_id: String,
         name: String,
     },
+    /// Without the path, which only matters on the computer that runs Nomi.
+    ProjectFolderSet {
+        project_id: String,
+    },
     ProjectContextUpdated {
         project_id: String,
         revision: u64,

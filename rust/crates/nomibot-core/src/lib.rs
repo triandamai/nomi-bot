@@ -38,7 +38,7 @@ pub use content_blocks::{
 pub use crew_package::*;
 pub use deliverable::{
     escape_html, export_file_name, markdown_to_html, preview_excerpt, preview_kind, render_export,
-    role_allows, slides_to_html, split_slides, ArtifactAction, ArtifactExport,
+    role_allows, slides_from_html, slides_to_html, split_slides, SlidePart, ArtifactAction, ArtifactExport,
     ArtifactExportFormat, ArtifactPreview, ArtifactPreviewKind, MAX_PREVIEW_CHARS,
 };
 pub use error::CoreError;
@@ -59,7 +59,7 @@ pub use reducer::{
     promises_work, rank_scout_today, should_retrieve_memories, ToolPermissionOutcome,
 };
 pub use snapshot::{
-    AgentListSnapshot, AgentStatusSummary, ArtifactApprovalListSnapshot, ArtifactDetailSnapshot, ArtifactExportListSnapshot, ArtifactListSnapshot, ArtifactVersionSnapshot, ChannelListSnapshot, ConversationSnapshot, DepartmentDetailSnapshot, DepartmentListSnapshot, ExecutionAttemptDetailSnapshot, ExecutionAttemptView, HostStatusSnapshot, InstalledPluginView, MemoryExplorerSnapshot, OrganizationListSnapshot, PluginsStudioSnapshot, ProjectDetailSnapshot, ProjectListSnapshot, RoutineRunView, ScoutDashboardSnapshot, SnapshotData, SnapshotQuery, SnapshotResponse, TaskDetailSnapshot, TaskExecutionHistorySnapshot, TaskListSnapshot, WorkflowListSnapshot, WorkflowRunView, WorkspaceOverviewSnapshot,
+    AgentListSnapshot, AgentStatusSummary, ArtifactApprovalListSnapshot, ArtifactDetailSnapshot, ArtifactExportListSnapshot, ArtifactListSnapshot, ArtifactVersionSnapshot, ChannelListSnapshot, ConversationSnapshot, DepartmentDetailSnapshot, DepartmentListSnapshot, ExecutionAttemptDetailSnapshot, ExecutionAttemptView, HostStatusSnapshot, InstalledPluginView, MemoryExplorerSnapshot, OrganizationListSnapshot, PluginsStudioSnapshot, ProjectDetailSnapshot, ProjectFileSnapshot, ProjectFilesSnapshot, ProjectListSnapshot, RoutineRunView, ScoutDashboardSnapshot, SnapshotData, SnapshotQuery, SnapshotResponse, TaskDetailSnapshot, TaskExecutionHistorySnapshot, TaskListSnapshot, WorkflowListSnapshot, WorkflowRunView, WorkspaceOverviewSnapshot, MAX_PROJECT_FILES, MAX_PROJECT_FILE_CHARS,
 };
 pub use workflow_graph::{
     validate_workflow_graph, WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowNodeKind,

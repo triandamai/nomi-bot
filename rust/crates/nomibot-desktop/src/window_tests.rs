@@ -3,7 +3,7 @@
 use super::*;
 use crate::organization::OrganizationTab;
 use crate::state::WorkspaceHubTab;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{MouseButton, TestAppContext, VisualTestContext};
 
 fn open(cx: &mut TestAppContext) -> (Entity<NomiBotApp>, &mut VisualTestContext) {
     cx.executor().allow_parking();
@@ -140,5 +140,446 @@ fn a_crew_member_is_made_from_what_is_typed(cx: &mut TestAppContext) {
     app.read_with(cx, |app, _| {
         assert_eq!(app.state.active_page, NavPage::Chats);
         assert_eq!(app.state.selected_agent().unwrap().agent.name, "Koda");
+    });
+}
+
+#[gpui::test]
+fn a_project_is_made_from_what_is_typed(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    let parent = tempfile::tempdir().unwrap();
+    app.update_in(cx, |app, window, cx| {
+        app.open_new_project(window, cx);
+        app.state.choose_project_folder(parent.path().to_path_buf());
+    });
+    cx.simulate_input("A small game");
+    cx.simulate_keystrokes("enter");
+    wait_for_project(&app, cx);
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.state.active_page, NavPage::Project);
+        assert_eq!(app.project_input.read(cx).value(), "");
+        let plan = &app.state.workspace.plans[0].plan;
+        assert_eq!(plan.description, "A small game");
+        assert_eq!(plan.status, nomibot_core::TaskStatus::InProgress);
+    });
+    assert!(parent.path().join("small-game").is_dir());
+    assert!(cx.debug_bounds("chat").is_some() && cx.debug_bounds("result").is_some());
+}
+
+#[gpui::test]
+fn home_starts_a_project_without_a_click(cx: &mut TestAppContext) {
+    use crate::new_project::StartChoice;
+    let (app, cx) = open_ready(cx);
+    let parent = tempfile::tempdir().unwrap();
+    app.update_in(cx, |app, window, cx| {
+        app.state.choose_project_folder(parent.path().to_path_buf());
+        app.new_project_name_input
+            .update(cx, |input, cx| input.set_value("Bean Drop", window, cx));
+        app.state.new_project.open = Some(StartChoice::Kind);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let start = cx.debug_bounds("start-box").unwrap();
+    let choices = cx.debug_bounds("start-choices").unwrap();
+    assert!(start.size.width > px(500.0) && start.size.height < px(240.0), "{start:?}");
+    assert!(choices.origin.y >= start.origin.y + start.size.height);
+    // Escape closes the choices and stays on Home.
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.state.new_project.open.is_none());
+        assert_eq!(app.state.active_page, NavPage::Home);
+    });
+
+    // Nothing was clicked: the box is ready for typing.
+    cx.simulate_input("A small game");
+    cx.simulate_keystrokes("enter");
+    wait_for_project(&app, cx);
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.active_page, NavPage::Project);
+        assert_eq!(app.state.selected_project().unwrap().project.name, "Bean Drop");
+        assert_eq!(app.state.workspace.plans[0].plan.description, "A small game");
+    });
+    assert!(cx.debug_bounds("chat").is_some() && cx.debug_bounds("result").is_some());
+
+    // The next request starts clean, and typing works again after coming back.
+    cx.simulate_keystrokes("secondary-1");
+    cx.run_until_parked();
+    cx.simulate_input("Hi");
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.new_project_about_input.read(cx).value(), "Hi");
+        assert_eq!(app.new_project_name_input.read(cx).value(), "");
+    });
+}
+
+#[gpui::test]
+fn a_question_goes_from_home_to_the_crew(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    let ask = cx.debug_bounds("home-question").unwrap().center();
+    cx.simulate_click(ask, Default::default());
+    cx.run_until_parked();
+    cx.simulate_input("What time is it in Jakarta?");
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.state.active_page, NavPage::Chats);
+        assert_eq!(app.composer.read(cx).value(), "What time is it in Jakarta?");
+        assert!(app.state.organization.overview.is_none());
+    });
+}
+
+fn wait_for_project(app: &Entity<NomiBotApp>, cx: &mut VisualTestContext) {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if !app.read_with(cx, |app, _| app.state.new_project.creating) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the project was never made");
+}
+
+#[gpui::test]
+fn a_request_that_cannot_start_is_kept_to_try_again(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.open_new_project(window, cx);
+        app.state.new_project.parent = None;
+    });
+    cx.simulate_input("A video about coffee");
+    cx.simulate_keystrokes("enter");
+    wait_for_project(&app, cx);
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.state.active_page, NavPage::Project);
+        assert_eq!(app.project_input.read(cx).value(), "A video about coffee");
+        assert!(app.state.status_banner.is_some());
+    });
+}
+
+#[gpui::test]
+fn the_start_page_is_one_box_with_room_for_choices(cx: &mut TestAppContext) {
+    use crate::new_project::{FilesFrom, StartChoice};
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| app.open_new_project(window, cx));
+    cx.run_until_parked();
+    let start = cx.debug_bounds("start-box").unwrap();
+    assert!(start.size.width > px(500.0) && start.size.height < px(240.0), "{start:?}");
+    for (choice, files) in [
+        (StartChoice::Kind, FilesFrom::NewFolder),
+        (StartChoice::Folder, FilesFrom::ExistingFolder),
+        (StartChoice::Folder, FilesFrom::Repository),
+    ] {
+        for dark in [true, false] {
+            app.update(cx, |app, cx| {
+                app.state.dark_mode = dark;
+                app.state.new_project.open = Some(choice);
+                app.state.new_project.files = files;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let choices = cx.debug_bounds("start-choices").unwrap();
+            assert!(choices.size.width > px(500.0), "{choices:?}");
+            assert!(choices.origin.y >= start.origin.y + start.size.height);
+        }
+    }
+    // Escape closes the choices before anything else.
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.state.new_project.open.is_none());
+        assert_eq!(app.state.active_page, NavPage::NewProject);
+    });
+}
+
+#[gpui::test]
+fn an_open_project_draws_its_chat_preview_and_code(cx: &mut TestAppContext) {
+    use crate::workspace::{PlanAction, ResultTab};
+    let (app, cx) = open_ready(cx);
+    let id = app.update_in(cx, |app, window, cx| {
+        app.state.open_organization(OrganizationTab::Overview);
+        assert!(app.state.create_organization("Acme"));
+        assert!(app.state.create_project("Launch"));
+        assert!(app.state.install_studio_crew());
+        let project = app.state.selected_project().unwrap().project.clone();
+        let folder = std::path::PathBuf::from(project.folder.unwrap());
+        std::fs::write(folder.join("game.js"), "const a = 1;\n\tb();").unwrap();
+        app.open_project(&project.id, window, cx);
+        project.id
+    });
+    cx.simulate_input("Check the numbers");
+    app.update_in(cx, |app, window, cx| app.submit_project_request(window, cx));
+    cx.run_until_parked();
+    let plan = app.update(cx, |app, cx| {
+        assert_eq!(app.project_input.read(cx).value().as_ref(), "");
+        let first = app.state.workspace.plans[0].plan.id.clone();
+        assert!(app.state.act_on_plan(&first, PlanAction::Stop));
+        assert!(app.state.copy_plan(&first, false));
+        app.state.open_draft().unwrap().plan.id.clone()
+    });
+    app.update_in(cx, |app, window, cx| {
+        app.plan_step_input
+            .update(cx, |input, cx| input.set_value("Write it down", window, cx));
+        app.submit_plan_step(window, cx);
+        assert_eq!(app.state.open_draft().unwrap().steps.len(), 2);
+    });
+    for (tab, action) in [
+        (ResultTab::Preview, None),
+        (ResultTab::Files, Some(PlanAction::Start)),
+        (ResultTab::Files, Some(PlanAction::Stop)),
+        (ResultTab::Preview, Some(PlanAction::Continue)),
+    ] {
+        for dark in [true, false] {
+            app.update(cx, |app, cx| {
+                app.state.dark_mode = dark;
+                app.state.show_result_tab(tab);
+                if tab == ResultTab::Files {
+                    app.state.open_project_file("game.js");
+                    assert!(app.state.workspace.file.is_some());
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        if let Some(action) = action {
+            app.update(cx, |app, cx| {
+                assert!(app.state.act_on_plan(&plan, action));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    }
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.organization.project_id.as_ref(), Some(&id));
+        assert_eq!(app.state.active_page, NavPage::Project);
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_code_project_draws_its_run_card_and_console(cx: &mut TestAppContext) {
+    use nomibot_engine::RunState;
+    let parent = tempfile::tempdir().unwrap();
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.state.open_new_project();
+        app.state.new_project.parent = Some(parent.path().to_string_lossy().into_owned());
+        app.state.new_project.kind = Some(nomibot_core::ProjectKind::App);
+        let job = app.state.start_new_project("Till", "").unwrap();
+        let done = app.state.runtime.block_on(job).unwrap();
+        assert!(app.state.finish_new_project(done));
+        std::fs::write(
+            parent.path().join("till/main.py"),
+            "print('http://localhost:4000')\nimport time; time.sleep(60)",
+        )
+        .unwrap();
+        let id = app.state.organization.project_id.clone().unwrap();
+        app.open_project(&id, window, cx);
+        assert!(app.state.run_project());
+    });
+    for stop in [false, true] {
+        for _ in 0..200 {
+            let done = app.update(cx, |app, cx| {
+                app.state.poll_project_run();
+                cx.notify();
+                let run = app.state.workspace.run.as_ref().unwrap();
+                (run.state != RunState::Running) == stop && !run.lines.is_empty()
+            });
+            if done {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        for dark in [true, false] {
+            app.update(cx, |app, cx| {
+                app.state.dark_mode = dark;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        app.update(cx, |app, _| {
+            let run = app.state.workspace.run.as_ref().unwrap();
+            assert_eq!(run.address.is_some(), !stop);
+            app.state.stop_project();
+        });
+    }
+}
+
+#[gpui::test]
+fn slides_and_videos_draw_in_the_project_preview(cx: &mut TestAppContext) {
+    use nomibot_core::*;
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.state.open_organization(OrganizationTab::Overview);
+        assert!(app.state.create_organization("Acme"));
+        assert!(app.state.create_project("Launch"));
+        let id = app.state.selected_project().unwrap().project.id.clone();
+        app.open_project(&id, window, cx);
+    });
+    let deck = slides_to_html("Deck", "# One\nHi\n- a\n> b\n```\nc\n```\n---\n## Two\n1. d");
+    for (kind, media_type, content) in [
+        (ArtifactKind::Presentation, "text/html", deck.as_bytes()),
+        (ArtifactKind::Video, "video/mp4", b"frames".as_slice()),
+    ] {
+        for step in 0..2 {
+            app.update(cx, |app, cx| {
+                if step == 0 {
+                    let project_id = app.state.organization.project_id.clone().unwrap();
+                    let participant_id = app.state.owner_id();
+                    app.state
+                        .dispatch(Command::CreateArtifact {
+                            project_id,
+                            participant_id,
+                            participant_kind: ParticipantKind::OrganizationMember,
+                            title: "Launch".into(),
+                            kind,
+                            media_type: media_type.into(),
+                            content: content.to_vec(),
+                            provenance: ArtifactProvenance {
+                                execution_id: None,
+                                agent_id: None,
+                                capability: CapabilityId::DocumentCreate,
+                            },
+                            input_artifacts: Vec::new(),
+                        })
+                        .unwrap();
+                    app.state.refresh_organization();
+                } else {
+                    app.state.turn_slide(1);
+                }
+                let open = app.state.organization.artifact.as_ref().unwrap();
+                assert_eq!(open.artifact.kind, kind);
+                assert_eq!(open.slides.len(), if open.is_playable() { 0 } else { 2 });
+                app.state.dark_mode = step == 0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    }
+}
+
+#[gpui::test]
+fn a_page_shown_inside_the_project_draws_with_a_way_back(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.state.open_organization(OrganizationTab::Overview);
+        assert!(app.state.create_organization("Acme"));
+        assert!(app.state.create_project("Launch"));
+        let id = app.state.selected_project().unwrap().project.id.clone();
+        app.open_project(&id, window, cx);
+        app.state.workspace.web = Some(crate::web_view::WebTarget::Page {
+            folder: "/nowhere".into(),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert!(app.state.web_is_on_top()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert!(app.state.workspace.web.is_none()));
+}
+
+#[gpui::test]
+fn a_long_request_is_readable_and_leaves_room_for_the_plan(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.state.open_organization(OrganizationTab::Overview);
+        assert!(app.state.create_organization("Acme"));
+        assert!(app.state.create_project("Build a product"));
+        assert!(app.state.install_studio_crew());
+        let id = app.state.selected_project().unwrap().project.id.clone();
+        app.open_project(&id, window, cx);
+        assert!(app.state.ask_project(
+            "A small website where a shop can make an invoice, send it, and see who has paid, with a simple list."
+        ));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let request = cx.debug_bounds("request").unwrap();
+    assert!(request.size.width > px(240.0), "{request:?}");
+    assert!(request.size.height < px(160.0), "{request:?}");
+}
+
+/// Opens a project with a finished deck.
+fn open_review(cx: &mut TestAppContext) -> (Entity<NomiBotApp>, &mut VisualTestContext) {
+    let (app, cx) = open_ready(cx);
+    app.update_in(cx, |app, window, cx| {
+        let deck = "# Coffee\nFresh\n---\n# Price";
+        app.state = DesktopAppState::boot_for_test_with_replies(&["Go", deck, "Good", deck]);
+        assert!(app.state.profile.save("Sari", 1));
+        app.state.complete_permissions_onboarding();
+        app.state.skip_agent_setup();
+        app.state.open_new_project();
+        app.state.new_project.parent = None;
+        app.state.new_project.kind = Some(nomibot_core::ProjectKind::Presentation);
+        let job = app.state.start_new_project("Coffee", "").unwrap();
+        let done = app.state.runtime.block_on(job).unwrap();
+        assert!(app.state.finish_new_project(done));
+        let id = app.state.organization.project_id.clone().unwrap();
+        app.open_project(&id, window, cx);
+        assert!(app.state.ask_project("Three slides about coffee"));
+        let engine = app.state.engine.clone();
+        app.state.runtime.block_on(async move {
+            while engine.run_next_execution("w", 60_000).await.unwrap().is_some() {}
+        });
+        app.state.drain_streams();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (app, cx)
+}
+
+#[gpui::test]
+fn a_finished_file_asks_nothing_and_changes_are_typed_in_the_chat(cx: &mut TestAppContext) {
+    let (app, cx) = open_review(cx);
+    assert!(cx.debug_bounds("decision").is_none());
+    assert!(cx.debug_bounds("file-decision").is_none());
+
+    app.update_in(cx, |app, window, cx| {
+        let id = app.state.organization.artifact.as_ref().unwrap().artifact.id.clone();
+        app.start_changes(&id, window, cx);
+    });
+    cx.run_until_parked();
+    // The question gives way to the form that answers it.
+    app.read_with(cx, |app, _| assert!(app.state.open_questions().is_empty()));
+    cx.simulate_input("Shorter");
+    app.update_in(cx, |app, window, cx| app.submit_changes(window, cx));
+    cx.run_until_parked();
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.state.workspace.plans.len(), 2);
+        assert_eq!(app.changes_input.read(cx).value(), "");
+    });
+}
+
+#[gpui::test]
+fn the_chat_resizes_with_the_mouse_and_the_arrow_keys(cx: &mut TestAppContext) {
+    let (app, cx) = open_review(cx);
+    let width = |cx: &mut VisualTestContext| cx.debug_bounds("chat").unwrap().size.width;
+    assert_eq!(width(cx), px(400.0));
+    let bar = cx.debug_bounds("split").unwrap().center();
+    cx.simulate_mouse_down(bar, MouseButton::Left, Default::default());
+    let there = bar + gpui::point(px(60.0), px(0.0));
+    cx.simulate_mouse_move(there, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(there, MouseButton::Left, Default::default());
+    assert_eq!(width(cx), px(460.0));
+    cx.simulate_mouse_move(bar, None, Default::default());
+    assert_eq!(width(cx), px(460.0));
+
+    app.update_in(cx, |app, window, _| app.split_focus.focus(window));
+    cx.simulate_keystrokes("left left");
+    assert_eq!(width(cx), px(412.0));
+    for _ in 0..20 {
+        cx.simulate_keystrokes("left");
+    }
+    assert_eq!(width(cx), px(320.0));
+}
+
+#[gpui::test]
+fn enter_in_the_message_box_asks_for_work(cx: &mut TestAppContext) {
+    let (app, cx) = open_review(cx);
+    app.update_in(cx, |app, window, cx| {
+        app.project_input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.simulate_input("Add a slide");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, cx| {
+        let last = app.state.workspace.plans.last().unwrap();
+        assert_eq!(last.plan.description, "Add a slide");
+        assert_eq!(app.project_input.read(cx).value(), "");
     });
 }

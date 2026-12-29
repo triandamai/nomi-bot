@@ -53,7 +53,7 @@ impl NavPage {
     pub fn place(self) -> Place {
         match self {
             Self::Home => Place::Home,
-            Self::Organization => Place::Projects,
+            Self::Organization | Self::NewProject | Self::Project => Place::Projects,
             Self::Chats | Self::Channels | Self::NewCrew => Place::Crew,
             Self::Discover => Place::Discover,
             Self::WorkspaceHub
@@ -81,13 +81,19 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
             NavPage::Home,
             IconName::LayoutDashboard,
             "Home",
-            "Ask for something and see what needs you",
+            "Start something new and see what needs you",
         ),
         (
             NavPage::Organization,
             IconName::Folder,
             "Projects",
             "Your organization's work, crew, Studio & automations",
+        ),
+        (
+            NavPage::NewProject,
+            IconName::Plus,
+            "New Project",
+            "Make a game, app, website, video, or slides",
         ),
         (
             NavPage::Chats,
@@ -298,6 +304,10 @@ impl DesktopAppState {
                     || self.organization.plan.take().is_some()
             }
             NavPage::Discover => self.organization.crew_preview.take().is_some(),
+            NavPage::Home | NavPage::NewProject => self.new_project.open.take().is_some(),
+            NavPage::Project => {
+                self.workspace.changing.take().is_some() || self.workspace.web.take().is_some()
+            }
             _ => false,
         }
     }

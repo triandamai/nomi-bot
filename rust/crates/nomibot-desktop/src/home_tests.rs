@@ -123,3 +123,26 @@ fn a_question_asked_in_chat_is_waiting_on_home() {
     app.show_chat(&chats[1]);
     assert_eq!(app.active_page, NavPage::Channels);
 }
+
+#[test]
+fn work_made_from_one_request_asks_nothing_and_opens_in_its_project() {
+    let mut app = DesktopAppState::boot_for_test_with_replies(&["go", "# A", "ok", "# B"]);
+    app.open_new_project();
+    app.new_project.parent = None;
+    let job = app.start_new_project("", "Write a report about beans").unwrap();
+    let done = app.runtime.block_on(job).unwrap();
+    assert!(app.finish_new_project(done));
+    finish(&mut app);
+    app.open_home();
+    assert!(app.home.decisions.is_empty());
+    let (file, plan) = (app.home.files[0].clone(), app.home.finished[0].clone());
+
+    app.show_file(&file.organization_id, &file.item.id);
+    assert_eq!(app.active_page, NavPage::Project);
+    let open = app.organization.artifact.as_ref().unwrap();
+    assert_eq!(open.artifact.id, file.item.id);
+    app.open_home();
+    app.show_plan(&plan.organization_id, &plan.project_id, &plan.id);
+    assert_eq!(app.active_page, NavPage::Project);
+    assert_eq!(app.workspace.plans[0].plan.id, plan.id);
+}

@@ -76,6 +76,14 @@ pub enum SnapshotQuery {
         task_id: String,
     },
     StudioStatus,
+    /// The files in a project's folder.
+    ProjectFiles {
+        project_id: String,
+    },
+    ProjectFile {
+        project_id: String,
+        path: String,
+    },
     CrewCatalog {
         search: Option<String>,
     },
@@ -135,6 +143,8 @@ pub enum SnapshotData {
     OrganizationOverview(crate::overview::OrganizationOverview),
     PlanDetail(crate::overview::PlanDetail),
     StudioStatus(crate::plan::StudioStatusSnapshot),
+    ProjectFiles(ProjectFilesSnapshot),
+    ProjectFile(ProjectFileSnapshot),
     CrewCatalog(crate::crew_package::CrewCatalogSnapshot),
     CrewPackagePreview(crate::crew_package::CrewPackagePreview),
     ProjectAutomations(crate::automation::ProjectAutomationsSnapshot),
@@ -203,7 +213,30 @@ pub struct ArtifactExportListSnapshot {
     pub exports: Vec<crate::deliverable::ArtifactExport>,
 }
 
+pub const MAX_PROJECT_FILES: usize = 2_000;
+pub const MAX_PROJECT_FILE_CHARS: usize = 200_000;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectFilesSnapshot {
+    /// Paths inside the project folder, folders first.
+    pub files: Vec<String>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectFileSnapshot {
+    pub path: String,
+    /// Missing when the file is not text.
+    pub text: Option<String>,
+    pub truncated: bool,
+}
+
 impl SnapshotQuery {
+    /// Whether this reads files on the computer that runs Nomi.
+    pub fn reads_host_files(&self) -> bool {
+        matches!(self, Self::ProjectFiles { .. } | Self::ProjectFile { .. })
+    }
+
     /// The participant this query claims to act as, for queries that take one.
     pub fn acting_participant(&self) -> Option<(&str, crate::model::ParticipantKind)> {
         match self {

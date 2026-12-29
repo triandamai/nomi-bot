@@ -149,6 +149,53 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 **Exit criteria:** definitions can be safely shared/remixed while each receiving organization explicitly grants its own accounts and capabilities.
 
+## Phase 10 — Project workspace
+
+**Status: In progress.** The project page works; P10.17 to P10.19 and runs with real accounts remain. Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
+
+Project type and shared folder (engine, ADR 0025):
+
+- [x] P10.1 Save a type (game, app, website, software, presentation, video, design, document) and one folder with each project. Projects made earlier keep working as before.
+- [x] P10.2 Make a new folder for a project, or use one already on the computer. Refuse unsafe folders and folders another project uses.
+- [x] P10.3 Run every project task in the project's folder, and stop with a clear reason when it is missing.
+- [x] P10.4 Keep confined agents inside the folder even when it contains links, and stop paired devices from choosing folders on the host.
+- [x] P10.5 Give projects made in the desktop app a shared folder.
+
+New project screens (desktop):
+
+- [x] P10.6 Choose Code or Creative, then the type, name, and folder.
+- [x] P10.7 Start a project from a Git repository.
+
+Project workspace (desktop):
+
+- [x] P10.8 Show chat on the left, with a bar to resize it, and the result on the right.
+- [x] P10.9 Show plans, progress, approvals, and problems as messages in that chat.
+- [x] P10.10 Preview tab for the newest result: text and images show inside the app.
+- [x] P10.10b Show slides one page at a time in the Preview tab, and play video and sound in the person's own player, also before approving them.
+- [x] P10.10c Play video and sound inside the Preview tab on macOS. Windows and Linux open the person's own player.
+- [x] P10.11 Code tab with a file list and a read-only viewer; a Files tab for creative projects.
+- [x] P10.12 Run and stop code projects, with a console, and open them in the browser.
+- [x] P10.12b Show a running website or a plain page inside the Preview tab on macOS. Windows and Linux open the browser.
+
+Working with a plan:
+
+- [x] P10.13 Change a plan before it starts.
+- [x] P10.14 Try again, continue, or switch model after a step stops.
+
+Matching the updated design (desktop):
+
+- [x] P10.15 Rebuild the project page to the design: two panels, a readable request, step states, approval and changes in the chat, undoing plan changes, what to do next, a list of slides.
+- [x] P10.16 Let a person choose a folder for a project made before projects had one.
+- [x] P10.20 Start with one message: it makes the project, opens the chat beside the result, and puts the crew to work. The type, name, and folder choose themselves (ADR 0029).
+- [x] P10.21 No Start press and no approval of finished files. Later messages change the file, and requests in one folder take turns.
+- [x] P10.22 Let Claude Code, Codex, and Gemini save files in the project folder. Tested by their launch options only, not with real accounts.
+- [x] P10.23 Start a project from the box on Home too. Questions go to the Crew page through a link under it.
+- [ ] P10.17 Projects page grouped into Code and Creative, opening straight to the work.
+- [ ] P10.18 The new side menu, the rest of Home, and Settings pages from the design. The menu differs from ADR 0024, so that decision needs an update first.
+- [ ] P10.19 Ask one crew member directly from the project chat.
+
+**Exit criteria:** a person can create a code or creative project, choose where its files live, and take it from request to approved result without leaving the project screen.
+
 ## Per-milestone operating checklist
 
 For every task beyond Phase 0: inspect the implementation, identify reusable pieces, publish a concise design and acceptance criteria, write failing tests first, implement the smallest complete vertical slice, run relevant tests/static analysis after the final edit, update docs/roadmap/progress, demonstrate behavior, and list remaining limitations. A phase remains open when any acceptance condition is not verified.

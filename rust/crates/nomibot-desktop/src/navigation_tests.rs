@@ -31,7 +31,7 @@ fn escape_closes_one_layer_at_a_time_from_the_top() {
     let mut app = DesktopAppState::boot_for_test();
     app.open_organization(OrganizationTab::Overview);
     app.console_open = true;
-    app.organization.dialog = Some(OrganizationDialog::NewProject);
+    app.organization.dialog = Some(OrganizationDialog::NewOrganization);
     app.command_palette_open = true;
 
     assert!(app.close_top_layer());
@@ -100,6 +100,7 @@ fn every_page_belongs_to_one_of_five_places() {
     );
     assert_eq!(NavPage::Channels.place(), Place::Crew);
     assert_eq!(NavPage::NewCrew.place(), Place::Crew);
+    assert_eq!(NavPage::NewProject.place(), Place::Projects);
     assert_eq!(NavPage::Scout.place(), Place::Settings);
 }
 

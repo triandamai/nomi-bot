@@ -219,12 +219,8 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-pub fn resolve_binary_path(bin: &str) -> Option<PathBuf> {
-    let direct = PathBuf::from(bin);
-    if direct.components().count() > 1 && is_executable(&direct) {
-        return Some(direct);
-    }
-
+/// Where programs are looked for. An app opened from the desktop gets a short `PATH`.
+pub fn program_dirs() -> Vec<PathBuf> {
     let mut search_dirs: Vec<PathBuf> = Vec::new();
     if let Some(path_var) = std::env::var_os("PATH") {
         search_dirs.extend(std::env::split_paths(&path_var));
@@ -237,8 +233,16 @@ pub fn resolve_binary_path(bin: &str) -> Option<PathBuf> {
         search_dirs.push(home.join(".local/bin"));
         search_dirs.push(home.join(".cargo/bin"));
     }
+    search_dirs
+}
 
-    for dir in search_dirs {
+pub fn resolve_binary_path(bin: &str) -> Option<PathBuf> {
+    let direct = PathBuf::from(bin);
+    if direct.components().count() > 1 && is_executable(&direct) {
+        return Some(direct);
+    }
+
+    for dir in program_dirs() {
         let candidate = dir.join(bin);
         if is_executable(&candidate) {
             return Some(candidate);
@@ -518,6 +522,35 @@ pub fn build_cli_invocation(
             }
         }
     }
+}
+
+/// Like `build_cli_invocation`, for work in a project. Nobody can answer a question there, so the
+/// agent may save files in its folder, unless the person wants to be asked first. These are the
+/// tools' own limits: none of them turns every check off.
+pub fn build_project_invocation(
+    flavor: AcpFlavor,
+    custom_command: Option<&str>,
+    prompt: &str,
+    cwd: &str,
+    model: &str,
+    level: PermissionLevel,
+) -> CliInvocation {
+    let mut invocation = build_cli_invocation(flavor, custom_command, prompt, cwd, model);
+    let custom = custom_command.is_some_and(|command| !command.trim().is_empty());
+    if custom || level == PermissionLevel::Ask {
+        return invocation;
+    }
+    let (at, flags): (usize, &[&str]) = match flavor {
+        AcpFlavor::ClaudeCode => (0, &["--permission-mode", "acceptEdits"]),
+        // After "exec". New project folders are not Git repositories yet.
+        AcpFlavor::Codex => (1, &["--sandbox", "workspace-write", "--skip-git-repo-check"]),
+        AcpFlavor::GeminiCli => (0, &["--approval-mode", "auto_edit"]),
+        _ => return invocation,
+    };
+    invocation
+        .args
+        .splice(at..at, flags.iter().map(|flag| (*flag).to_owned()));
+    invocation
 }
 
 pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStreamEvent> {
@@ -1012,13 +1045,15 @@ impl AgentRuntime for AcpCliRuntime {
         let flavor = input.agent.acp_flavor.unwrap_or(AcpFlavor::Generic);
         let crew_prompt =
             format_crew_cli_prompt(&input.agent, &input.user_text, &input.context_refs);
-        let invocation = build_cli_invocation(
-            flavor,
-            input.agent.acp_command.as_deref(),
-            &crew_prompt,
-            &input.agent.workspace_dir,
-            &input.agent.model_id,
-        );
+        let command = input.agent.acp_command.as_deref();
+        let folder = &input.agent.workspace_dir;
+        let model = &input.agent.model_id;
+        let invocation = if input.execution_context.is_some() {
+            let level = input.agent.permission_level;
+            build_project_invocation(flavor, command, &crew_prompt, folder, model, level)
+        } else {
+            build_cli_invocation(flavor, command, &crew_prompt, folder, model)
+        };
 
         let resolved_bin =
             resolve_binary_path(&invocation.bin).unwrap_or_else(|| PathBuf::from(&invocation.bin));

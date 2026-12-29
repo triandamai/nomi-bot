@@ -2120,3 +2120,23 @@ fn chats_from_the_old_studio_list_are_found_again() {
     assert_eq!(found[0].title, "Storyboard for the launch film");
     assert_eq!((found[0].message_count, found[0].updated_at_ms), (2, 20));
 }
+
+#[test]
+fn projects_from_schema_v13_keep_working_without_a_type_or_folder() {
+    let storage = Storage::open_in_memory().unwrap();
+    let organization = storage.create_organization("Acme", 1).unwrap().0;
+    let project = storage
+        .create_project(&organization.id, None, "Old", "", 2)
+        .unwrap()
+        .0;
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute_batch("DROP TABLE project_workspaces;")
+                .unwrap();
+            conn.pragma_update(None, "user_version", 13).unwrap();
+            migrate(conn)
+        })
+        .unwrap();
+    assert_eq!((project.kind, &project.folder), (None, &None));
+    assert_eq!(storage.get_project(&project.id).unwrap(), Some(project));
+}

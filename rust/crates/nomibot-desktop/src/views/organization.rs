@@ -9,7 +9,7 @@ use gpui_component::switch::Switch;
 use gpui_component::IconName;
 use nomibot_core::{
     ArtifactKind, DecisionKind, ExecutionAttemptStatus, PendingDecision, ProjectProgress,
-    TaskStatus,
+    SlidePart, TaskStatus,
 };
 
 use crate::ds::blocks::{nv_mascot, nv_setting_row, nv_state_banner, NvStateKind};
@@ -19,7 +19,7 @@ use crate::ds::primitives::{
     NvButtonVariant, NvCardElevation, NvCardPadding,
 };
 use crate::ds::shells::{nv_scroll_y, nv_top_bar};
-use crate::ds::tokens::{CrewId, NomiTokens, TEXT_CONTROL, TEXT_META, TEXT_TITLE};
+use crate::ds::tokens::{FONT_CODE, CrewId, NomiTokens, R_MD, TEXT_CONTROL, TEXT_META, TEXT_TITLE};
 use crate::home::HomeDecision;
 use crate::organization::{
     ago, artifact_kind_label, capability_label, run_status_label, task_status_label, trigger_label,
@@ -48,13 +48,13 @@ pub fn button(
     nv_button(id, label, variant, NvButtonSize::Sm, icon, None, t)
 }
 
-pub fn section(label: &'static str, t: &NomiTokens) -> Div {
+pub fn section(label: impl Into<SharedString>, t: &NomiTokens) -> Div {
     div()
         .flex_shrink_0()
         .text_size(px(TEXT_META))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.text_3)
-        .child(label)
+        .child(label.into())
 }
 
 pub fn list_card(t: &NomiTokens) -> Div {
@@ -85,7 +85,7 @@ fn status_tone(status: TaskStatus) -> NvBadgeTone {
     }
 }
 
-fn status_badge(status: TaskStatus, t: &NomiTokens) -> Div {
+pub fn status_badge(status: TaskStatus, t: &NomiTokens) -> Div {
     nv_badge(
         task_status_label(status),
         status_tone(status),
@@ -151,7 +151,7 @@ impl NomiBotApp {
                 &t,
             )
             .on_click(cx.listener(|this, _, window, cx| {
-                this.open_organization_dialog(OrganizationDialog::NewProject, window, cx);
+                this.open_new_project(window, cx);
             }))
             .into_any_element()
         } else {
@@ -348,10 +348,8 @@ impl NomiBotApp {
                                 t,
                             )
                             .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.state.select_project(&id);
-                                    this.state.open_organization(OrganizationTab::Work);
-                                    cx.notify();
+                                move |this, _, window, cx| {
+                                    this.open_project(&id, window, cx);
                                 },
                             )),
                         )
@@ -432,7 +430,7 @@ impl NomiBotApp {
     }
 
     /// A decision in the organization on screen.
-    fn with_project(&self, decision: &PendingDecision) -> HomeDecision {
+    pub fn with_project(&self, decision: &PendingDecision) -> HomeDecision {
         HomeDecision {
             organization_id: self
                 .state
@@ -519,7 +517,7 @@ impl NomiBotApp {
                     t,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_organization_dialog(OrganizationDialog::NewProject, window, cx);
+                    this.open_new_project(window, cx);
                 }))
                 .into_any_element(),
             ),
@@ -566,7 +564,7 @@ impl NomiBotApp {
             .child(action)
     }
 
-    fn file_list(
+    pub fn file_list(
         &self,
         project_id: Option<&str>,
         limit: usize,
@@ -715,8 +713,8 @@ impl NomiBotApp {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_size(px(TEXT_TITLE))
+                    .line_height(relative(1.3))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.text)
                     .child(title),
@@ -867,7 +865,7 @@ impl NomiBotApp {
         page.into_any_element()
     }
 
-    fn organization_artifact(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
+    pub fn organization_artifact(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
         let Some(open) = &self.state.organization.artifact else {
             return div().into_any_element();
         };
@@ -883,8 +881,22 @@ impl NomiBotApp {
             this.state.organization.artifact = None;
             cx.notify();
         }));
-        let trailing = actions()
-            .child(
+        let in_chat = self.state.active_page == NavPage::Project;
+        // On the project page nothing is asked: saving a file is agreeing to it.
+        let decision = self
+            .state
+            .organization
+            .overview
+            .iter()
+            .filter(|_| !in_chat)
+            .flat_map(|o| &o.decisions)
+            .find(|d| {
+                matches!(&d.kind, DecisionKind::Artifact { artifact_id, .. }
+                    if artifact_id == &open.artifact.id)
+            });
+        let mut trailing = actions();
+        if !in_chat || self.state.workspace.changing.is_none() {
+            trailing = trailing.child(
                 button(
                     "org-file-change",
                     "Request changes",
@@ -893,6 +905,10 @@ impl NomiBotApp {
                     t,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    if in_chat {
+                        this.start_changes(&artifact_id, window, cx);
+                        return;
+                    }
                     this.open_organization_dialog(
                         OrganizationDialog::RequestChanges {
                             artifact_id: artifact_id.clone(),
@@ -901,8 +917,9 @@ impl NomiBotApp {
                         cx,
                     );
                 })),
-            )
-            .child(
+            );
+        }
+        let trailing = trailing.child(
                 button(
                     "org-file-save",
                     "Save a copy",
@@ -910,8 +927,13 @@ impl NomiBotApp {
                     None,
                     t,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some((name, content)) = this.state.export_open_artifact() {
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let saved = if in_chat {
+                        this.state.save_open_artifact()
+                    } else {
+                        this.state.export_open_artifact()
+                    };
+                    if let Some((name, content)) = saved {
                         this.save_file(name, content, cx);
                     }
                     cx.notify();
@@ -920,18 +942,8 @@ impl NomiBotApp {
         let mut page =
             Self::page().child(self.detail_header(open.artifact.title.clone(), back, trailing, t));
 
-        let decision = self
-            .state
-            .organization
-            .overview
-            .iter()
-            .flat_map(|o| &o.decisions)
-            .find(|d| {
-                matches!(&d.kind, DecisionKind::Artifact { artifact_id, .. }
-                    if artifact_id == &open.artifact.id)
-            });
         if let Some(decision) = decision {
-            page = page.child(list_card(t).child(self.decision_row(
+            page = page.child(list_card(t).debug_selector(|| "file-decision".into()).child(self.decision_row(
                 &self.with_project(decision),
                 0,
                 true,
@@ -941,7 +953,38 @@ impl NomiBotApp {
         }
 
         page = page.child(section(artifact_kind_label(open.artifact.kind), t));
-        let preview = if let Some(image) = &open.image {
+        let preview = if let Some(slide) = open.slides.get(open.slide) {
+            Self::slide_view(slide, open.slide, open.slides.len(), t, cx)
+        } else if open.is_playable() {
+            let video = open.artifact.kind == ArtifactKind::Video;
+            let here = crate::web_view::CAN_SHOW && self.state.active_page == NavPage::Project;
+            nv_state_banner(
+                NvStateKind::Empty,
+                if video { "Your video is ready" } else { "Your recording is ready" },
+                Some(
+                    if here {
+                        "Play it here to check it."
+                    } else {
+                        "It opens in the player on this computer."
+                    }
+                    .into(),
+                ),
+                Some(
+                    button("org-file-play", "Play", NvButtonVariant::Primary, None, t)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if here {
+                                this.state.show_media();
+                            } else if let Some(path) = this.state.playable_file() {
+                                cx.open_with_system(&path);
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+                t,
+            )
+            .into_any_element()
+        } else if let Some(image) = &open.image {
             nv_card(NvCardElevation::Flat, NvCardPadding::Sm, t)
                 .w_full()
                 .child(
@@ -964,13 +1007,95 @@ impl NomiBotApp {
             .into_any_element()
         };
         page = page.child(preview);
-        if open.preview.truncated {
+        if open.preview.truncated && open.slides.is_empty() {
             page = page.child(section(
                 "This is the beginning. Save a copy to read all of it.",
                 t,
             ));
         }
         page.into_any_element()
+    }
+
+    fn slide_view(
+        parts: &[SlidePart],
+        index: usize,
+        count: usize,
+        t: &NomiTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut slide = nv_card(NvCardElevation::Flat, NvCardPadding::Md, t)
+            .w_full()
+            .min_h(px(360.0))
+            .p(px(40.0))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(14.0));
+        for part in parts {
+            let words = |text: &str, size: f32| {
+                div()
+                    .w_full()
+                    .text_size(px(size))
+                    .line_height(relative(1.4))
+                    .text_color(t.text)
+                    .child(text.to_owned())
+            };
+            slide = slide.child(match part {
+                SlidePart::Heading(level, text) => {
+                    words(text, if *level == 1 { 32.0 } else { 24.0 })
+                        .font_weight(FontWeight::SEMIBOLD)
+                }
+                SlidePart::Text(text) => words(text, 18.0),
+                SlidePart::Item(mark, text) => div()
+                    .w_full()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(18.0))
+                            .line_height(relative(1.4))
+                            .text_color(t.text_2)
+                            .child(mark.clone()),
+                    )
+                    .child(words(text, 18.0).flex_1().min_w_0()),
+                SlidePart::Quote(text) => words(text, 18.0)
+                    .pl(px(14.0))
+                    .border_l_2()
+                    .border_color(t.border)
+                    .text_color(t.text_2),
+                SlidePart::Code(text) => words(text, 14.0)
+                    .p(px(12.0))
+                    .rounded(px(R_MD))
+                    .bg(t.surface_2)
+                    .font_family(FONT_CODE),
+            });
+        }
+        let turn = |id: &'static str, label: &'static str, by: isize, cx: &mut Context<Self>| {
+            button(id, label, NvButtonVariant::Secondary, None, t).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.state.turn_slide(by);
+                    cx.notify();
+                },
+            ))
+        };
+        let mut controls = actions().w_full().justify_center();
+        if index > 0 {
+            controls = controls.child(turn("slide-back", "Back", -1, cx));
+        }
+        controls = controls.child(section(format!("Slide {} of {count}", index + 1), t));
+        if index + 1 < count {
+            controls = controls.child(turn("slide-next", "Next", 1, cx));
+        }
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(slide)
+            .child(controls)
+            .into_any_element()
     }
 
     fn organization_crew(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
@@ -1540,7 +1665,6 @@ impl NomiBotApp {
     ) {
         let placeholder = match dialog {
             OrganizationDialog::NewOrganization => "e.g. Acme Studio",
-            OrganizationDialog::NewProject => "e.g. Spring launch",
             OrganizationDialog::RequestChanges { .. } => "What should be different?",
             OrganizationDialog::ShareCrew => "e.g. Launch Crew",
             OrganizationDialog::RemoveOrganization => "",
@@ -1577,11 +1701,6 @@ impl NomiBotApp {
             OrganizationDialog::NewOrganization => {
                 ("New organization", "A home for your projects and crew.", "Create")
             }
-            OrganizationDialog::NewProject => (
-                "New project",
-                "One goal, with its own work, files, and crew.",
-                "Create",
-            ),
             OrganizationDialog::RequestChanges { .. } => (
                 "Request changes",
                 "The crew makes a new version. The current one stays.",
