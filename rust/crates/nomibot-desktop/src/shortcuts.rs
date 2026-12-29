@@ -10,7 +10,8 @@ actions!(
         Search,
         OpenSettings,
         OpenHome,
-        OpenProjects,
+        OpenStudio,
+        OpenThreads,
         OpenCrew,
         OpenDiscover,
         CloseTopLayer
@@ -23,9 +24,10 @@ pub fn install(app: WeakEntity<NomiBotApp>, window: AnyWindowHandle, cx: &mut Ap
         KeyBinding::new("secondary-k", Search, None),
         KeyBinding::new("secondary-,", OpenSettings, None),
         KeyBinding::new("secondary-1", OpenHome, None),
-        KeyBinding::new("secondary-2", OpenProjects, None),
+        KeyBinding::new("secondary-2", OpenStudio, None),
         KeyBinding::new("secondary-3", OpenCrew, None),
         KeyBinding::new("secondary-4", OpenDiscover, None),
+        KeyBinding::new("secondary-5", OpenThreads, None),
         KeyBinding::new("escape", CloseTopLayer, None),
     ]);
 
@@ -36,7 +38,8 @@ pub fn install(app: WeakEntity<NomiBotApp>, window: AnyWindowHandle, cx: &mut Ap
         }
     });
     on.place::<OpenHome>(cx, Place::Home);
-    on.place::<OpenProjects>(cx, Place::Projects);
+    on.place::<OpenStudio>(cx, Place::Studio);
+    on.place::<OpenThreads>(cx, Place::Threads);
     on.place::<OpenCrew>(cx, Place::Crew);
     on.place::<OpenDiscover>(cx, Place::Discover);
     on.place::<OpenSettings>(cx, Place::Settings);

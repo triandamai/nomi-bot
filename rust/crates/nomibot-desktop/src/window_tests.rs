@@ -62,6 +62,7 @@ fn shortcuts_move_between_pages_without_a_click(cx: &mut TestAppContext) {
         ("secondary-2", NavPage::Organization),
         ("secondary-3", NavPage::Chats),
         ("secondary-4", NavPage::Discover),
+        ("secondary-5", NavPage::Threads),
         ("secondary-,", NavPage::WorkspaceHub),
         ("secondary-1", NavPage::Home),
     ] {
@@ -222,6 +223,40 @@ fn a_question_goes_from_home_to_the_crew(cx: &mut TestAppContext) {
         assert_eq!(app.state.active_page, NavPage::Chats);
         assert_eq!(app.composer.read(cx).value(), "What time is it in Jakarta?");
         assert!(app.state.organization.overview.is_none());
+    });
+}
+
+#[gpui::test]
+fn threads_start_find_and_open_conversations(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update(cx, |app, _| app.state.send_chat_message("Hello there".into()));
+    cx.simulate_keystrokes("secondary-5");
+    cx.run_until_parked();
+    let list = cx.debug_bounds("threads").unwrap();
+    assert!(list.size.width >= px(250.0) && list.size.height > px(400.0), "{list:?}");
+
+    let new = cx.debug_bounds("new-thread").unwrap().center();
+    cx.simulate_click(new, Default::default());
+    cx.run_until_parked();
+    // Typing works at once, and the conversation stays beside the list.
+    cx.simulate_input("Oat milk suppliers");
+    app.update_in(cx, |app, window, cx| {
+        assert_eq!(app.composer.read(cx).value(), "Oat milk suppliers");
+        app.submit_composer(window, cx);
+        assert_eq!(app.state.active_page, NavPage::Threads);
+        assert_eq!(app.state.shown_threads()[0].title, "Oat milk suppliers");
+        app.thread_search_input
+            .update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.simulate_input("atl");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert_eq!(app.state.shown_threads().len(), 1));
+    let row = cx.debug_bounds("thread-row").unwrap().center();
+    cx.simulate_click(row, Default::default());
+    app.read_with(cx, |app, _| {
+        let open = app.state.conversation.as_ref().unwrap();
+        assert!(open.messages.iter().any(|m| m.text == "Hello there"));
+        assert_eq!(app.state.active_page, NavPage::Threads);
     });
 }
 

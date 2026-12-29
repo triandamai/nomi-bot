@@ -42,6 +42,25 @@ pub struct PendingDecision {
     pub requested_at_ms: u64,
 }
 
+/// A new thread is named after its first message. Until then it has this title.
+pub const NEW_THREAD_TITLE: &str = "New thread";
+
+/// A conversation with one crew member, or in a crew room, and the last thing said in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentThread {
+    /// The crew member or the room.
+    pub conversation_id: String,
+    pub thread_id: String,
+    pub is_room: bool,
+    pub title: String,
+    pub last: String,
+    /// Whether the person, not the crew, spoke last.
+    pub from_person: bool,
+    pub updated_at_ms: u64,
+    /// Whether a crew member asked for approval here.
+    pub waiting: bool,
+}
+
 /// Something a crew member asked for in a conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatApproval {

@@ -199,7 +199,7 @@ impl NomiBotApp {
                 "Nothing in progress",
                 Some("Work you start shows up here, along with anything that needs your approval.".into()),
                 Some(
-                    button("home-projects", "Go to projects", NvButtonVariant::Secondary, None, t)
+                    button("home-projects", "Go to Studio", NvButtonVariant::Secondary, None, t)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.go_to(NavPage::Organization);
                             cx.notify();

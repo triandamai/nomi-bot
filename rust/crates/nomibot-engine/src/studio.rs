@@ -290,7 +290,7 @@ impl PlanBuilder<'_> {
         let agent_id = self.crew.get(role).cloned().ok_or_else(|| {
             CoreError::validation(
                 Some("project_id"),
-                "Add the Studio crew to this project first.",
+                "Add the creative crew to this project first.",
             )
         })?;
         self.steps.push(TaskPlanStep {

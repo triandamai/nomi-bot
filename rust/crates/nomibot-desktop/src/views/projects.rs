@@ -1,7 +1,7 @@
 use gpui::{div, prelude::*, px, Context, Div, FontWeight, SharedString, Stateful};
 use gpui_component::{Icon, IconName};
 
-use super::organization::{actions, button, list_card, section};
+use super::organization::{actions, button, list_card, one_line, section};
 use crate::ds::primitives::{nv_badge, nv_choice_chip, NvBadgeTone, NvButtonVariant};
 use crate::ds::tokens::{NomiTokens, R_LG, R_MD, TEXT_CONTROL, TEXT_META};
 use crate::projects::{ProjectGroup, ProjectRow};
@@ -102,21 +102,13 @@ fn project_row(
                 .flex_col()
                 .gap(px(2.0))
                 .child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_size(px(TEXT_CONTROL))
+                    one_line(row.name, TEXT_CONTROL)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text)
-                        .child(row.name),
+                        .text_color(t.text),
                 )
                 .child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_size(px(TEXT_META))
-                        .text_color(t.text_2)
-                        .child(row.about),
+                    one_line(row.about, TEXT_META)
+                        .text_color(t.text_2),
                 ),
         )
         .child(

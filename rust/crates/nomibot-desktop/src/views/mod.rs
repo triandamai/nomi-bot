@@ -15,6 +15,7 @@ pub mod plugins;
 pub mod projects;
 pub mod scout;
 pub mod showcase_session;
+pub mod threads;
 pub mod welcome;
 pub mod workflows;
 pub mod workspace;

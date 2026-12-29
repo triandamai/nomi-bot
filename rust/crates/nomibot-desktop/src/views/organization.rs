@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use gpui::{
-    div, img, prelude::*, px, relative, AnyElement, Context, Div, Entity, FontWeight, IntoElement,
+    canvas, div, img, prelude::*, px, relative, AnyElement, Context, Div, Entity, FontWeight, IntoElement,
     ObjectFit, SharedString, Stateful, Window,
 };
 use gpui_component::input::{Input, InputState};
@@ -72,6 +72,28 @@ fn text_card(text: impl Into<SharedString>, t: &NomiTokens) -> Div {
         .child(text.into())
 }
 
+/// One line that ends with "…" when it is too long. It is shortened while drawing, when its width
+/// is known. `truncate` measures too early and cuts letters off without the dots.
+pub fn one_line(text: impl Into<SharedString>, size: f32) -> Div {
+    // The text engine does not accept a line break here.
+    let text = SharedString::from(text.into().replace(['\n', '\r'], " "));
+    let height = px(size * 1.5);
+    let line = canvas(
+        move |bounds, window, cx| {
+            let style = window.text_style();
+            let mut runs = vec![style.to_run(text.len())];
+            let mut wrapper = cx.text_system().line_wrapper(style.font(), px(size));
+            let text = wrapper.truncate_line(text, bounds.size.width, "…", &mut runs);
+            window.text_system().shape_line(text, px(size), &runs, None)
+        },
+        move |bounds, line, window, cx| {
+            // A line that cannot be drawn is left empty.
+            let _ = line.paint(bounds.origin, height, window, cx);
+        },
+    );
+    div().w_full().h(height).child(line.size_full())
+}
+
 pub fn actions() -> Div {
     div().flex().items_center().gap(px(8.0))
 }
@@ -104,7 +126,7 @@ impl NomiBotApp {
             (OrganizationTab::Overview, "Overview"),
             (OrganizationTab::Work, "Work"),
             (OrganizationTab::Crew, "Crew"),
-            (OrganizationTab::Studio, "Studio"),
+            (OrganizationTab::Studio, "Make files"),
             (OrganizationTab::Automations, "Automations"),
         ] {
             tabs = tabs.child(
@@ -1051,11 +1073,11 @@ impl NomiBotApp {
             return nv_state_banner(
                 NvStateKind::Empty,
                 "No crew here yet",
-                Some("Add the Studio crew to a project, or install a crew someone shared.".into()),
+                Some("Add the creative crew to a project, or install a crew someone shared.".into()),
                 Some(
                     button(
                         "org-crew-studio",
-                        "Open Studio",
+                        "Add creative crew",
                         NvButtonVariant::Primary,
                         None,
                         t,
@@ -1118,10 +1140,10 @@ impl NomiBotApp {
             return page
                 .child(nv_state_banner(
                     NvStateKind::Empty,
-                    "Bring in the Studio crew",
+                    "Bring in the creative crew",
                     Some("Eight specialists who plan, write, design, and review documents, presentations, images, and video together.".into()),
                     Some(
-                        button("org-studio-add", "Add Studio crew", NvButtonVariant::Primary, None, t)
+                        button("org-studio-add", "Add creative crew", NvButtonVariant::Primary, None, t)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.install_studio_crew();
                                 cx.notify();
@@ -1198,7 +1220,7 @@ impl NomiBotApp {
                     t,
                 ));
             }
-            page = page.child(section("What Studio can use", t)).child(card);
+            page = page.child(section("What your crew can use", t)).child(card);
         }
         page.into_any_element()
     }
@@ -1659,7 +1681,7 @@ impl NomiBotApp {
             ),
             OrganizationDialog::RemoveOrganization => (
                 "Remove organization?",
-                "This deletes its projects, plans, and files, plus example, Studio, and shared crew that nothing else uses. You can't undo this.",
+                "This deletes its projects, plans, and files, plus example, creative, and shared crew that nothing else uses. You can't undo this.",
                 "Remove",
             ),
         };

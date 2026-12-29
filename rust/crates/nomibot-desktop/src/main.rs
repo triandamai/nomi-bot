@@ -9,6 +9,7 @@ mod profile;
 mod projects;
 mod shortcuts;
 mod state;
+mod threads;
 mod views;
 mod web_view;
 mod workspace;
@@ -33,6 +34,7 @@ pub struct NomiBotApp {
     pub name_input: Entity<InputState>,
     pub composer: Entity<InputState>,
     pub sidebar_search_input: Entity<InputState>,
+    pub thread_search_input: Entity<InputState>,
     pub command_search_input: Entity<InputState>,
     pub new_crew_name_input: Entity<InputState>,
     pub new_crew_purpose_input: Entity<InputState>,
@@ -51,6 +53,7 @@ pub struct NomiBotApp {
     pub org_search_input: Entity<InputState>,
     pub org_dialog_input: Entity<InputState>,
     pub home_scroll: ScrollHandle,
+    pub threads_scroll: ScrollHandle,
     pub new_crew_scroll: ScrollHandle,
     pub new_project_scroll: ScrollHandle,
     pub workspace_scroll: ScrollHandle,
@@ -93,6 +96,8 @@ impl NomiBotApp {
             InputState::new(window, cx)
                 .placeholder("Ask Nomi anything, attach context, or describe a task to run…")
         });
+        let thread_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search threads"));
         let sidebar_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let command_search_input = cx.new(|cx| {
@@ -202,6 +207,14 @@ impl NomiBotApp {
                 }
             });
 
+        let sub_threads =
+            cx.subscribe(&thread_search_input, |this, state, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.state.threads.search = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+
         let sub_cmd =
             cx.subscribe(&command_search_input, |this, state, ev: &InputEvent, cx| {
                 match ev {
@@ -286,6 +299,7 @@ impl NomiBotApp {
             name_input,
             composer,
             sidebar_search_input,
+            thread_search_input,
             command_search_input,
             new_crew_name_input,
             new_crew_purpose_input,
@@ -304,6 +318,7 @@ impl NomiBotApp {
             org_search_input,
             org_dialog_input,
             home_scroll: ScrollHandle::new(),
+            threads_scroll: ScrollHandle::new(),
             new_crew_scroll: ScrollHandle::new(),
             new_project_scroll: ScrollHandle::new(),
             workspace_scroll: ScrollHandle::new(),
@@ -330,6 +345,7 @@ impl NomiBotApp {
                 sub_name,
                 sub_composer,
                 sub_search,
+                sub_threads,
                 sub_cmd,
                 sub_memory,
                 sub_new_crew,
@@ -560,11 +576,14 @@ impl Render for NomiBotApp {
 
         let page = self.state.active_page;
         let opened = self.shown_page.replace(page) != Some(page);
-        if opened && matches!(page, NavPage::Home | NavPage::NewProject) {
+        if opened && matches!(page, NavPage::Home | NavPage::NewProject | NavPage::Threads) {
             // Typing works right away, however the page was opened.
-            cx.defer_in(window, |this, window, cx| {
-                this.new_project_about_input
-                    .update(cx, |input, cx| input.focus(window, cx));
+            cx.defer_in(window, move |this, window, cx| {
+                let input = match page {
+                    NavPage::Threads => &this.composer,
+                    _ => &this.new_project_about_input,
+                };
+                input.update(cx, |input, cx| input.focus(window, cx));
             });
         }
 
@@ -575,7 +594,7 @@ impl Render for NomiBotApp {
             NavPage::NewProject => self.render_new_project(cx).into_any_element(),
             NavPage::Project => self.render_workspace(window, cx).into_any_element(),
             NavPage::ShowcaseSession => self.render_showcase_session(cx).into_any_element(),
-            NavPage::Chats | NavPage::Channels => {
+            NavPage::Threads | NavPage::Chats | NavPage::Channels => {
                 self.render_chat_stage(window, cx).into_any_element()
             }
             NavPage::WorkspaceHub
@@ -587,7 +606,11 @@ impl Render for NomiBotApp {
             NavPage::Organization | NavPage::Discover => self.render_organization(cx).into_any_element(),
         };
 
-        let rail = self.state.crew_list_visible().then(|| self.render_rail(cx));
+        let rail = if page == NavPage::Threads {
+            Some(self.render_threads(cx))
+        } else {
+            self.state.crew_list_visible().then(|| self.render_rail(cx))
+        };
         let right_panel = if self.state.console_open {
             Some(self.render_console_panel(cx))
         } else if self.state.inspector_open {

@@ -27,7 +27,8 @@ impl NomiBotApp {
             NavPage::Home => "Home".to_owned(),
             NavPage::NewCrew => "New crew member".to_owned(),
             NavPage::NewProject => "New project".to_owned(),
-            NavPage::Project => "Projects".to_owned(),
+            NavPage::Project => "Studio".to_owned(),
+            NavPage::Threads => "Threads".to_owned(),
             NavPage::ShowcaseSession => "All Components Session".to_owned(),
             NavPage::Chats => self
                 .state
@@ -51,7 +52,7 @@ impl NomiBotApp {
             | NavPage::Plugins
             | NavPage::Host => "Settings".into(),
             NavPage::DesignSystem => "Design System".into(),
-            NavPage::Organization => "Projects".into(),
+            NavPage::Organization => "Studio".into(),
             NavPage::Discover => "Discover".into(),
         };
 
@@ -703,7 +704,7 @@ impl NomiBotApp {
             .selected_agent()
             .map(|a| a.agent.model_id.clone())
             .unwrap_or_else(|| "Select model".into());
-        let is_busy = matches!(self.state.active_page, NavPage::Chats | NavPage::Channels)
+        let is_busy = matches!(self.state.active_page, NavPage::Threads | NavPage::Chats | NavPage::Channels)
             && self
                 .state
                 .selected_agent()

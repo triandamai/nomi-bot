@@ -9,20 +9,22 @@ pub const WARNING_MS: u64 = 10_000;
 /// The component demos are for people working on NomiBot itself.
 pub const DEVELOPER_BUILD: bool = cfg!(debug_assertions);
 
-/// The five places in the side bar. Every page belongs to one.
+/// The places in the side bar. Every page belongs to one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     Home,
-    Projects,
+    Threads,
+    Studio,
     Crew,
     Discover,
     Settings,
 }
 
 impl Place {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Home,
-        Self::Projects,
+        Self::Threads,
+        Self::Studio,
         Self::Crew,
         Self::Discover,
         Self::Settings,
@@ -31,7 +33,8 @@ impl Place {
     pub fn label(self) -> &'static str {
         match self {
             Self::Home => "Home",
-            Self::Projects => "Projects",
+            Self::Threads => "Threads",
+            Self::Studio => "Studio",
             Self::Crew => "Crew",
             Self::Discover => "Discover",
             Self::Settings => "Settings",
@@ -41,7 +44,8 @@ impl Place {
     pub fn icon(self) -> IconName {
         match self {
             Self::Home => IconName::LayoutDashboard,
-            Self::Projects => IconName::Folder,
+            Self::Threads => IconName::Inbox,
+            Self::Studio => IconName::Folder,
             Self::Crew => IconName::Bot,
             Self::Discover => IconName::Globe,
             Self::Settings => IconName::Settings,
@@ -53,7 +57,8 @@ impl NavPage {
     pub fn place(self) -> Place {
         match self {
             Self::Home => Place::Home,
-            Self::Organization | Self::NewProject | Self::Project => Place::Projects,
+            Self::Threads => Place::Threads,
+            Self::Organization | Self::NewProject | Self::Project => Place::Studio,
             Self::Chats | Self::Channels | Self::NewCrew => Place::Crew,
             Self::Discover => Place::Discover,
             Self::WorkspaceHub
@@ -86,8 +91,14 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
         (
             NavPage::Organization,
             IconName::Folder,
-            "Projects",
-            "Your organization's work, crew, Studio & automations",
+            "Studio",
+            "Projects, and your organization's crew & automations",
+        ),
+        (
+            NavPage::Threads,
+            IconName::Inbox,
+            "Threads",
+            "Every conversation in one list",
         ),
         (
             NavPage::NewProject,
@@ -217,11 +228,19 @@ impl DesktopAppState {
     }
 
     pub fn go_to(&mut self, page: NavPage) {
+        if page == NavPage::Threads && self.active_page != page {
+            // Stays with the conversation that was just open.
+            self.threads.in_room = self.active_page == NavPage::Channels;
+        }
         self.active_page = page;
         self.command_palette_open = false;
         self.refresh_all();
         self.refresh_organization();
         self.refresh_home();
+        self.refresh_threads();
+        if page == NavPage::Threads {
+            self.choose_thread();
+        }
     }
 
     pub fn open_place(&mut self, place: Place) {
@@ -232,7 +251,8 @@ impl DesktopAppState {
         }
         self.go_to(match place {
             Place::Home => NavPage::Home,
-            Place::Projects => NavPage::Organization,
+            Place::Threads => NavPage::Threads,
+            Place::Studio => NavPage::Organization,
             Place::Crew => NavPage::Chats,
             Place::Discover => NavPage::Discover,
             Place::Settings => NavPage::WorkspaceHub,

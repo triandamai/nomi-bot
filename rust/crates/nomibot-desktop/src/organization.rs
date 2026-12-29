@@ -484,7 +484,7 @@ impl DesktopAppState {
         };
         self.organization_command(
             Command::InstallStudioCrew { project_id },
-            "Studio crew joined the project",
+            "The creative crew joined the project",
         )
         .is_some()
     }

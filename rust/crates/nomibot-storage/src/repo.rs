@@ -418,6 +418,16 @@ impl Storage {
                 "UPDATE threads SET updated_at_ms = ?1 WHERE id = ?2",
                 params![msg.created_at_ms as i64, msg.thread_id],
             );
+            if msg.role == MessageRole::User {
+                let first_line = msg.text.trim().lines().next().unwrap_or_default();
+                let title: String = first_line.chars().take(60).collect();
+                if !title.is_empty() {
+                    let _ = conn.execute(
+                        "UPDATE threads SET title = ?1 WHERE id = ?2 AND title = ?3 AND is_main = 0",
+                        params![title, msg.thread_id, NEW_THREAD_TITLE],
+                    );
+                }
+            }
             Ok(())
         })
     }

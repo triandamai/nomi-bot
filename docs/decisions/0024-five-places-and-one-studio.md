@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted and implemented in the desktop app.
+Accepted and implemented in the desktop app. ADR 0030 replaces the number of places and the name Projects.
 
 ## Context
 

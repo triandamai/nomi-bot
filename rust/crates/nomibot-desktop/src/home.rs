@@ -166,7 +166,7 @@ impl DesktopAppState {
             .any(|p| p.project.id == project_id && p.project.kind.is_some())
     }
 
-    fn show_organization(&mut self, id: &str) {
+    pub(crate) fn show_organization(&mut self, id: &str) {
         self.active_page = NavPage::Organization;
         if self.organization.selected_id.as_deref() == Some(id) {
             self.close_organization_details();

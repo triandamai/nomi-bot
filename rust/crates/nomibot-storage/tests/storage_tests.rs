@@ -2140,3 +2140,89 @@ fn projects_from_schema_v13_keep_working_without_a_type_or_folder() {
     assert_eq!((project.kind, &project.folder), (None, &None));
     assert_eq!(storage.get_project(&project.id).unwrap(), Some(project));
 }
+
+#[test]
+fn threads_from_the_whole_crew_are_listed_with_their_last_message() {
+    let s = Storage::open_in_memory().unwrap();
+    let say = |conversation: &str, thread: &str, role, text: &str, at: u64| {
+        s.append_message(&MessageView {
+            id: format!("{thread}-{at}"),
+            conversation_id: conversation.into(),
+            thread_id: thread.into(),
+            role,
+            sender_name: "x".into(),
+            sender_agent_id: None,
+            text: text.into(),
+            blocks: vec![],
+            created_at_ms: at,
+        })
+        .unwrap();
+    };
+    s.with_conn(|conn| {
+        conn.execute_batch(
+            "INSERT INTO channels (id, name, created_at_ms, updated_at_ms) VALUES ('room', 'Launch room', 1, 1);",
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let agent = sample_thread_agent(&s);
+    let main = s.ensure_main_thread(&agent).unwrap();
+    let fresh = s.create_thread(&agent, NEW_THREAD_TITLE, None, None).unwrap();
+    let named = s.create_thread(&agent, "Launch film", None, None).unwrap();
+    // Nothing was said yet, so there is nothing to list.
+    assert!(s.recent_threads(10).unwrap().is_empty());
+
+    say(&agent, &main, MessageRole::User, "Hello", 1);
+    say(&agent, &main, MessageRole::Assistant, "Hi there", 2);
+    say(&agent, &fresh, MessageRole::User, "What should I ask an oat milk supplier?\nI need it today", 3);
+    say(&agent, &fresh, MessageRole::User, "Any more?", 4);
+    say(&agent, &named, MessageRole::User, "Storyboard", 5);
+    say("room", "ch-room", MessageRole::Assistant, "Ready", 6);
+    say("someone-removed", "old", MessageRole::User, "Lost", 7);
+    s.insert_approval(
+        "a", &agent, &agent, &named, "write_file", "Save", None, None, None, None,
+    )
+    .unwrap();
+
+    let found = s.recent_threads(10).unwrap();
+    let titles: Vec<_> = found.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["Launch room", "Launch film", "What should I ask an oat milk supplier?", "Koda"]
+    );
+    assert!(found[0].is_room && !found[1].is_room);
+    assert!(found[1].waiting && !found[2].waiting);
+    assert_eq!((found[2].last.as_str(), found[2].from_person), ("Any more?", true));
+    assert_eq!((found[3].last.as_str(), found[3].from_person), ("Hi there", false));
+    assert_eq!(s.recent_threads(1).unwrap().len(), 1);
+}
+
+fn sample_thread_agent(storage: &Storage) -> String {
+    let agent = AgentProfile {
+        id: "koda".into(),
+        name: "Koda".into(),
+        title: "Helper".into(),
+        avatar_seed: "koda".into(),
+        accent_color: String::new(),
+        system_soul: String::new(),
+        base_soul_id: None,
+        workspace_dir: String::new(),
+        runtime_kind: AgentRuntimeKind::Native,
+        acp_flavor: None,
+        acp_command: None,
+        provider_id: "ollama".into(),
+        model_id: "m".into(),
+        permission_level: PermissionLevel::Confined,
+        pinned: false,
+        hidden: false,
+        uses_memory: false,
+        max_tool_turns: 1,
+        enabled_tools: vec![],
+        enabled_mcp_servers: vec![],
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    storage.upsert_agent(&agent).unwrap();
+    agent.id
+}

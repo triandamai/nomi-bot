@@ -56,12 +56,12 @@ pub fn questions(overview: &OrganizationOverview) -> impl Iterator<Item = &Pendi
     })
 }
 
-fn last_change(progress: &ProjectProgress) -> u64 {
+pub(crate) fn last_change(progress: &ProjectProgress) -> u64 {
     let plans = progress.plans.iter().map(|plan| plan.updated_at_ms);
     plans.fold(progress.project.updated_at_ms, u64::max)
 }
 
-fn describe(progress: &ProjectProgress, waiting: bool) -> ProjectRow {
+pub(crate) fn describe(progress: &ProjectProgress, waiting: bool) -> ProjectRow {
     // A new plan that waits does not change what the last work came to.
     let last = progress.plans.iter().find(|p| p.status != TaskStatus::Pending);
     let steps = format!("{} of {} steps done", progress.finished_steps, progress.total_steps);

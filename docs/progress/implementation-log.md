@@ -272,6 +272,18 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Fixed:** this page still asked people to approve finished files, which ADR 0029 ended. It now uses the same rule as Home. A new person is offered a first project instead of having to create an organization.
 - **Tests:** three state tests and a window test, seen failing first.
 - **Looked at:** the page with projects and without any, in pictures of the real app with sample data, also in the smallest window.
-- **Known flaw:** a very long folder path is cut off without "…".
 - **Not verified:** opening a project from this page with the keyboard. Windows and Linux.
 - **Checks after the final edit:** `rust/`: 362 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Threads, and Projects becomes Studio
+
+- **Design:** ADR 0030, task P10.18a. The owner agreed to add each place only when its page works.
+- **Fixed on the way:**
+  - A quick answer was shown twice: once as a message and once as words still being written.
+  - Words being written for one thread could show in another thread with the same crew member.
+  - Long names in Studio and Threads now end with "…" instead of being cut off.
+- **Tests:** one storage test, six state tests, and a window test, seen failing first. The test that listed five places now expects six, as the owner asked.
+- **Looked at:** Threads with conversations and with a new thread, and Studio, in pictures of the real app with sample data, also in the smallest window.
+- **Not tested automatically:** the "…" at the end of long names. It was only checked in pictures.
+- **Not verified:** a run with a real provider account. Windows and Linux.
+- **Checks after the final code edit:** 370 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.

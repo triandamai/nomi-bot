@@ -58,6 +58,7 @@ pub struct ComposerAttachment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
     Home,
+    Threads,
     NewCrew,
     NewProject,
     Project,
@@ -202,6 +203,7 @@ pub struct DesktopAppState {
     pub host_status: Option<HostStatusSnapshot>,
     pub organization: OrganizationState,
     pub home: HomeState,
+    pub threads: crate::threads::ThreadsState,
 
     pub streaming_draft: String,
     pub streaming_thinking: String,
@@ -377,6 +379,7 @@ impl DesktopAppState {
             host_status: None,
             organization: OrganizationState::default(),
             home: HomeState::default(),
+            threads: Default::default(),
             streaming_draft: String::new(),
             streaming_thinking: String::new(),
             status_banner: None,
@@ -817,6 +820,38 @@ impl DesktopAppState {
         ));
     }
 
+    fn drain_live_notes(&mut self, dirty: &mut bool) {
+        while let Ok(note) = self.live_rx.try_recv() {
+            *dirty = true;
+            match note {
+                LiveNotification::TextDelta {
+                    conversation_id,
+                    thread_id,
+                    delta,
+                    ..
+                } => {
+                    if self.is_on_screen(&conversation_id, &thread_id) {
+                        self.streaming_draft.push_str(&delta);
+                    }
+                }
+                LiveNotification::ThinkingDelta {
+                    conversation_id,
+                    thread_id,
+                    delta,
+                    ..
+                } => {
+                    if self.is_on_screen(&conversation_id, &thread_id) {
+                        self.streaming_thinking.push_str(&delta);
+                    }
+                }
+                LiveNotification::FollowUpAlert { title, .. } => {
+                    self.status_banner = Some(format!("Scout: {title}"));
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn drain_streams(&mut self) -> bool {
         let mut dirty = false;
         let mut repaint = self.clear_old_notices(current_time_ms());
@@ -834,7 +869,11 @@ impl DesktopAppState {
         }
 
         let mut changed = false;
-        while let Ok(env) = self.event_rx.try_recv() {
+        // The words of an answer are sent before the answer itself. Taking the events first and
+        // handling them last means no words are left over once their answer is shown.
+        let events: Vec<_> = std::iter::from_fn(|| self.event_rx.try_recv().ok()).collect();
+        self.drain_live_notes(&mut dirty);
+        for env in events {
             dirty = true;
             changed = true;
             if matches!(env.event, DomainEvent::MessagePosted { .. }) {
@@ -852,33 +891,6 @@ impl DesktopAppState {
                 }
             }
         }
-        while let Ok(note) = self.live_rx.try_recv() {
-            dirty = true;
-            match note {
-                LiveNotification::TextDelta {
-                    conversation_id,
-                    delta,
-                    ..
-                } => {
-                    if self.active_conversation_id() == conversation_id {
-                        self.streaming_draft.push_str(&delta);
-                    }
-                }
-                LiveNotification::ThinkingDelta {
-                    conversation_id,
-                    delta,
-                    ..
-                } => {
-                    if self.active_conversation_id() == conversation_id {
-                        self.streaming_thinking.push_str(&delta);
-                    }
-                }
-                LiveNotification::FollowUpAlert { title, .. } => {
-                    self.status_banner = Some(format!("Scout: {title}"));
-                }
-                _ => {}
-            }
-        }
         if dirty {
             self.refresh_all();
         }
@@ -886,12 +898,13 @@ impl DesktopAppState {
         if changed {
             self.refresh_organization();
             self.refresh_home();
+            self.refresh_threads();
         }
         dirty || repaint
     }
 
     pub fn active_conversation_id(&self) -> String {
-        if self.active_page == NavPage::Channels {
+        if self.in_room() {
             self.selected_channel_id
                 .clone()
                 .unwrap_or_else(|| "launch-room".into())
@@ -918,7 +931,7 @@ impl DesktopAppState {
         let fetch_limit = (self.chat_page_limit + 1) as u32;
         if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::Conversation {
             conversation_id: conv_id,
-            thread_id: if self.active_page == NavPage::Channels {
+            thread_id: if self.in_room() {
                 None
             } else {
                 self.selected_thread_id.clone()
@@ -1001,6 +1014,7 @@ impl DesktopAppState {
         self.refresh_all();
         self.refresh_organization();
         self.refresh_home();
+        self.refresh_threads();
     }
 
     pub fn push_console(&mut self, level: ConsoleLevel, text: impl Into<String>) {
@@ -1112,7 +1126,7 @@ impl DesktopAppState {
         if self.active_page == NavPage::Home {
             self.active_page = NavPage::Chats;
         }
-        let target = if self.active_page == NavPage::Channels {
+        let target = if self.in_room() {
             ConversationTarget::Channel {
                 channel_id: self
                     .selected_channel_id

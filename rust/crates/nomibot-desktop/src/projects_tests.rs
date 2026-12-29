@@ -17,7 +17,7 @@ fn finish(app: &mut DesktopAppState) {
         while engine.run_next_execution("w", 60_000).await.unwrap().is_some() {}
     });
     app.drain_streams();
-    app.open_place(crate::navigation::Place::Projects);
+    app.open_place(crate::navigation::Place::Studio);
 }
 
 fn row(app: &DesktopAppState, id: &str) -> ProjectRow {
@@ -38,7 +38,7 @@ fn projects_are_grouped_by_what_they_make_with_the_latest_first() {
     let old = start(&mut app, "Coffee Catch", "", ProjectKind::Game);
     start(&mut app, "Warung Kopi", "", ProjectKind::Website);
     start(&mut app, "Latte launch", "", ProjectKind::Presentation);
-    app.open_place(crate::navigation::Place::Projects);
+    app.open_place(crate::navigation::Place::Studio);
     assert!(app.create_project("Before types"));
     let projects = &mut app.organization.overview.as_mut().unwrap().projects;
     for (age, project) in projects.iter_mut().enumerate() {
