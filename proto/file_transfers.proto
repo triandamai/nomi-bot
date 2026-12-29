@@ -1,0 +1,92 @@
+// generate: kotlin
+syntax = "proto3";
+
+package foundation.file_transfers.v1;
+
+import "files.proto";
+
+option java_package = "app.foundation.proto.file_transfers";
+
+// Files as a screen shows them. Answered on the device by the client SDK, which sends and fetches
+// the bytes by itself. The server doesn't have this service.
+service FileTransfers {
+  // Can be watched.
+  rpc List(ListTransfers) returns (TransferList);
+  // The file is there at once, also offline. It is sent when possible, maybe after a restart.
+  rpc Add(AddFile) returns (Transfer);
+  // Fetches the file first if it isn't on this device yet.
+  rpc Open(TransferRequest) returns (OpenedFile);
+  // After it failed.
+  rpc Retry(TransferRequest) returns (Transfer);
+  rpc Remove(TransferRequest) returns (Done);
+  // Undoes removing it.
+  rpc Restore(TransferRequest) returns (Transfer);
+}
+
+message ListTransfers {
+  string workspace_id = 1;
+  // What the files are attached to.
+  string owner_id = 2;
+}
+
+message AddFile {
+  // A new UUID.
+  string id = 1;
+  string workspace_id = 2;
+  // Such as `notes`, and the id of a note.
+  string owner_feature = 3;
+  string owner_id = 4;
+  // Where the file is on this device. It is copied.
+  string path = 5;
+  string name = 6;
+  // Such as `image/jpeg`. Leave it empty if nobody knows.
+  string type = 7;
+  // The file is a copy made for this. The SDK moves it instead.
+  bool take = 8;
+}
+
+message TransferRequest {
+  string id = 1;
+}
+
+enum TransferState {
+  TRANSFER_STATE_UNSPECIFIED = 0;
+  // Added here, and not on its way yet.
+  TRANSFER_STATE_WAITING = 1;
+  TRANSFER_STATE_UPLOADING = 2;
+  // Another device is still sending it.
+  TRANSFER_STATE_COMING = 3;
+  TRANSFER_STATE_DOWNLOADING = 4;
+  TRANSFER_STATE_READY = 5;
+  // See `problem`.
+  TRANSFER_STATE_FAILED = 6;
+}
+
+message Transfer {
+  foundation.files.v1.StoredFile stored = 1;
+  TransferState state = 2;
+  // While it is uploading or downloading.
+  int32 percent = 3;
+  // Why it failed, such as workspace_full. Never show it as it is.
+  string problem = 4;
+  // It can be opened offline.
+  bool here = 5;
+  // A small picture on this device. Empty if there is none, or not yet.
+  string preview_path = 6;
+}
+
+message TransferList {
+  // In the order they were added.
+  repeated Transfer items = 1;
+  // This server takes files, and there is room for another one here.
+  bool can_add = 2;
+  // In bytes.
+  int64 largest_file = 3;
+}
+
+message OpenedFile {
+  string path = 1;
+  string type = 2;
+}
+
+message Done {}

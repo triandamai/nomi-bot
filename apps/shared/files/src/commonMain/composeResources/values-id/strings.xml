@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="files">File</string>
+    <string name="attach">Lampirkan file</string>
+    <string name="photos">Foto dan video</string>
+    <string name="other_files">File lain</string>
+    <string name="waiting">Dikirim saat kamu online</string>
+    <string name="sending">Mengirim, %1$d%</string>
+    <string name="coming">Masih dikirim dari perangkat lain</string>
+    <string name="fetching">Membuka, %1$d%</string>
+    <string name="retry_file">Kirim lagi %1$s</string>
+    <string name="remove_file">Hapus %1$s</string>
+    <string name="removed">File dihapus</string>
+    <string name="undo">Urungkan</string>
+    <string name="too_large">Ukuran file paling besar %1$d MB. Pilih yang lebih kecil.</string>
+    <string name="kilobytes">%1$d kB</string>
+    <string name="megabytes">%1$d,%2$d MB</string>
+</resources>

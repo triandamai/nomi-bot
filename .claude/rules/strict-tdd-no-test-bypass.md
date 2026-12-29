@@ -1,0 +1,1 @@
+../../plugins/foundation/rules/strict-tdd-no-test-bypass.md

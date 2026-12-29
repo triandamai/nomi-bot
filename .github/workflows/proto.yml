@@ -1,0 +1,38 @@
+name: Proto
+
+on:
+  pull_request:
+    paths: ['proto/**', 'scripts/proto*', '.github/workflows/proto.yml']
+  push:
+    branches: [main, 'staging/**', 'release/**']
+    paths: ['proto/**', 'scripts/proto*', '.github/workflows/proto.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Schemas and generated code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            proto/codegen
+            proto/gen/rust
+      - name: Generated code is current and nothing breaks older apps
+        run: scripts/proto check
+      - name: Script
+        run: npm run test:proto
+      - name: Generator
+        working-directory: proto/codegen
+        run: cargo fmt --check && cargo clippy --locked -- -D warnings
+      - name: Generated Rust
+        working-directory: proto/gen/rust
+        run: cargo clippy --all-targets -- -D warnings && cargo test

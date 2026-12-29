@@ -1,0 +1,95 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.messages.v1;
+
+option java_package = "app.foundation.proto.messages";
+
+message ChatMessage {
+  string id = 1;
+  string workspace_id = 2;
+  string conversation_id = 3;
+  string thread_id = 4;
+  string role = 5;
+  string sender_name = 6;
+  optional string sender_agent_id = 7;
+  string text = 8;
+  string blocks_json = 9;
+  repeated string attachment_file_ids = 10;
+  int64 version = 11;
+  int64 updated_at_ms = 12;
+}
+
+message CreateMessage {
+  string id = 1;
+  string workspace_id = 2;
+  string conversation_id = 3;
+  string thread_id = 4;
+  string role = 5;
+  string sender_name = 6;
+  optional string sender_agent_id = 7;
+  string text = 8;
+  optional string blocks_json = 9;
+  repeated string attachment_file_ids = 10;
+  // When true for a user message, the server also queues a worker execution job.
+  bool dispatch = 11;
+}
+
+message UpdateMessage {
+  string id = 1;
+  int64 base_version = 2;
+  optional string text = 3;
+  optional string blocks_json = 4;
+}
+
+message DeleteMessage {
+  string id = 1;
+}
+
+message DeletedMessage {
+  string id = 1;
+  int64 version = 2;
+}
+
+message RestoreMessage {
+  string id = 1;
+}
+
+message StopConversation {
+  string workspace_id = 1;
+  string conversation_id = 2;
+  optional string thread_id = 3;
+}
+
+message Stopped {
+  int32 cancelled_jobs = 1;
+}
+
+message GetMessages {
+  string workspace_id = 1;
+  repeated string ids = 2;
+}
+
+message ListMessages {
+  string workspace_id = 1;
+  optional string conversation_id = 2;
+  optional string thread_id = 3;
+  optional string after_id = 4;
+}
+
+message MessageList {
+  repeated ChatMessage items = 1;
+  bool more = 2;
+}
+
+service Messages {
+  rpc Create(CreateMessage) returns (ChatMessage);
+  rpc Update(UpdateMessage) returns (ChatMessage);
+  rpc Delete(DeleteMessage) returns (DeletedMessage);
+  rpc Restore(RestoreMessage) returns (ChatMessage);
+  rpc Stop(StopConversation) returns (Stopped);
+  // Can be watched.
+  rpc Get(GetMessages) returns (MessageList);
+  // Can be watched.
+  rpc List(ListMessages) returns (MessageList);
+}

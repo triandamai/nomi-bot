@@ -1,0 +1,134 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.files.v1;
+
+option java_package = "app.foundation.proto.files";
+
+// What is known about a file. The bytes are in storage, not here.
+message StoredFile {
+  string id = 1;
+  string workspace_id = 2;
+  int64 version = 3;
+  int64 updated_at_ms = 4;
+  // What it is attached to, such as `notes` and the id of a note.
+  string owner_feature = 5;
+  string owner_id = 6;
+  string name = 7;
+  // Such as `image/jpeg`.
+  string type = 8;
+  int64 size = 9;
+  // The bytes have arrived.
+  bool ready = 10;
+  // There is a small picture of it as well.
+  bool has_preview = 11;
+}
+
+message CreateFile {
+  // Made on the device, so a file added offline is there at once.
+  string id = 1;
+  string workspace_id = 2;
+  string owner_feature = 3;
+  string owner_id = 4;
+  string name = 5;
+  string type = 6;
+  int64 size = 7;
+}
+
+// Ask again after an interruption. Only what is missing comes back.
+message UploadFile {
+  string id = 1;
+  // The MD5 of every part, in order. All parts are `part_size` long, except for the last.
+  repeated bytes parts = 2;
+}
+
+message PartLink {
+  // Starts at 1.
+  int32 number = 1;
+  // `PUT` the bytes here with their MD5 in `Content-MD5`. Works for 15 minutes.
+  string url = 2;
+}
+
+message UploadLinks {
+  // None are left when everything has arrived. Then finish.
+  repeated PartLink parts = 1;
+}
+
+message FinishFile {
+  string id = 1;
+  // A JPEG of at most 200 kB.
+  optional bytes preview = 2;
+}
+
+message DeleteFile {
+  string id = 1;
+}
+
+message DeletedFile {
+  string id = 1;
+  int64 version = 2;
+}
+
+// Works for 30 days after the file was deleted.
+message RestoreFile {
+  string id = 1;
+}
+
+message GetFiles {
+  string workspace_id = 1;
+  repeated string ids = 2;
+}
+
+message ListFiles {
+  string workspace_id = 1;
+  // The id of the last file received so far. Leave it out for the first page.
+  optional string after_id = 2;
+  // Only what is attached to this.
+  optional string owner_id = 3;
+}
+
+message FileList {
+  repeated StoredFile items = 1;
+  // There is another page.
+  bool more = 2;
+}
+
+message LinkFiles {
+  string workspace_id = 1;
+  repeated string ids = 2;
+  // Of the small pictures instead of the files.
+  bool previews = 3;
+}
+
+message FileLink {
+  string id = 1;
+  // Works for 5 minutes.
+  string url = 2;
+}
+
+message FileLinks {
+  // Files that aren't ready, or aren't in this workspace, are left out.
+  repeated FileLink items = 1;
+}
+
+message GetFileLimits {}
+
+message FileLimits {
+  // Whether this server has storage at all.
+  bool on = 1;
+  int64 largest_file = 2;
+  int32 part_size = 3;
+  int32 most_per_owner = 4;
+}
+
+service Files {
+  rpc Create(CreateFile) returns (StoredFile);
+  rpc Upload(UploadFile) returns (UploadLinks);
+  rpc Finish(FinishFile) returns (StoredFile);
+  rpc Delete(DeleteFile) returns (DeletedFile);
+  rpc Restore(RestoreFile) returns (StoredFile);
+  rpc Get(GetFiles) returns (FileList);
+  rpc List(ListFiles) returns (FileList);
+  rpc Links(LinkFiles) returns (FileLinks);
+  rpc Limits(GetFileLimits) returns (FileLimits);
+}

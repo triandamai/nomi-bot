@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "features/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.dependencies]
+foundation-engine = { path = "crates/engine" }
+foundation-client-agents = { path = "features/agents" }
+foundation-client-approvals = { path = "features/approvals" }
+foundation-client-channels = { path = "features/channels" }
+foundation-client-deliverables = { path = "features/deliverables" }
+foundation-client-files = { path = "features/files" }
+foundation-client-messages = { path = "features/messages" }
+foundation-client-plugins = { path = "features/plugins" }
+foundation-client-projects = { path = "features/projects" }
+foundation-client-scout = { path = "features/scout" }
+foundation-client-tasks = { path = "features/tasks" }
+foundation-client-threads = { path = "features/threads" }
+foundation-proto = { path = "../proto/gen/rust" }
+foundation-test-support = { path = "../backend/crates/test-support" }
+
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+futures = "0.3"
+http-body = "1"
+# Only what phones and browsers make, and what needs no C compiler.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+md-5 = "0.11"
+prost = "0.14"
+# TLS is rustls with ring and Mozilla's roots on every platform. The usual aws-lc-rs needs CMake to
+# build for phones.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+# The version that gobley-uniffi-bindgen 0.3.7 writes Kotlin for.
+uniffi = "=0.29.4"
+url = "2"
+uuid = { version = "1", features = ["v7"] }
+webpki-roots = "1"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "debuginfo"

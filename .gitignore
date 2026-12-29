@@ -1,36 +1,49 @@
-# Rust
-rust/target/
-**/target/
-
-# Mobile / Gradle / Android / iOS
-mobile/.gradle/
-mobile/**/build/
-mobile/.kotlin/
-mobile/local.properties
-mobile/iosApp/iosApp.xcodeproj/project.xcworkspace/
-mobile/iosApp/iosApp.xcodeproj/xcuserdata/
-mobile/iosApp/DerivedData/
-
-# OS & Editors
 .DS_Store
 .idea/
-.vscode/
-*.swp
-*.swo
+.superpowers/
+.worktrees/
 
-# Local runtime state & secrets
+# Agent tooling: shared settings, hooks, rules and skills are tracked, everything else stays local
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
+!.claude/rules/
+!.claude/skills/
+
+# Secrets and signing files
 .env
 .env.*
 !.env.example
-*.db
-*.db-shm
-*.db-wal
-nomibot-data/
+local.properties
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
 
-# Test coverage outputs
-coverage/
-*.lcov
+# Rust
+target/
 
-# Python cache
-__pycache__/
-*.pyc
+# Gradle, Kotlin and Xcode
+.gradle/
+.kotlin/
+build/
+xcuserdata/
+
+# Node, SvelteKit and Workers
+node_modules/
+.svelte-kit/
+.wrangler/
+.cloudflare/
+test-results/
+playwright-report/
+
+# The lockfile of a library is chosen by whoever uses it
+proto/gen/rust/Cargo.lock
+
+# NomiBot runtime & desktop
+runtime/target/
+desktop/target/
+rust/target/
+mobile/rust/target/
+mobile/.gradle/
+mobile/**/build/

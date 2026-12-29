@@ -1,0 +1,41 @@
+name: SDK
+
+on:
+  pull_request:
+    paths: ['sdk/**', 'backend/**', 'proto/gen/rust/**', 'infra/**', '.github/workflows/sdk.yml']
+  push:
+    branches: [main, 'staging/**', 'release/**']
+    paths: ['sdk/**', 'backend/**', 'proto/gen/rust/**', 'infra/**', '.github/workflows/sdk.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  test:
+    name: SDK tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sdk
+      - name: Start Postgres, Redis, the broker, storage and the test mailbox
+        run: docker compose -f ../infra/compose.yml up -d --wait
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      # Only in debug builds of the apps, so the runs above leave it out.
+      - run: cargo clippy --workspace --all-targets --locked --features foundation-sdk/devtools -- -D warnings
+      - run: cargo test --workspace --locked --features foundation-sdk/devtools devtools
+      - run: cargo test -p foundation-sdk --locked --features devtools --test devtools

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home">Home</string>
+    <string name="projects">Projects</string>
+    <string name="crew">Crew</string>
+    <string name="scout">Scout</string>
+    <string name="settings">Settings</string>
+</resources>

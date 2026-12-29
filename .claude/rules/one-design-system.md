@@ -1,0 +1,1 @@
+../../plugins/foundation/rules/one-design-system.md

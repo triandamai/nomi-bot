@@ -1,0 +1,36 @@
+name: PR policy
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+env:
+  HEAD_REF: ${{ github.head_ref }}
+  LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+
+jobs:
+  base:
+    name: Targets the staging branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/check-pr-policy.sh base
+        env:
+          BASE_REF: ${{ github.base_ref }}
+
+  boundary:
+    name: Client work leaves the backend alone
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: |
+          set -o pipefail
+          git -c core.quotePath=false diff --name-only --no-renames "$BASE...$HEAD" | scripts/check-pr-policy.sh boundary
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}

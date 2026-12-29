@@ -1,96 +1,63 @@
-# NomiBot — Agent Instructions
+# Agent Guide
 
-NomiBot is a standalone, local-first multi-agent workspace with:
-- **`rust/`**: Command-driven Rust engine, SQLite storage, LLM/plugin/MCP/skill/Scout crates, host gateway, headless daemon, and native **GPUI** desktop app (`rust/crates/nomibot-desktop`).
-- **`mobile/rust/`**: Standalone remote client SDK workspace (`nomibot-remote-client`, `nomibot-remote-ffi`).
-- **`mobile/`**: Compose Multiplatform (Android & iOS) remote-control companion app.
+NomiBot runs on the Foundation architecture: a Rust backend (`backend/`), offline-first Rust client SDK (`sdk/`), Compose Multiplatform mobile apps (`apps/`), SvelteKit web app on Cloudflare Workers (`web/`), local/self-hosted agent runtime & worker (`runtime/`), and native GPUI desktop app (`desktop/`). The Foundation design spec is in [docs/foundation-specs](docs/foundation-specs/specs/2026-12-26-app-foundation-design.md).
 
-This repository is strictly standalone under the **PolyForm Noncommercial License 1.0.0** (`LICENSE`). Code owner: `@triandamai` (`.github/CODEOWNERS`).
+## How we work
+- **One pull request into staging.** Branch from and target the branch printed by `scripts/pr-base.sh`. Keep related work together rather than stacking branches.
+- **Push** means commit, push, and open or update the pull request. Do it only when asked.
+- **Green CI.** Fix every failing check at its cause.
+- **No AI attribution** in commits, pull requests, comments, tags or release notes. Use Conventional Commits.
+- **Report what you saw.** Say what you ran and what you didn't. Anything unseen is "unverified".
+- The `ship` skill has the full flow, from branch to release.
 
-## Mandatory: Read `.agents/` First
+## Rules
+| Rule | In short |
+|---|---|
+| [Tests first](plugins/foundation/rules/strict-tdd-no-test-bypass.md) | Failing test, then the fix. Never skip or weaken a test |
+| [Client and backend boundary](plugins/foundation/rules/client-backend-boundary.md) | A client branch leaves `backend/` alone and records what it needs |
+| [One design system](plugins/foundation/rules/one-design-system.md) | Reuse first, tokens only, presentational components |
+| [Design taste](plugins/foundation/rules/design-taste.md) | Less text, three sizes, two weights, one accent |
+| [4px spacing](plugins/foundation/rules/4px-spacing-grid.md) | Multiples of 4 on the web and in Compose |
+| [Mobile-adaptive components](plugins/foundation/rules/mobile-adaptive-components.md) | Full-width actions and 44px targets in narrow containers |
+| [No raw error codes](plugins/foundation/rules/no-raw-error-codes.md) | Plain cause and next step |
+| [Final visual gate](plugins/foundation/rules/final-visual-gate.md) | Look at every size and theme before finishing |
+| [Workers-compatible](plugins/foundation/rules/workers-compatible.md) | No runtime file reads, no unbounded waits |
 
-Before planning, editing, or reviewing code, **always** read and follow:
-1. `.agents/rules/always-sync-latest-code.md` — always fetch `origin/main`, check PR state, and branch from fresh `origin/main` before working.
-2. `.agents/rules/strict-tdd-no-test-bypass.md` — strict Red → Green → Refactor TDD, never delete/skip/weaken failing tests.
-3. `.agents/rules/nomi-design-taste.md` — NomiBot visual taste, Crew identity, surface cleanliness, and scroll/layout invariants.
-4. The relevant skill(s) under `.agents/skills/<name>/SKILL.md`:
+Rules and skills are edited in `plugins/foundation/`. `.claude/` and `.agents/` only link to them.
 
-| Skill | When to use |
-| --- | --- |
-| `design-system` | Changing or adding anything in `rust/crates/nomibot-desktop/src/ds/` or `src/views/` |
-| `design-audit` | Full cross-discipline UI, layout, token, scroll, state, and copy audit |
-| `better-ui` | Concentric border radii, optical alignment, surface elevation, icons |
-| `better-colors` | OKLCH palettes, semantic color roles, contrast measurement |
-| `better-design-system` | Layer boundaries, closed props, reuse, naming, token hygiene |
-| `better-interface` | Orchestrated multi-domain interface review and ranked findings |
-| `state-machine` | Enumerating and working through every state of a single component |
-| `nomi-design-taste` | Visual polish, Crew identity, calm non-duplicated chrome |
-| `nomi-interface-craft` | Multi-step flows (welcome, approvals, plans, drawers, composer) |
-| `better-layout` | Grouping, alignment, spacing, resize and scroll structure |
-| `better-typography` | Type scale, line height, wrapping, truncation, tabular numerals |
-| `better-accessibility` | Keyboard navigation, focus states, hit targets, contrast floors |
-| `better-motion` | Transitions and purposeful animation performance |
-| `better-writing` | Plain human copy, labels, empty states, error messages |
-| `interface-review` | Change-scoped UI review for diffs, branches, and PRs |
-| `build-design` | Implementing UI from mockups or design references |
-| `setup-design-system` | Documenting or updating design-system conventions |
-| `viewport-audit` | Checking narrow/wide resize and clipping behavior |
-| `explain-interface` | Explaining how a screen or UI component is structured |
-| `variant` / `break` / `afk` / `upskill` | Exploring alternatives, stress-testing states, and UI workflows |
+## Generators are optional
+Scripts that create code from a template are a shortcut, never a requirement. A feature written by hand is equally valid, and nothing may check whether a generator was used.
 
-## Engineering & UI Rules
+## Secrets
+No secrets in the repo. Signing files and `.env` are ignored; add new kinds to `.gitignore` before creating them.
 
-- **GPUI pins & compatibility:** Keep `gpui = "0.2.2"` (`runtime_shaders`), `gpui-component = "0.5.1"`, and `gpui-component-assets = "0.5.1"`.
-- **Layout & scrolling:** Never use bare `overflow_y_scrollbar()` on tall flex columns; use `nv_scroll_y` / `nv_scroll_y_stretch` (`src/ds/shells/scroll_area.rs`) or `gpui::list(ListState)` for virtualized threads. Always keep `.flex_shrink_0()` on cards/turns and `.flex_1().min_w_0()` on `nv_top_bar` leading titles.
-- **Right-side drawers:** Keep Console and Inspector hidden by default and mutually exclusive inside the single right-side panel slot.
-- **Mascot perf:** Use `cached_polar_points()` with viewport culling in `src/ds/blocks/mascot.rs`.
-- **No AI attribution:** Write Conventional Commits and PRs as a human author. Never credit an AI tool or model in commits, PRs, comments, or docs.
-- **Plain human copy:** Never expose raw `{:?}` enum dumps, internal error codes, or stack traces in UI text.
-- **Verification honesty:** Never claim a test, clippy check, build, or visual check passed unless run after the final edit; mark unseen live pixels as unverified.
-- **Keep logic decoupled for deterministic unit tests:** Test desktop state via `DesktopAppState::boot_for_test` / `DesktopAppState::boot_for_test_at`, mobile Rust SDK/FFI against `wiremock::MockServer` and in-memory secret stores, and mobile Kotlin controllers/serialization in `commonTest` via `RemoteClientGateway` and injectable coroutine dispatchers.
+## Repo map
+| Path | Holds | Status |
+|---|---|---|
+| `plugins/foundation/` | Rules and skills | Ready |
+| `scripts/`, `.githooks/`, `.github/` | Branch flow, checks, CI | Ready |
+| `proto/` | Protobuf messages shared by every side. See [its guide](proto/README.md) | Ready |
+| `backend/` | Rust server, Postgres, Redis, live updates over MQTT. See [adding a feature](docs/adding-a-feature.md) | Ready |
+| `sdk/` | Offline-first Rust client SDK and sync engine. See [how sync works](docs/how-sync-works.md) | Ready |
+| `runtime/` | Local/self-hosted agent runtime crates and `nomibot-worker` | Ready |
+| `desktop/` | Standalone native GPUI desktop workspace (`gpui` 0.2.2 + `gpui-component` 0.5.1) | Ready |
+| `apps/` | Android & iOS apps in Compose Multiplatform (`desktopTest` for JVM tests) | Ready |
+| `apps/devtools` | Debug-only inspector library. See [its guide](apps/devtools/README.md) | Ready |
+| `web/` | SvelteKit website on Cloudflare Workers | Ready |
+| `infra/` | Postgres, Redis, broker, storage, test mailbox and Google stand-in | Ready |
 
-## Verification Commands
-
-```bash
-# Rust desktop & engine
-cd rust
-cargo test -p nomibot-desktop
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-
-# Mobile remote SDK & FFI (Rust)
-cd mobile/rust
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-
-# Mobile Kotlin Multiplatform (AGP 9: do NOT use `./gradlew test`, which skips KMP library host tests)
-cd mobile
-./gradlew :shared:sdk:testAndroidHostTest :shared:app:testAndroidHostTest \
-  :koverXmlReport :koverLog
-```
-
-### Coverage Reports
-
-```bash
-# Desktop & Engine Rust coverage
-cd rust
-cargo llvm-cov --workspace --lcov --output-path coverage/rust-desktop.lcov
-cargo llvm-cov report --json --summary-only --output-path coverage/rust-desktop-summary.json
-
-# Mobile Rust SDK & FFI coverage
-cd mobile/rust
-cargo llvm-cov --workspace --lcov --output-path coverage/mobile-rust.lcov
-cargo llvm-cov report --json --summary-only --output-path coverage/mobile-rust-summary.json
-
-# Combined Markdown summary (after running KMP `:koverXmlReport` above)
-python3 .github/scripts/summarize_coverage.py \
-  --rust-desktop rust/coverage/rust-desktop-summary.json \
-  --mobile-rust mobile/rust/coverage/mobile-rust-summary.json \
-  --mobile-kotlin mobile/build/reports/kover/report.xml
-```
-
-## CI, Pull Requests & Releases
-
-- Work on a dedicated feature branch cut from fresh `origin/main`; never push directly to `main` or to an already-merged PR branch. Complete `.github/pull_request_template.md` on every PR.
-- **CI (`.github/workflows/ci.yml`):** Runs on every PR to `main`, merge queue (`merge_group`), merge/push to `main`, and `workflow_dispatch`. Covers Desktop & Engine Rust (Linux + macOS), Mobile Rust SDK/FFI, Mobile Kotlin KMP host tests, and the unified coverage report, gated by the required **`ci-gate`** check.
-- **Releases (`.github/workflows/release.yml`):** Triggered by pushing SemVer tags (`v*`, e.g., `v0.1.0`, `v1.0.0-rc.1`) or `workflow_dispatch`. Re-runs verification suites, builds cross-platform `nomibot-desktop` and `nomibot-daemon` archives (Linux `x86_64`, macOS `arm64`/`x86_64`, Windows `x86_64`) and the Android release APK, generates `SHA256SUMS.txt`, and publishes a GitHub Release with generated notes. Only tag commits on `origin/main` whose `ci-gate` check is green.
+## Commands
+| Command | Does |
+|---|---|
+| `npm test` | Tests the scripts, rules, skills and guides |
+| `scripts/proto new`, `gen`, `check`, `decode` | Creates schemas and generates Rust, Kotlin and TypeScript |
+| `npm run test:proto` | Tests that script |
+| `docker compose -f infra/compose.yml up -d --wait --build` | Starts Postgres, Redis, broker, storage, mail and Google stand-in |
+| `cd backend && cargo test --workspace` | Tests the backend |
+| `cd sdk && cargo test --workspace` | Tests the SDK (add `--features devtools` for inspector tests) |
+| `cd runtime && cargo test --workspace` | Tests the local agent runtime and worker |
+| `cd desktop && cargo test` | Tests the native GPUI desktop app |
+| `cd apps && ./gradlew desktopTest` | Tests the CMP apps and draws screens |
+| `cd web && npm test && npm run check && npm run build` | Tests, type-checks and builds the web app |
+| `node scripts/tokens.mjs --check` | Checks generated Compose and GPUI tokens against `tokens.css` |
+| `node --experimental-transform-types scripts/smoke.mjs` | Smoke-tests the running backend |

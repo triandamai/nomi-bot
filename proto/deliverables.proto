@@ -1,0 +1,104 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.deliverables.v1;
+
+option java_package = "app.foundation.proto.deliverables";
+
+message Deliverable {
+  string id = 1;
+  string workspace_id = 2;
+  string project_id = 3;
+  optional string task_id = 4;
+  string owner_id = 5;
+  string owner_kind = 6;
+  string title = 7;
+  string kind = 8;
+  int64 current_version = 9;
+  optional string file_id = 10;
+  string approval_status = 11;
+  int64 version = 12;
+  int64 updated_at_ms = 13;
+}
+
+message CreateDeliverable {
+  string id = 1;
+  string workspace_id = 2;
+  string project_id = 3;
+  optional string task_id = 4;
+  string owner_id = 5;
+  string owner_kind = 6;
+  string title = 7;
+  string kind = 8;
+  optional string file_id = 9;
+}
+
+message UpdateDeliverable {
+  string id = 1;
+  int64 base_version = 2;
+  optional string title = 3;
+  optional string file_id = 4;
+  optional string approval_status = 5;
+}
+
+message DeleteDeliverable {
+  string id = 1;
+}
+
+message DeletedDeliverable {
+  string id = 1;
+  int64 version = 2;
+}
+
+message RestoreDeliverable {
+  string id = 1;
+}
+
+message RequestApprovalRequest {
+  string id = 1;
+}
+
+message ResolveDeliverableApproval {
+  string id = 1;
+  string decision = 2;
+  optional string note = 3;
+}
+
+message StartStudioProductionRequest {
+  string id = 1;
+  string workspace_id = 2;
+  string project_id = 3;
+  string kind = 4;
+  string title = 5;
+  string brief = 6;
+}
+
+message GetDeliverables {
+  string workspace_id = 1;
+  repeated string ids = 2;
+}
+
+message ListDeliverables {
+  string workspace_id = 1;
+  optional string project_id = 2;
+  optional string after_id = 3;
+}
+
+message DeliverableList {
+  repeated Deliverable items = 1;
+  bool more = 2;
+}
+
+service Deliverables {
+  rpc Create(CreateDeliverable) returns (Deliverable);
+  rpc Update(UpdateDeliverable) returns (Deliverable);
+  rpc Delete(DeleteDeliverable) returns (DeletedDeliverable);
+  rpc Restore(RestoreDeliverable) returns (Deliverable);
+  rpc RequestApproval(RequestApprovalRequest) returns (Deliverable);
+  rpc ResolveApproval(ResolveDeliverableApproval) returns (Deliverable);
+  rpc StartStudioProduction(StartStudioProductionRequest) returns (Deliverable);
+  // Can be watched.
+  rpc Get(GetDeliverables) returns (DeliverableList);
+  // Can be watched.
+  rpc List(ListDeliverables) returns (DeliverableList);
+}

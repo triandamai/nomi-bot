@@ -1,0 +1,245 @@
+// generate: typescript
+syntax = "proto3";
+
+package foundation.admin.v1;
+
+option java_package = "app.foundation.proto.admin";
+
+message StatusRequest {}
+
+message PublicMaintenance {
+  bool enabled = 1;
+  string message = 2;
+}
+
+message ListPublicProvidersRequest {}
+
+message PublicProvider {
+  string id = 1;
+  string display_name = 2;
+  string kind = 3;
+  string page = 4;
+}
+
+message PublicProviderList {
+  repeated PublicProvider providers = 1;
+}
+
+message StartOAuthRequest {
+  string provider = 1;
+  string state = 2;
+  string code_challenge = 3;
+}
+
+message OAuthPage {
+  string url = 1;
+}
+
+message ConfirmOAuthRequest {
+  string provider = 1;
+  string code = 2;
+  string verifier = 3;
+  string challenge = 4;
+}
+
+message OAuthConfirmed {
+  string code = 1;
+}
+
+message SignInWithOAuthRequest {
+  string provider = 1;
+  string code = 2;
+  string verifier = 3;
+  string device_name = 4;
+  string platform = 5;
+}
+
+message OAuthSession {
+  string access_token = 1;
+  string refresh_token = 2;
+  string device_id = 3;
+  int64 access_expires_at_ms = 4;
+}
+
+message AdminMeRequest {}
+
+message AdminMe {
+  string user_id = 1;
+  string role = 2;
+  repeated string permissions = 3;
+}
+
+message ListAdminProvidersRequest {}
+
+message AdminProvider {
+  string id = 1;
+  string display_name = 2;
+  string kind = 3;
+  bool enabled = 4;
+  bool configured = 5;
+  string config_json = 6;
+  string page = 7;
+}
+
+message AdminProviderList {
+  repeated AdminProvider providers = 1;
+}
+
+message UpdateProviderRequest {
+  string id = 1;
+  bool enabled = 2;
+  optional string config_json = 3;
+}
+
+message GetMaintenanceRequest {}
+
+message MaintenanceState {
+  bool enabled = 1;
+  string message = 2;
+  bool allow_admins = 3;
+}
+
+message GetStorageRequest {}
+
+message StorageConfig {
+  bool enabled = 1;
+  string endpoint = 2;
+  string region = 3;
+  string bucket = 4;
+  string access_key = 5;
+  bool has_secret_key = 6;
+  int64 largest_file = 7;
+  int64 largest_workspace = 8;
+}
+
+message SetStorageRequest {
+  bool enabled = 1;
+  string endpoint = 2;
+  string region = 3;
+  string bucket = 4;
+  string access_key = 5;
+  optional string secret_key = 6;
+  optional int64 largest_file = 7;
+  optional int64 largest_workspace = 8;
+}
+
+message ListUsersRequest {
+  optional string query = 1;
+  int64 limit = 2;
+  int64 offset = 3;
+}
+
+message AdminUser {
+  string id = 1;
+  string email = 2;
+  string name = 3;
+  bool suspended = 4;
+  int64 created_at_ms = 5;
+  int64 workspace_count = 6;
+  repeated string providers = 7;
+}
+
+message AdminUserList {
+  repeated AdminUser users = 1;
+}
+
+message UserTargetRequest {
+  string user_id = 1;
+}
+
+message ListAdminRolesRequest {}
+
+message AdminRoleInfo {
+  string role = 1;
+  repeated string permissions = 2;
+}
+
+message AdminRoleList {
+  repeated AdminRoleInfo roles = 1;
+}
+
+message ListStaffRequest {}
+
+message StaffMember {
+  string user_id = 1;
+  string email = 2;
+  string name = 3;
+  string role = 4;
+  repeated string permissions = 5;
+}
+
+message StaffList {
+  repeated StaffMember staff = 1;
+}
+
+message AssignStaffRequest {
+  string user_id = 1;
+  string role = 2;
+}
+
+message ListWorkspaceRolesRequest {}
+
+message WorkspaceRole {
+  string role = 1;
+  repeated string permissions = 2;
+}
+
+message WorkspaceRoleList {
+  repeated WorkspaceRole roles = 1;
+}
+
+message UpdateWorkspaceRoleRequest {
+  string role = 1;
+  repeated string permissions = 2;
+}
+
+message ListAuditLogsRequest {
+  int64 limit = 1;
+  int64 offset = 2;
+}
+
+message AuditLogEntry {
+  string id = 1;
+  string actor_id = 2;
+  string actor_email = 3;
+  string action = 4;
+  string target = 5;
+  string details_json = 6;
+  int64 created_at_ms = 7;
+}
+
+message AuditLogList {
+  repeated AuditLogEntry logs = 1;
+}
+
+message AdminDone {}
+
+service Admin {
+  // Public maintenance status, readable without signing in.
+  rpc Status(StatusRequest) returns (PublicMaintenance);
+  // Active sign-in providers, readable without signing in.
+  rpc ListPublicProviders(ListPublicProvidersRequest) returns (PublicProviderList);
+  // Generic OAuth flow for any registered OAuth provider (e.g. GitHub, Google).
+  rpc StartOAuth(StartOAuthRequest) returns (OAuthPage);
+  rpc ConfirmOAuth(ConfirmOAuthRequest) returns (OAuthConfirmed);
+  rpc SignInWithOAuth(SignInWithOAuthRequest) returns (OAuthSession);
+  // Authenticated admin endpoints (enforced by AdminPermission RBAC).
+  rpc Me(AdminMeRequest) returns (AdminMe);
+  rpc ListProviders(ListAdminProvidersRequest) returns (AdminProviderList);
+  rpc UpdateProvider(UpdateProviderRequest) returns (AdminProvider);
+  rpc GetMaintenance(GetMaintenanceRequest) returns (MaintenanceState);
+  rpc SetMaintenance(MaintenanceState) returns (MaintenanceState);
+  rpc GetStorage(GetStorageRequest) returns (StorageConfig);
+  rpc SetStorage(SetStorageRequest) returns (StorageConfig);
+  rpc ListUsers(ListUsersRequest) returns (AdminUserList);
+  rpc SuspendUser(UserTargetRequest) returns (AdminDone);
+  rpc UnsuspendUser(UserTargetRequest) returns (AdminDone);
+  rpc SignOutUser(UserTargetRequest) returns (AdminDone);
+  rpc ListAdminRoles(ListAdminRolesRequest) returns (AdminRoleList);
+  rpc ListStaff(ListStaffRequest) returns (StaffList);
+  rpc AssignStaff(AssignStaffRequest) returns (StaffMember);
+  rpc RemoveStaff(UserTargetRequest) returns (AdminDone);
+  rpc ListWorkspaceRoles(ListWorkspaceRolesRequest) returns (WorkspaceRoleList);
+  rpc UpdateWorkspaceRole(UpdateWorkspaceRoleRequest) returns (WorkspaceRole);
+  rpc ListAuditLogs(ListAuditLogsRequest) returns (AuditLogList);
+}

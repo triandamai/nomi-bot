@@ -1,0 +1,6 @@
+*
+!backend
+!proto/gen/rust
+backend/target
+backend/.env
+proto/gen/rust/target

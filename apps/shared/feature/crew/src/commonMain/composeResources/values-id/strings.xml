@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crew_title">Kru</string>
+    <string name="crew_agents">Agen</string>
+    <string name="crew_channels">Saluran</string>
+    <string name="crew_new_from_purpose">Kru baru dari tujuan</string>
+    <string name="crew_name">Nama kru</string>
+    <string name="crew_purpose">Apa yang harus dibantu kru ini?</string>
+    <string name="crew_create">Buat</string>
+    <string name="crew_empty_title">Belum ada kru</string>
+    <string name="crew_empty_text">Buat kru dari tujuan untuk mulai berkolaborasi.</string>
+    <string name="chat_title">Obrolan</string>
+    <string name="chat_composer_label">Pesan</string>
+    <string name="chat_send">Kirim</string>
+    <string name="chat_stop">Hentikan</string>
+    <string name="chat_empty">Kirim pesan untuk memulai utas ini.</string>
+    <string name="chat_approvals">Persetujuan</string>
+    <string name="chat_allow">Izinkan</string>
+    <string name="chat_deny">Tolak</string>
+    <string name="chat_files">Berkas</string>
+    <string name="chat_no_selection">Pilih agen atau saluran</string>
+</resources>

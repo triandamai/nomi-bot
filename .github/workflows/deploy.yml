@@ -1,0 +1,149 @@
+# Used by Staging and Release. What has no secrets yet is skipped. docs/deploying.md lists them.
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      prefix:
+        description: What the names of its secrets and variables start with
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  backend:
+    uses: ./.github/workflows/backend.yml
+
+  website:
+    uses: ./.github/workflows/web.yml
+
+  notes:
+    name: Release notes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: node scripts/release.mjs notes "$TAG"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  ready:
+    name: What can be deployed
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.check.outputs.images }}
+      website: ${{ steps.check.outputs.website }}
+    steps:
+      - id: check
+        env:
+          REGISTRY: ${{ secrets[format('{0}SHIPYARD_REGISTRY_HOST', inputs.prefix)] }}
+          KEY: ${{ secrets[format('{0}SHIPYARD_REGISTRY_KEY', inputs.prefix)] }}
+          IMAGES: ${{ secrets[format('{0}SHIPYARD_IMAGE_PREFIX', inputs.prefix)] }}
+          HOOK: ${{ secrets[format('{0}SHIPYARD_BACKEND_DEPLOY_HOOK', inputs.prefix)] }}
+          CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SERVER_URL: ${{ vars[format('{0}SERVER_URL', inputs.prefix)] }}
+        run: |
+          images=false
+          website=false
+          if [ -n "$REGISTRY" ] && [ -n "$KEY" ] && [ -n "$IMAGES" ] && [ -n "$HOOK" ]; then images=true
+          else echo "::notice::The backend isn't deployed: its Shipyard secrets aren't set."; fi
+          if [ -n "$CLOUDFLARE" ] && [ -n "$ACCOUNT" ] && [ -n "$SERVER_URL" ]; then website=true
+          else echo "::notice::The website isn't deployed: its Cloudflare secrets or SERVER_URL aren't set."; fi
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+          echo "website=$website" >> "$GITHUB_OUTPUT"
+
+  images:
+    name: Image of the ${{ matrix.name }}
+    needs: ready
+    if: needs.ready.outputs.images == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - name: backend
+            context: .
+            file: backend/Dockerfile
+          - name: broker
+            context: infra/broker
+            file: infra/broker/Dockerfile
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ secrets[format('{0}SHIPYARD_REGISTRY_HOST', inputs.prefix)] }}
+          username: ci
+          password: ${{ secrets[format('{0}SHIPYARD_REGISTRY_KEY', inputs.prefix)] }}
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        env:
+          IMAGE: ${{ secrets[format('{0}SHIPYARD_REGISTRY_HOST', inputs.prefix)] }}/${{ secrets[format('{0}SHIPYARD_IMAGE_PREFIX', inputs.prefix)] }}/${{ matrix.name }}
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.ref_name }}
+            ${{ env.IMAGE }}:${{ inputs.environment }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  deploy-backend:
+    name: Deploy the backend
+    # Restarting the broker disconnects everyone for a moment, so that is done by hand.
+    needs: [backend, images]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-backend-${{ inputs.environment }}
+    steps:
+      - env:
+          HOOK: ${{ secrets[format('{0}SHIPYARD_BACKEND_DEPLOY_HOOK', inputs.prefix)] }}
+        run: |
+          case "$HOOK" in *\?*) url="$HOOK&tag=$TAG" ;; *) url="$HOOK?tag=$TAG" ;; esac
+          curl --silent --show-error --fail --output /dev/null --retry 3 --retry-all-errors --max-time 60 \
+            --request POST --header 'content-type: application/json' \
+            --data "{\"tag\":\"$TAG\",\"ref\":\"$TAG\",\"sha\":\"$GITHUB_SHA\"}" "$url"
+
+  deploy-website:
+    name: Deploy the website
+    needs: [ready, website, deploy-backend]
+    # After the backend, which it may need something new from. Alone when the backend isn't deployed from here.
+    if: >-
+      !cancelled() && needs.ready.outputs.website == 'true' && needs.website.result == 'success'
+      && (needs.deploy-backend.result == 'success' || needs.ready.outputs.images == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-website-${{ inputs.environment }}
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build:cloudflare -- --mode "$MODE"
+        env:
+          MODE: ${{ inputs.environment }}
+          SERVER_URL: ${{ vars[format('{0}SERVER_URL', inputs.prefix)] }}
+          STORAGE_URL: ${{ vars[format('{0}STORAGE_URL', inputs.prefix)] }}
+      - run: npm run deploy -- --tag "$TAG"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

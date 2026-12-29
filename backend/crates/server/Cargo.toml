@@ -1,0 +1,46 @@
+[package]
+name = "foundation-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+foundation-admin.workspace = true
+foundation-agents.workspace = true
+foundation-approvals.workspace = true
+foundation-auth.workspace = true
+foundation-channels.workspace = true
+foundation-core.workspace = true
+foundation-deliverables.workspace = true
+foundation-files.workspace = true
+foundation-mail.workspace = true
+foundation-messages.workspace = true
+foundation-plugins.workspace = true
+foundation-projects.workspace = true
+foundation-proto.workspace = true
+foundation-realtime.workspace = true
+foundation-runtimes.workspace = true
+foundation-scout.workspace = true
+foundation-storage.workspace = true
+foundation-tasks.workspace = true
+foundation-threads.workspace = true
+foundation-workspaces.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+dotenvy.workspace = true
+prost.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+foundation-test-support.workspace = true

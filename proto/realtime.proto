@@ -1,0 +1,63 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.realtime.v1;
+
+option java_package = "app.foundation.proto.realtime";
+
+message TokenRequest {}
+
+message BrokerToken {
+  // The MQTT password. The user name can be anything.
+  string token = 1;
+  string client_id = 2;
+  // Everything this device may listen to. Ask for a new token after joining a workspace.
+  repeated string topics = 3;
+  int64 expires_at_ms = 4;
+  // For apps, mqtt:// or mqtts://
+  string url = 5;
+  // For browsers, ws:// or wss://
+  string web_url = 6;
+}
+
+// The only message sent through the broker. It is a hint and never to be trusted: ask the server
+// what changed. On a person's own topic it means their workspaces or devices changed.
+message Signal {
+  // The newest change in the workspace. 0 on a person's own topic.
+  int64 seq = 1;
+}
+
+message ChangesRequest {
+  string workspace_id = 1;
+  // The last change this device has. -1 asks only for latest_seq, before a full reload.
+  int64 after_seq = 2;
+}
+
+enum Operation {
+  OPERATION_UNSPECIFIED = 0;
+  OPERATION_SAVED = 1;
+  OPERATION_DELETED = 2;
+}
+
+message Change {
+  int64 seq = 1;
+  // The feature it belongs to, such as notes.
+  string feature = 2;
+  string entity_id = 3;
+  Operation operation = 4;
+  int64 version = 5;
+}
+
+message ChangeList {
+  repeated Change items = 1;
+  int64 latest_seq = 2;
+  // The device is too far behind for the log. Download everything again.
+  bool reload = 3;
+  // There are more after the last one here.
+  bool more = 4;
+}
+
+service Realtime {
+  rpc Token(TokenRequest) returns (BrokerToken);
+  rpc Changes(ChangesRequest) returns (ChangeList);
+}

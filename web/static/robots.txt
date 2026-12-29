@@ -1,0 +1,8 @@
+User-agent: *
+Disallow: /home
+Disallow: /projects
+Disallow: /crew
+Disallow: /settings
+Disallow: /admin
+Disallow: /ds
+Disallow: /api

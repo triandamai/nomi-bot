@@ -1,0 +1,90 @@
+name: Website
+
+on:
+  pull_request:
+    paths: ['web/**', 'backend/**', 'proto/gen/**', 'infra/**', '.github/workflows/web.yml']
+  push:
+    branches: [main, 'staging/**', 'release/**']
+    paths: ['web/**', 'backend/**', 'proto/gen/**', 'infra/**', '.github/workflows/web.yml']
+  # Also part of every release.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  check:
+    name: Types and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+  browser:
+    name: Browser tests (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: node
+            build: build
+          - target: cloudflare
+            build: build:cloudflare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+      - name: Start Postgres, Redis, the broker, storage and the test mailbox
+        run: docker compose -f ../infra/compose.yml up -d --wait
+      - name: Start the server
+        working-directory: backend
+        run: |
+          cp .env.example .env
+          cargo build --locked --bin foundation-server
+          ./target/debug/foundation-server > ../server.log 2>&1 &
+          curl --silent --fail --retry 30 --retry-delay 1 --retry-all-errors localhost:8090/healthz
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run ${{ matrix.build }}
+      - run: npm run test:e2e
+        env:
+          E2E_TARGET: ${{ matrix.target }}
+      - name: Keep the pictures and what failed
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-${{ matrix.target }}
+          path: |
+            web/test-results
+            web/playwright-report
+            server.log

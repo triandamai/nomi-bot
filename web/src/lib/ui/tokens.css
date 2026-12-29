@@ -1,0 +1,60 @@
+/* The one place where colors, sizes and motion are set, for the website and the apps.
+   After a change, run `node scripts/tokens.mjs` to update the apps. */
+:root {
+	color-scheme: light dark;
+
+	--ui-bg: light-dark(oklch(0.985 0.002 95), oklch(0.142 0.006 260));
+	--ui-surface: light-dark(oklch(1 0 0), oklch(0.195 0.008 260));
+	--ui-surface-2: light-dark(oklch(0.96 0.003 95), oklch(0.228 0.009 260));
+	--ui-surface-hover: light-dark(oklch(0.945 0.004 95), oklch(0.252 0.01 260));
+	--ui-elevated: light-dark(oklch(1 0 0), oklch(0.215 0.009 260));
+	--ui-border: light-dark(oklch(0 0 0 / 0.08), oklch(1 0 0 / 0.08));
+	--ui-border-strong: light-dark(oklch(0 0 0 / 0.14), oklch(1 0 0 / 0.14));
+	--ui-input-border: light-dark(oklch(0 0 0 / 0.44), oklch(1 0 0 / 0.36));
+	--ui-text: light-dark(oklch(0.175 0.008 260), oklch(0.955 0.004 260));
+	--ui-text-2: light-dark(oklch(0.41 0.01 260), oklch(0.77 0.008 260));
+	--ui-text-3: light-dark(oklch(0.51 0.008 260), oklch(0.67 0.008 260));
+	--ui-accent: light-dark(oklch(0.52 0.13 162), oklch(0.765 0.148 162));
+	--ui-accent-ink: light-dark(oklch(0.99 0.004 162), oklch(0.15 0.03 162));
+	--ui-accent-soft: light-dark(oklch(0.56 0.15 162 / 0.11), oklch(0.765 0.148 162 / 0.14));
+	--ui-accent-text: light-dark(oklch(0.44 0.11 162), oklch(0.82 0.13 162));
+	--ui-warn: light-dark(oklch(0.5 0.13 60), oklch(0.81 0.14 78));
+	--ui-warn-soft: light-dark(oklch(0.76 0.15 72 / 0.18), oklch(0.81 0.14 78 / 0.14));
+	--ui-danger: light-dark(oklch(0.53 0.2 25), oklch(0.72 0.17 24));
+	--ui-danger-soft: light-dark(oklch(0.58 0.2 25 / 0.1), oklch(0.72 0.17 24 / 0.14));
+	--ui-scrim: light-dark(oklch(0 0 0 / 0.32), oklch(0 0 0 / 0.56));
+	--ui-shadow: light-dark(oklch(0 0 0 / 0.14), oklch(0 0 0 / 0.6));
+
+	--ui-r-sm: 8px;
+	--ui-r-md: 12px;
+	--ui-r-lg: 16px;
+	--ui-r-sheet: 24px;
+	--ui-r-pill: 999px;
+
+	--ui-text-lg: 18px;
+	--ui-text-md: 14px;
+	--ui-text-sm: 12px;
+	--ui-text-input-touch: 16px;
+	--ui-weight-regular: 400;
+	--ui-weight-medium: 500;
+
+	--ui-dur-fast: 120ms;
+	--ui-dur-base: 180ms;
+	--ui-dur-sheet: 400ms;
+	--ui-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+	--ui-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+	--ui-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+	--ui-topbar-h: 56px;
+	--ui-rail-w: 224px;
+	--ui-list-w: 320px;
+	--ui-touch: 44px;
+}
+
+:root[data-theme='light'] {
+	color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+	color-scheme: dark;
+}

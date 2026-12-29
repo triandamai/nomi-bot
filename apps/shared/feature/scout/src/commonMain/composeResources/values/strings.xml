@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scout_title">Scout</string>
+    <string name="scout_follow_ups">Follow-ups</string>
+    <string name="scout_routines">Routines</string>
+    <string name="scout_done">Done</string>
+    <string name="scout_dismiss">Dismiss</string>
+    <string name="scout_run">Run</string>
+    <string name="scout_empty_title">Nothing queued</string>
+    <string name="scout_empty_text">Follow-ups and routines from your crew appear here.</string>
+</resources>

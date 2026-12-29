@@ -1,0 +1,1 @@
+../../plugins/foundation/rules/workers-compatible.md

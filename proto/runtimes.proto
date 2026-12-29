@@ -1,0 +1,145 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.runtimes.v1;
+
+option java_package = "app.foundation.proto.runtimes";
+
+// Local or self-hosted CLI/runtime capability reported by a Hybrid worker node.
+message CliCapability {
+  string flavor = 1;
+  bool available = 2;
+  bool signed_in = 3;
+  optional string version = 4;
+  repeated string models = 5;
+}
+
+message WorkerNode {
+  string id = 1;
+  string workspace_id = 2;
+  string device_id = 3;
+  string name = 4;
+  string platform = 5;
+  string status = 6;
+  repeated CliCapability capabilities = 7;
+  int64 last_seen_at_ms = 8;
+  int64 version = 9;
+  int64 updated_at_ms = 10;
+}
+
+message ExecutionJob {
+  string id = 1;
+  string workspace_id = 2;
+  // chat_turn, task_attempt, routine_run, workflow_run, or studio_production
+  string kind = 3;
+  string target_id = 4;
+  optional string agent_id = 5;
+  string prompt = 6;
+  string payload_json = 7;
+  // queued, running, awaiting_approval, succeeded, failed, or cancelled
+  string status = 8;
+  optional string lease_owner = 9;
+  int64 lease_generation = 10;
+  optional int64 lease_expires_at_ms = 11;
+  optional string draft_text = 12;
+  optional string thinking_text = 13;
+  optional string error_message = 14;
+  int64 created_at_ms = 15;
+  int64 updated_at_ms = 16;
+}
+
+message RegisterWorkerRequest {
+  string id = 1;
+  string workspace_id = 2;
+  string device_id = 3;
+  string name = 4;
+  string platform = 5;
+  repeated CliCapability capabilities = 6;
+}
+
+message HeartbeatWorkerRequest {
+  string workspace_id = 1;
+  string worker_id = 2;
+  string status = 3;
+  repeated CliCapability capabilities = 4;
+}
+
+message ListWorkersRequest {
+  string workspace_id = 1;
+}
+
+message WorkerList {
+  repeated WorkerNode items = 1;
+}
+
+message ClaimJobRequest {
+  string workspace_id = 1;
+  string worker_id = 2;
+  repeated string supported_flavors = 3;
+  int64 lease_ms = 4;
+}
+
+message ClaimJobResponse {
+  optional ExecutionJob job = 1;
+}
+
+message ApprovalPrompt {
+  string id = 1;
+  string agent_id = 2;
+  string conversation_id = 3;
+  string thread_id = 4;
+  string tool_name = 5;
+  string summary = 6;
+  optional string target_path = 7;
+}
+
+message ReportJobProgressRequest {
+  string workspace_id = 1;
+  string job_id = 2;
+  string worker_id = 3;
+  int64 lease_generation = 4;
+  optional string draft_text = 5;
+  optional string thinking_text = 6;
+  optional string blocks_json = 7;
+  optional ApprovalPrompt approval_request = 8;
+}
+
+message CompleteJobRequest {
+  string workspace_id = 1;
+  string job_id = 2;
+  string worker_id = 3;
+  int64 lease_generation = 4;
+  bool succeeded = 5;
+  optional string reply_text = 6;
+  optional string blocks_json = 7;
+  optional string error_message = 8;
+  repeated string produced_file_ids = 9;
+}
+
+message CancelJobRequest {
+  string workspace_id = 1;
+  string job_id = 2;
+}
+
+message ListJobsRequest {
+  string workspace_id = 1;
+  optional string status = 2;
+  optional string target_id = 3;
+}
+
+message JobList {
+  repeated ExecutionJob items = 1;
+}
+
+service Runtimes {
+  rpc RegisterWorker(RegisterWorkerRequest) returns (WorkerNode);
+  rpc HeartbeatWorker(HeartbeatWorkerRequest) returns (WorkerNode);
+  // Can be watched.
+  rpc ListWorkers(ListWorkersRequest) returns (WorkerList);
+  rpc ClaimJob(ClaimJobRequest) returns (ClaimJobResponse);
+  rpc ReportJobProgress(ReportJobProgressRequest) returns (ExecutionJob);
+  rpc CompleteJob(CompleteJobRequest) returns (ExecutionJob);
+  rpc CancelJob(CancelJobRequest) returns (ExecutionJob);
+  // Can be watched.
+  rpc ListJobs(ListJobsRequest) returns (JobList);
+}

@@ -1,0 +1,26 @@
+[package]
+name = "foundation-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+foundation-auth.workspace = true
+foundation-core.workspace = true
+foundation-proto.workspace = true
+foundation-storage.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+md-5.workspace = true
+foundation-test-support.workspace = true
+prost.workspace = true
+reqwest.workspace = true
+tokio.workspace = true

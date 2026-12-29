@@ -1,0 +1,1 @@
+../../plugins/foundation/rules/no-raw-error-codes.md

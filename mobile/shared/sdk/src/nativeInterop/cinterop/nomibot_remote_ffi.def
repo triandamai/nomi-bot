@@ -1,1 +1,0 @@
-linkerOpts = -framework Security -framework SystemConfiguration -framework CoreFoundation

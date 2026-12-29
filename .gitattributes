@@ -1,0 +1,3 @@
+proto/gen/rust/src/** linguist-generated
+proto/gen/kotlin/** linguist-generated
+proto/gen/typescript/** linguist-generated

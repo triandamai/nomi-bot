@@ -1,0 +1,196 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.scout.v1;
+
+option java_package = "app.foundation.proto.scout";
+
+message FollowUp {
+  string id = 1;
+  string workspace_id = 2;
+  string agent_id = 3;
+  optional string thread_id = 4;
+  string topic = 5;
+  string title = 6;
+  string detail = 7;
+  optional string draft_reply = 8;
+  string status = 9;
+  bool pinned = 10;
+  optional int64 due_at_ms = 11;
+  optional int64 snoozed_until_ms = 12;
+  int64 version = 13;
+  int64 updated_at_ms = 14;
+}
+
+message Routine {
+  string id = 1;
+  string workspace_id = 2;
+  string agent_id = 3;
+  string name = 4;
+  string prompt = 5;
+  string trigger_kind = 6;
+  string schedule = 7;
+  optional string check_script = 8;
+  bool quiet_run = 9;
+  bool enabled = 10;
+  optional int64 last_run_at_ms = 11;
+  optional string last_status = 12;
+}
+
+message Workflow {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string description = 4;
+  int64 revision = 5;
+  string graph_json = 6;
+  int64 updated_at_ms = 7;
+}
+
+message Automation {
+  string id = 1;
+  string workspace_id = 2;
+  string project_id = 3;
+  string name = 4;
+  bool enabled = 5;
+  string trigger_json = 6;
+  string plan_json = 7;
+  bool require_approval = 8;
+  int32 max_active_runs = 9;
+  int32 max_runs_per_day = 10;
+}
+
+message ScoutConfig {
+  string workspace_id = 1;
+  bool enabled = 2;
+  int32 daily_budget = 3;
+  int32 quiet_start_hour = 4;
+  int32 quiet_end_hour = 5;
+}
+
+message GetFollowUps {
+  string workspace_id = 1;
+  repeated string ids = 2;
+}
+
+message ListFollowUps {
+  string workspace_id = 1;
+  optional string status = 2;
+  optional string after_id = 3;
+}
+
+message FollowUpList {
+  repeated FollowUp items = 1;
+  bool more = 2;
+}
+
+message ActOnFollowUpRequest {
+  string id = 1;
+  string action = 2;
+  optional int64 snooze_until_ms = 3;
+}
+
+message UpsertRoutineRequest {
+  Routine routine = 1;
+}
+
+message DeleteRoutineRequest {
+  string workspace_id = 1;
+  string id = 2;
+}
+
+message RunRoutineNowRequest {
+  string workspace_id = 1;
+  string id = 2;
+  optional string payload = 3;
+}
+
+message ListRoutinesRequest {
+  string workspace_id = 1;
+}
+
+message RoutineList {
+  repeated Routine items = 1;
+}
+
+message SaveWorkflowRequest {
+  Workflow workflow = 1;
+}
+
+message DeleteWorkflowRequest {
+  string workspace_id = 1;
+  string id = 2;
+}
+
+message RunWorkflowRequest {
+  string workspace_id = 1;
+  string id = 2;
+  string input_json = 3;
+}
+
+message ListWorkflowsRequest {
+  string workspace_id = 1;
+}
+
+message WorkflowList {
+  repeated Workflow items = 1;
+}
+
+message SaveAutomationRequest {
+  Automation automation = 1;
+}
+
+message DeleteAutomationRequest {
+  string workspace_id = 1;
+  string id = 2;
+}
+
+message RunAutomationNowRequest {
+  string workspace_id = 1;
+  string id = 2;
+}
+
+message ListAutomationsRequest {
+  string workspace_id = 1;
+  optional string project_id = 2;
+}
+
+message AutomationList {
+  repeated Automation items = 1;
+}
+
+message GetScoutConfig {
+  string workspace_id = 1;
+}
+
+message RunStarted {
+  string job_id = 1;
+}
+
+message ScoutDone {}
+
+service Scout {
+  // Can be watched.
+  rpc Get(GetFollowUps) returns (FollowUpList);
+  // Can be watched.
+  rpc List(ListFollowUps) returns (FollowUpList);
+  rpc ActOnFollowUp(ActOnFollowUpRequest) returns (FollowUp);
+  rpc UpsertRoutine(UpsertRoutineRequest) returns (Routine);
+  rpc DeleteRoutine(DeleteRoutineRequest) returns (ScoutDone);
+  rpc RunRoutineNow(RunRoutineNowRequest) returns (RunStarted);
+  // Can be watched.
+  rpc ListRoutines(ListRoutinesRequest) returns (RoutineList);
+  rpc SaveWorkflow(SaveWorkflowRequest) returns (Workflow);
+  rpc DeleteWorkflow(DeleteWorkflowRequest) returns (ScoutDone);
+  rpc RunWorkflow(RunWorkflowRequest) returns (RunStarted);
+  // Can be watched.
+  rpc ListWorkflows(ListWorkflowsRequest) returns (WorkflowList);
+  rpc SaveAutomation(SaveAutomationRequest) returns (Automation);
+  rpc DeleteAutomation(DeleteAutomationRequest) returns (ScoutDone);
+  rpc RunAutomationNow(RunAutomationNowRequest) returns (RunStarted);
+  // Can be watched.
+  rpc ListAutomations(ListAutomationsRequest) returns (AutomationList);
+  // Can be watched.
+  rpc GetConfig(GetScoutConfig) returns (ScoutConfig);
+  rpc UpdateConfig(ScoutConfig) returns (ScoutConfig);
+}

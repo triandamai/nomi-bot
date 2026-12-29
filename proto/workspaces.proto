@@ -1,0 +1,123 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.workspaces.v1;
+
+option java_package = "app.foundation.proto.workspaces";
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_MEMBER = 1;
+  ROLE_ADMIN = 2;
+  ROLE_OWNER = 3;
+}
+
+message Workspace {
+  string id = 1;
+  string name = 2;
+  // Everyone has one of their own. It can't be shared or left.
+  bool personal = 3;
+  // The role of the person asking.
+  Role role = 4;
+}
+
+message Member {
+  string user_id = 1;
+  string name = 2;
+  string email = 3;
+  Role role = 4;
+}
+
+message Invitation {
+  string id = 1;
+  string email = 2;
+  Role role = 3;
+  int64 expires_at_ms = 4;
+  string workspace_name = 5;
+}
+
+message ListRequest {}
+
+message WorkspaceList {
+  repeated Workspace items = 1;
+}
+
+message CreateRequest {
+  string name = 1;
+  // Made on the device, so it can be used before the server has it. The server makes one if it's missing.
+  optional string id = 2;
+}
+
+message RenameRequest {
+  string workspace_id = 1;
+  string name = 2;
+}
+
+message MembersRequest {
+  string workspace_id = 1;
+}
+
+message MemberList {
+  repeated Member items = 1;
+  // Not accepted yet. Only shown to admins and owners.
+  repeated Invitation invitations = 2;
+}
+
+message InviteRequest {
+  string workspace_id = 1;
+  string email = 2;
+  Role role = 3;
+  // en or id
+  string language = 4;
+}
+
+message CancelInvitationRequest {
+  string workspace_id = 1;
+  string invitation_id = 2;
+}
+
+message MyInvitationsRequest {}
+
+message InvitationList {
+  repeated Invitation items = 1;
+}
+
+message AcceptInvitationRequest {
+  string invitation_id = 1;
+}
+
+message ChangeRoleRequest {
+  string workspace_id = 1;
+  string user_id = 2;
+  Role role = 3;
+}
+
+message RemoveMemberRequest {
+  string workspace_id = 1;
+  string user_id = 2;
+}
+
+message LeaveRequest {
+  string workspace_id = 1;
+}
+
+message Done {}
+
+service Workspaces {
+  // Can be watched.
+  rpc List(ListRequest) returns (WorkspaceList);
+  rpc Create(CreateRequest) returns (Workspace);
+  rpc Rename(RenameRequest) returns (Workspace);
+  // Can be watched.
+  rpc Members(MembersRequest) returns (MemberList);
+  // Inviting an address again sends a new email and starts the seven days over.
+  rpc Invite(InviteRequest) returns (Invitation);
+  rpc CancelInvitation(CancelInvitationRequest) returns (Done);
+  // The invitations for the signed-in person's own address.
+  // Can be watched.
+  rpc MyInvitations(MyInvitationsRequest) returns (InvitationList);
+  rpc AcceptInvitation(AcceptInvitationRequest) returns (Workspace);
+  rpc ChangeRole(ChangeRoleRequest) returns (Done);
+  rpc RemoveMember(RemoveMemberRequest) returns (Done);
+  rpc Leave(LeaveRequest) returns (Done);
+}

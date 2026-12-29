@@ -1,0 +1,125 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.projects.v1;
+
+option java_package = "app.foundation.proto.projects";
+
+message Department {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string description = 4;
+  repeated string agent_ids = 5;
+  int64 updated_at_ms = 6;
+}
+
+message Project {
+  string id = 1;
+  string workspace_id = 2;
+  optional string department_id = 3;
+  string name = 4;
+  string description = 5;
+  string status = 6;
+  string context_content = 7;
+  int64 context_revision = 8;
+  repeated string agent_ids = 9;
+  int64 version = 10;
+  int64 updated_at_ms = 11;
+}
+
+message CreateDepartmentRequest {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string description = 4;
+  repeated string agent_ids = 5;
+}
+
+message ListDepartmentsRequest {
+  string workspace_id = 1;
+}
+
+message DepartmentList {
+  repeated Department items = 1;
+}
+
+message CreateProject {
+  string id = 1;
+  string workspace_id = 2;
+  optional string department_id = 3;
+  string name = 4;
+  string description = 5;
+  optional string context_content = 6;
+  repeated string agent_ids = 7;
+}
+
+message UpdateProject {
+  string id = 1;
+  int64 base_version = 2;
+  optional string name = 3;
+  optional string description = 4;
+  optional string status = 5;
+  optional string context_content = 6;
+}
+
+message DeleteProject {
+  string id = 1;
+}
+
+message DeletedProject {
+  string id = 1;
+  int64 version = 2;
+}
+
+message RestoreProject {
+  string id = 1;
+}
+
+message GetProjects {
+  string workspace_id = 1;
+  repeated string ids = 2;
+}
+
+message ListProjects {
+  string workspace_id = 1;
+  optional string search = 2;
+  optional string after_id = 3;
+}
+
+message ProjectList {
+  repeated Project items = 1;
+  bool more = 2;
+}
+
+message InstallReferenceRequest {
+  string workspace_id = 1;
+  string name = 2;
+}
+
+message AssignWorkRequest {
+  string workspace_id = 1;
+  string project_id = 2;
+  string instruction = 3;
+}
+
+message WorkAssigned {
+  string plan_task_id = 1;
+  int32 subtasks_created = 2;
+}
+
+service Projects {
+  rpc Create(CreateProject) returns (Project);
+  rpc Update(UpdateProject) returns (Project);
+  rpc Delete(DeleteProject) returns (DeletedProject);
+  rpc Restore(RestoreProject) returns (Project);
+  rpc CreateDepartment(CreateDepartmentRequest) returns (Department);
+  // Can be watched.
+  rpc ListDepartments(ListDepartmentsRequest) returns (DepartmentList);
+  rpc InstallReference(InstallReferenceRequest) returns (Project);
+  rpc AssignWork(AssignWorkRequest) returns (WorkAssigned);
+  // Can be watched.
+  rpc Get(GetProjects) returns (ProjectList);
+  // Can be watched.
+  rpc List(ListProjects) returns (ProjectList);
+}

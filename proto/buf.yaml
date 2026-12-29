@@ -1,0 +1,19 @@
+version: v2
+lint:
+  use:
+    - STANDARD
+  except:
+    # One file per feature, side by side, and services named after the feature.
+    - PACKAGE_DIRECTORY_MATCH
+    - PACKAGE_SAME_DIRECTORY
+    - DIRECTORY_SAME_PACKAGE
+    - SERVICE_SUFFIX
+    - RPC_REQUEST_STANDARD_NAME
+    - RPC_RESPONSE_STANDARD_NAME
+    - RPC_REQUEST_RESPONSE_UNIQUE
+breaking:
+  # What would break an app that is already installed.
+  use:
+    - WIRE
+    - PACKAGE_SERVICE_NO_DELETE
+    - RPC_NO_DELETE
