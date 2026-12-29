@@ -1,8 +1,8 @@
 *
 !backend
 !proto/gen/rust
-!runtime/crates/nomibot-core
+!runtime
 backend/target
 backend/.env
 proto/gen/rust/target
-runtime/crates/nomibot-core/target
+runtime/target

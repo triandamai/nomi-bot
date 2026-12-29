@@ -4,7 +4,7 @@
 FROM rust:1.98-bookworm AS builder
 WORKDIR /app
 COPY proto/gen/rust proto/gen/rust
-COPY runtime/crates/nomibot-core runtime/crates/nomibot-core
+COPY runtime runtime
 COPY backend backend
 WORKDIR /app/backend
 # Cargo compares dates, and copied files can be older than the cached build. Touching them makes
