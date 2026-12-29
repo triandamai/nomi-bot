@@ -225,6 +225,36 @@ fn a_question_goes_from_home_to_the_crew(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn projects_open_with_one_click_and_the_first_needs_no_organization(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    cx.simulate_keystrokes("secondary-2");
+    cx.run_until_parked();
+    let make = cx.debug_bounds("first-project").unwrap().center();
+    cx.simulate_click(make, Default::default());
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert_eq!(app.state.active_page, NavPage::NewProject);
+        app.state.new_project.parent = None;
+    });
+    cx.simulate_input("A small game");
+    cx.simulate_keystrokes("enter");
+    wait_for_project(&app, cx);
+    let id = app.read_with(cx, |app, _| app.state.organization.project_id.clone().unwrap());
+
+    cx.simulate_keystrokes("secondary-2");
+    cx.run_until_parked();
+    let row = cx.debug_bounds("project-row").unwrap();
+    assert!(row.size.width > px(500.0) && row.size.height < px(90.0), "{row:?}");
+    // Anywhere on the row opens it, not only the button.
+    cx.simulate_click(row.origin + gpui::point(px(120.0), px(20.0)), Default::default());
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.active_page, NavPage::Project);
+        assert_eq!(app.state.organization.project_id.as_ref(), Some(&id));
+    });
+}
+
 fn wait_for_project(app: &Entity<NomiBotApp>, cx: &mut VisualTestContext) {
     for _ in 0..200 {
         cx.run_until_parked();

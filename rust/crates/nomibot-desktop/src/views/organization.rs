@@ -8,8 +8,7 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::switch::Switch;
 use gpui_component::IconName;
 use nomibot_core::{
-    ArtifactKind, DecisionKind, ExecutionAttemptStatus, PendingDecision, ProjectProgress,
-    SlidePart, TaskStatus,
+    ArtifactKind, DecisionKind, ExecutionAttemptStatus, PendingDecision, SlidePart, TaskStatus,
 };
 
 use crate::ds::blocks::{nv_mascot, nv_setting_row, nv_state_banner, NvStateKind};
@@ -25,6 +24,7 @@ use crate::organization::{
     ago, artifact_kind_label, capability_label, run_status_label, task_status_label, trigger_label,
     OrganizationDialog, OrganizationTab, RepeatEvery,
 };
+use crate::projects::questions;
 use crate::state::NavPage;
 use crate::NomiBotApp;
 
@@ -94,13 +94,6 @@ pub fn status_badge(status: TaskStatus, t: &NomiTokens) -> Div {
     )
 }
 
-fn progress_text(progress: &ProjectProgress) -> String {
-    match progress.total_steps {
-        0 => "No work yet".into(),
-        total => format!("{} of {total} steps done", progress.finished_steps),
-    }
-}
-
 impl NomiBotApp {
     pub fn render_organization(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
@@ -142,11 +135,13 @@ impl NomiBotApp {
         } else {
             div().into_any_element()
         };
-        let trailing = if has_organization && !discover {
+        // Without a project, the page itself has this button.
+        let has_project = org.overview.as_ref().is_some_and(|o| !o.projects.is_empty());
+        let trailing = if has_project && !discover {
             button(
                 "org-new-project",
                 "New project",
-                NvButtonVariant::Secondary,
+                NvButtonVariant::Primary,
                 Some(IconName::Plus),
                 &t,
             )
@@ -229,29 +224,27 @@ impl NomiBotApp {
         div().w_full().flex().flex_col().gap(px(16.0))
     }
 
+    /// Before there is an organization. The first project makes one by itself.
     fn organization_welcome(&self, t: &NomiTokens, cx: &mut Context<Self>) -> AnyElement {
         nv_state_banner(
             NvStateKind::Empty,
-            "Give your crew something to run",
-            Some("Create an organization for your own projects, or add an example you can look around in and remove at any time.".into()),
+            "No projects yet",
+            Some("Say what you need and your crew starts working. You can also add an example to look around in, and remove it at any time.".into()),
             Some(
                 actions()
-                    .child(
-                        button("org-create", "Create organization", NvButtonVariant::Primary, Some(IconName::Plus), t)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_organization_dialog(
-                                    OrganizationDialog::NewOrganization,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
+                    .child(self.first_project_button(t, cx))
                     .child(self.example_button(t, cx))
                     .into_any_element(),
             ),
             t,
         )
         .into_any_element()
+    }
+
+    fn first_project_button(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Stateful<Div> {
+        button("org-first-project", "New project", NvButtonVariant::Primary, None, t)
+            .debug_selector(|| "first-project".into())
+            .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx)))
     }
 
     fn example_button(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -304,10 +297,11 @@ impl NomiBotApp {
             );
         }
 
-        if !overview.decisions.is_empty() {
+        let waiting: Vec<_> = questions(overview).collect();
+        if !waiting.is_empty() {
             let mut card = list_card(t);
-            let last = overview.decisions.len() - 1;
-            for (index, decision) in overview.decisions.iter().enumerate() {
+            let last = waiting.len() - 1;
+            for (index, decision) in waiting.into_iter().enumerate() {
                 card = card.child(self.decision_row(
                     &self.with_project(decision),
                     index,
@@ -319,47 +313,11 @@ impl NomiBotApp {
             page = page.child(section("Waiting for you", t)).child(card);
         }
 
-        page = page.child(section("Projects", t));
-        if overview.projects.is_empty() {
-            page = page.child(self.no_project(t, cx));
+        page = if overview.projects.is_empty() {
+            page.child(self.no_project(t, cx))
         } else {
-            let mut card = list_card(t);
-            let last = overview.projects.len() - 1;
-            for (index, progress) in overview.projects.iter().enumerate() {
-                let id = progress.project.id.clone();
-                let badge = if progress.failed_steps > 0 {
-                    Some(status_badge(TaskStatus::Failed, t))
-                } else if progress.running_steps > 0 {
-                    Some(status_badge(TaskStatus::InProgress, t))
-                } else {
-                    None
-                };
-                card = card.child(nv_setting_row(
-                    progress.project.name.clone(),
-                    Some(progress_text(progress).into()),
-                    actions()
-                        .children(badge)
-                        .child(
-                            button(
-                                SharedString::from(format!("org-open-{id}")),
-                                "Open",
-                                NvButtonVariant::Secondary,
-                                None,
-                                t,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.open_project(&id, window, cx);
-                                },
-                            )),
-                        )
-                        .into_any_element(),
-                    index == last,
-                    t,
-                ));
-            }
-            page = page.child(card);
-        }
+            page.child(self.project_list(t, cx))
+        };
 
         if !overview.artifacts.is_empty() {
             page = page
@@ -508,19 +466,7 @@ impl NomiBotApp {
             NvStateKind::Empty,
             "No projects yet",
             Some("A project holds the work, the files, and the crew for one goal.".into()),
-            Some(
-                button(
-                    "org-first-project",
-                    "Create project",
-                    NvButtonVariant::Primary,
-                    None,
-                    t,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_new_project(window, cx);
-                }))
-                .into_any_element(),
-            ),
+            Some(self.first_project_button(t, cx).into_any_element()),
             t,
         )
         .into_any_element()

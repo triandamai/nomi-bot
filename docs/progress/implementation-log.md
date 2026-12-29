@@ -264,3 +264,14 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Looked at:** Home when empty, with work in progress, and with the type choices open, in pictures of the real app with sample data.
 - **Not verified:** a run with a real provider account. Windows and Linux.
 - **Checks after the final edit:** `rust/`: 358 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Projects page grouped by what is made
+
+- **Design:** task P10.17, under ADR 0024 and 0029. The page is still named Projects; the design's name, Studio, belongs to the new side menu (P10.18).
+- **What it shows:** each project's type, how it is going, and its folder, with the latest work first. A click anywhere on a row opens the project.
+- **Fixed:** this page still asked people to approve finished files, which ADR 0029 ended. It now uses the same rule as Home. A new person is offered a first project instead of having to create an organization.
+- **Tests:** three state tests and a window test, seen failing first.
+- **Looked at:** the page with projects and without any, in pictures of the real app with sample data, also in the smallest window.
+- **Known flaw:** a very long folder path is cut off without "…".
+- **Not verified:** opening a project from this page with the keyboard. Windows and Linux.
+- **Checks after the final edit:** `rust/`: 362 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.

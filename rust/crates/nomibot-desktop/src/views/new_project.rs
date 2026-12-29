@@ -13,7 +13,7 @@ use crate::ds::primitives::{nv_button, nv_choice_chip, NvButtonSize, NvButtonVar
 use crate::ds::shells::nv_scroll_y;
 use crate::ds::tokens::{CrewId, NomiTokens, R_LG, R_MD, TEXT_CONTROL, TEXT_META};
 use crate::new_project::{
-    home_folder, short_path, FilesFrom, StartChoice, CODE_KINDS, CREATIVE_KINDS,
+    home_folder, kind_name, short_path, FilesFrom, StartChoice, CODE_KINDS, CREATIVE_KINDS,
 };
 use crate::NomiBotApp;
 
@@ -132,10 +132,6 @@ impl NomiBotApp {
     /// share it.
     pub fn start_box(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
         let form = &self.state.new_project;
-        let kind = form.kind.and_then(|kind| {
-            let mut all = CODE_KINDS.iter().chain(&CREATIVE_KINDS);
-            all.find(|(known, _)| *known == kind).map(|(_, label)| *label)
-        });
         let folder = match form.files {
             FilesFrom::NewFolder => "New folder",
             FilesFrom::ExistingFolder => "My folder",
@@ -145,7 +141,7 @@ impl NomiBotApp {
         for (id, label, choice) in [
             (
                 "np-kind",
-                format!("Type: {}", kind.unwrap_or("Nomi chooses")),
+                format!("Type: {}", form.kind.map_or("Nomi chooses", kind_name)),
                 StartChoice::Kind,
             ),
             ("np-folder", format!("Files: {folder}"), StartChoice::Folder),

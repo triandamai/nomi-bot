@@ -12,6 +12,7 @@ pub mod organization;
 pub mod overlays;
 pub mod permissions;
 pub mod plugins;
+pub mod projects;
 pub mod scout;
 pub mod showcase_session;
 pub mod welcome;

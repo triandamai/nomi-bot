@@ -151,7 +151,7 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 ## Phase 10 — Project workspace
 
-**Status: In progress.** The project page works; P10.17 to P10.19 and runs with real accounts remain. Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
+**Status: In progress.** The project page works; P10.18, P10.19, and runs with real accounts remain. Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
 
 Project type and shared folder (engine, ADR 0025):
 
@@ -190,7 +190,7 @@ Matching the updated design (desktop):
 - [x] P10.21 No Start press and no approval of finished files. Later messages change the file, and requests in one folder take turns.
 - [x] P10.22 Let Claude Code, Codex, and Gemini save files in the project folder. Tested by their launch options only, not with real accounts.
 - [x] P10.23 Start a project from the box on Home too. Questions go to the Crew page through a link under it.
-- [ ] P10.17 Projects page grouped into Code and Creative, opening straight to the work.
+- [x] P10.17 Projects page grouped into Code and Creative, opening straight to the work. Older projects without a type are listed last.
 - [ ] P10.18 The new side menu, the rest of Home, and Settings pages from the design. The menu differs from ADR 0024, so that decision needs an update first.
 - [ ] P10.19 Ask one crew member directly from the project chat.
 

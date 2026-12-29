@@ -1,6 +1,7 @@
 //! What the start page shows: work from every organization, what needs a person first.
 
 use crate::organization::OrganizationTab;
+use crate::projects::questions;
 use crate::state::{DesktopAppState, NavPage};
 use nomibot_core::*;
 
@@ -92,17 +93,8 @@ impl DesktopAppState {
                     .map(|p| p.project.name.clone())
                     .unwrap_or_default()
             };
-            // These projects ask on their own page, and a finished file there needs no answer.
-            let has_page = |id: &str| {
-                let project = overview.projects.iter().find(|p| p.project.id == id);
-                project.is_some_and(|p| p.project.kind.is_some())
-            };
-            let needs_answer = |decision: &&PendingDecision| {
-                !matches!(decision.kind, DecisionKind::Artifact { .. })
-                    || !has_page(&decision.project_id)
-            };
             home.decisions
-                .extend(overview.decisions.iter().filter(needs_answer).map(|decision| HomeDecision {
+                .extend(questions(&overview).map(|decision| HomeDecision {
                     organization_id: organization_id.clone(),
                     project: project(&decision.project_id),
                     decision: decision.clone(),

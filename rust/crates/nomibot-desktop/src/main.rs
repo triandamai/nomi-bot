@@ -6,6 +6,7 @@ mod new_project;
 mod organization;
 mod permissions;
 mod profile;
+mod projects;
 mod shortcuts;
 mod state;
 mod views;
