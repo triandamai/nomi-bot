@@ -1,0 +1,94 @@
+name: Apps
+
+on:
+  pull_request:
+    paths: ['apps/**', 'sdk/**', 'proto/gen/**', 'web/src/lib/ui/tokens.css', '.github/workflows/apps.yml']
+  push:
+    branches: [main, 'staging/**', 'release/**']
+    paths: ['apps/**', 'sdk/**', 'proto/gen/**', 'web/src/lib/ui/tokens.css', '.github/workflows/apps.yml']
+  # Also part of every release.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  desktop:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sdk
+      - run: ./gradlew desktopTest -Papp.serverUrl.release=https://api.example.com
+      - name: Keep the pictures of the screens
+        if: always() && matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v7
+        with:
+          name: screens
+          path: apps/shared/**/build/screens/*.png
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sdk
+      - run: ./gradlew :androidApp:assembleRelease -Papp.serverUrl.release=https://api.example.com
+
+  ios:
+    name: iOS
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/iosApp
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sdk
+      - run: >-
+          xcodebuild build -project iosApp.xcodeproj -scheme iosApp -configuration Debug
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64

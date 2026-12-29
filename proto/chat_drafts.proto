@@ -1,0 +1,39 @@
+// generate: kotlin
+syntax = "proto3";
+
+package foundation.chat_drafts.v1;
+
+option java_package = "app.foundation.proto.chat_drafts";
+
+message ChatDraft {
+  string conversation_id = 1;
+  string thread_id = 2;
+  string text = 3;
+  int64 updated_at_ms = 4;
+}
+
+message SaveChatDraft {
+  string conversation_id = 1;
+  string thread_id = 2;
+  string text = 3;
+}
+
+message GetChatDraft {
+  string conversation_id = 1;
+  string thread_id = 2;
+}
+
+message ClearChatDraft {
+  string conversation_id = 1;
+  string thread_id = 2;
+}
+
+message DraftDone {}
+
+// Local-only SDK service for unsent chat composer drafts.
+service ChatDrafts {
+  rpc Save(SaveChatDraft) returns (DraftDone);
+  rpc Clear(ClearChatDraft) returns (DraftDone);
+  // Can be watched.
+  rpc Get(GetChatDraft) returns (ChatDraft);
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="projects_title">Proyek</string>
+    <string name="projects_new">Proyek baru</string>
+    <string name="projects_name">Nama proyek</string>
+    <string name="projects_create">Buat</string>
+    <string name="projects_empty_title">Belum ada proyek</string>
+    <string name="projects_empty_text">Buat proyek untuk mengatur tugas, tim, dan berkas.</string>
+    <string name="projects_tasks">Tugas</string>
+    <string name="projects_add_task">Tambah tugas</string>
+    <string name="projects_task_title">Judul tugas</string>
+    <string name="projects_assign_work">Tugaskan pekerjaan</string>
+    <string name="projects_assign_hint">Jelaskan apa yang harus dilakukan tim</string>
+    <string name="projects_files">Berkas</string>
+    <string name="projects_delete">Hapus</string>
+</resources>

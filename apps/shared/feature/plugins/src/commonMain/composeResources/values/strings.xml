@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugins_title">Plugins &amp; Runtimes</string>
+    <string name="plugins_workers">Connected workers</string>
+    <string name="plugins_skills">Skills</string>
+    <string name="plugins_memory">Memory</string>
+    <string name="plugins_empty_title">Nothing connected yet</string>
+    <string name="plugins_empty_text">Connect the NomiBot desktop app or worker to run local CLI tools.</string>
+</resources>

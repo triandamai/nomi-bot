@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="projects_title">Projects</string>
+    <string name="projects_new">New project</string>
+    <string name="projects_name">Project name</string>
+    <string name="projects_create">Create</string>
+    <string name="projects_empty_title">No projects yet</string>
+    <string name="projects_empty_text">Create a project to organize tasks, crew work, and files.</string>
+    <string name="projects_tasks">Tasks</string>
+    <string name="projects_add_task">Add task</string>
+    <string name="projects_task_title">Task title</string>
+    <string name="projects_assign_work">Assign work</string>
+    <string name="projects_assign_hint">Describe what your crew should do</string>
+    <string name="projects_files">Files</string>
+    <string name="projects_delete">Delete</string>
+</resources>

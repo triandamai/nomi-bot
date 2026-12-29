@@ -1,0 +1,12 @@
+from = "password"
+encrypt = "hmac-based"
+hmac_secret = "@BROKER_TOKEN_SECRET@"
+hmac_base64 = false
+
+disconnect_if_pub_rejected = true
+disconnect_if_expiry = true
+
+validate_claims.exp = true
+validate_claims.aud = ["broker"]
+# A token only works for the device it was made for.
+validate_claims.clientid = "${clientid}"

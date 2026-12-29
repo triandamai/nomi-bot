@@ -1,0 +1,188 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.plugins.v1;
+
+option java_package = "app.foundation.proto.plugins";
+
+// Provider metadata only. Secret keys stay in the local OS keyring or worker vault.
+message ProviderAccount {
+  string id = 1;
+  string workspace_id = 2;
+  string label = 3;
+  string kind = 4;
+  string base_url = 5;
+  string default_model = 6;
+  optional string credential_ref = 7;
+  bool enabled = 8;
+}
+
+message McpServer {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string transport = 4;
+  optional string url = 5;
+  optional string command = 6;
+  repeated string args = 7;
+  bool enabled = 8;
+  int32 discovered_tools = 9;
+}
+
+message CustomTool {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string manifest_json = 4;
+  bool enabled = 5;
+  int64 updated_at_ms = 6;
+}
+
+message Skill {
+  string id = 1;
+  string workspace_id = 2;
+  string slug = 3;
+  optional string agent_id = 4;
+  string source_root = 5;
+  string skill_md = 6;
+  string sha256 = 7;
+  bool enabled = 8;
+  int64 updated_at_ms = 9;
+}
+
+message MemoryItem {
+  string id = 1;
+  string workspace_id = 2;
+  string content = 3;
+  string kind = 4;
+  string scope = 5;
+  optional string scope_id = 6;
+  bool pinned = 7;
+  bool archived = 8;
+  int64 version = 9;
+  int64 updated_at_ms = 10;
+}
+
+message CrewPackage {
+  string digest = 1;
+  string workspace_id = 2;
+  string publisher = 3;
+  string slug = 4;
+  string name = 5;
+  string version = 6;
+  string description = 7;
+  string signed_json = 8;
+  int64 added_at_ms = 9;
+}
+
+message WorkspaceQuery {
+  string workspace_id = 1;
+}
+
+message DeleteById {
+  string workspace_id = 1;
+  string id = 2;
+}
+
+message ToggleSkillRequest {
+  string workspace_id = 1;
+  string slug = 2;
+  optional string agent_id = 3;
+  bool enabled = 4;
+}
+
+message GetMemories {
+  string workspace_id = 1;
+  repeated string ids = 2;
+}
+
+message ListMemories {
+  string workspace_id = 1;
+  optional string search = 2;
+  optional string scope_id = 3;
+  optional string after_id = 4;
+}
+
+message UpsertMemoryRequest {
+  string id = 1;
+  string workspace_id = 2;
+  string content = 3;
+  string kind = 4;
+  string scope = 5;
+  optional string scope_id = 6;
+  bool pinned = 7;
+}
+
+message MemoryList {
+  repeated MemoryItem items = 1;
+  bool more = 2;
+}
+
+message ProviderList {
+  repeated ProviderAccount items = 1;
+}
+
+message McpServerList {
+  repeated McpServer items = 1;
+}
+
+message CustomToolList {
+  repeated CustomTool items = 1;
+}
+
+message SkillList {
+  repeated Skill items = 1;
+}
+
+message CrewPackageList {
+  repeated CrewPackage items = 1;
+}
+
+message ImportCrewPackageRequest {
+  string workspace_id = 1;
+  string signed_json = 2;
+}
+
+message InstallCrewPackageRequest {
+  string workspace_id = 1;
+  string digest = 2;
+  string project_id = 3;
+}
+
+message PluginsDone {}
+
+service Plugins {
+  // Synced memory collection (matches changes::record feature = "plugins").
+  // Can be watched.
+  rpc Get(GetMemories) returns (MemoryList);
+  // Can be watched.
+  rpc List(ListMemories) returns (MemoryList);
+  rpc UpsertMemory(UpsertMemoryRequest) returns (MemoryItem);
+  rpc DeleteMemory(DeleteById) returns (PluginsDone);
+
+  rpc UpsertProvider(ProviderAccount) returns (ProviderAccount);
+  rpc DeleteProvider(DeleteById) returns (PluginsDone);
+  // Can be watched.
+  rpc ListProviders(WorkspaceQuery) returns (ProviderList);
+
+  rpc UpsertMcpServer(McpServer) returns (McpServer);
+  rpc DeleteMcpServer(DeleteById) returns (PluginsDone);
+  // Can be watched.
+  rpc ListMcpServers(WorkspaceQuery) returns (McpServerList);
+
+  rpc UpsertCustomTool(CustomTool) returns (CustomTool);
+  rpc DeleteCustomTool(DeleteById) returns (PluginsDone);
+  // Can be watched.
+  rpc ListCustomTools(WorkspaceQuery) returns (CustomToolList);
+
+  rpc InstallSkill(Skill) returns (Skill);
+  rpc ToggleSkill(ToggleSkillRequest) returns (Skill);
+  rpc DeleteSkill(DeleteById) returns (PluginsDone);
+  // Can be watched.
+  rpc ListSkills(WorkspaceQuery) returns (SkillList);
+
+  rpc ImportCrewPackage(ImportCrewPackageRequest) returns (CrewPackage);
+  rpc InstallCrewPackage(InstallCrewPackageRequest) returns (PluginsDone);
+  // Can be watched.
+  rpc ListCrewPackages(WorkspaceQuery) returns (CrewPackageList);
+}

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_title">Home</string>
+    <string name="home_approvals">Waiting for approval</string>
+    <string name="home_allow">Allow</string>
+    <string name="home_deny">Deny</string>
+    <string name="home_projects">Projects</string>
+    <string name="home_crew">Crew</string>
+    <string name="home_empty_title">All clear</string>
+    <string name="home_empty_text">No approvals or active items right now.</string>
+    <string name="home_open_projects">Open Projects</string>
+    <string name="home_open_crew">Open Crew</string>
+</resources>

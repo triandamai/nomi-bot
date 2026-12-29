@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crew_title">Crew</string>
+    <string name="crew_agents">Agents</string>
+    <string name="crew_channels">Channels</string>
+    <string name="crew_new_from_purpose">New crew from purpose</string>
+    <string name="crew_name">Crew name</string>
+    <string name="crew_purpose">What should this crew help with?</string>
+    <string name="crew_create">Create</string>
+    <string name="crew_empty_title">No crew yet</string>
+    <string name="crew_empty_text">Create a crew from a purpose to start collaborating.</string>
+    <string name="chat_title">Chat</string>
+    <string name="chat_composer_label">Message</string>
+    <string name="chat_send">Send</string>
+    <string name="chat_stop">Stop</string>
+    <string name="chat_empty">Send a message to start this thread.</string>
+    <string name="chat_approvals">Approvals</string>
+    <string name="chat_allow">Allow</string>
+    <string name="chat_deny">Deny</string>
+    <string name="chat_files">Files</string>
+    <string name="chat_no_selection">Choose an agent or channel</string>
+</resources>

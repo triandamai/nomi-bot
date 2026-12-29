@@ -1,4 +1,0 @@
-package_name = "ai.nomibot.sdk"
-cdylib_name = "nomibot_remote_ffi"
-kotlin_multiplatform = true
-kotlin_targets = ["android", "native"]

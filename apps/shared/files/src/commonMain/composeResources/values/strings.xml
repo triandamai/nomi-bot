@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="files">Files</string>
+    <string name="attach">Attach files</string>
+    <string name="photos">Photos and videos</string>
+    <string name="other_files">Other files</string>
+    <string name="waiting">Sent when you're online</string>
+    <string name="sending">Sending, %1$d%</string>
+    <string name="coming">Still being sent from another device</string>
+    <string name="fetching">Opening, %1$d%</string>
+    <string name="retry_file">Send %1$s again</string>
+    <string name="remove_file">Remove %1$s</string>
+    <string name="removed">File removed</string>
+    <string name="undo">Undo</string>
+    <string name="too_large">Files can be up to %1$d MB. Choose a smaller one.</string>
+    <string name="kilobytes">%1$d kB</string>
+    <string name="megabytes">%1$d.%2$d MB</string>
+</resources>

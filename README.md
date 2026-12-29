@@ -1,37 +1,38 @@
 # NomiBot
 
-Standalone, local-first multi-agent workspace powered by a command-driven Rust engine, native **GPUI** desktop app (macOS, Windows, Linux), headless self-hosted daemon, and **Compose Multiplatform** remote-control mobile app (iOS & Android).
+Hybrid multi-agent workspace built on the Foundation architecture:
 
-## Architecture
-
-- **Pure Deterministic Core (`rust/crates/nomibot-core`)**: Zero I/O, zero async. Defines commands, events, snapshots, content blocks, context compaction, Scout ranking, workflow graph validation, and plugin manifest validation.
-- **Local Storage (`rust/crates/nomibot-storage`)**: Bundled SQLite (WAL mode) with FTS5 + vector BLOB cosine similarity (RRF hybrid search), ordered migrations, crash-safe FIFO queue, and sandboxed per-agent SQLite tables.
-- **LLM & Embeddings (`rust/crates/nomibot-llm`)**: Multi-provider streaming (Anthropic, OpenAI-compatible including Ollama/LM Studio/OpenRouter/DeepSeek, Gemini, and scripted fake provider for tests).
-- **Pluggable Substrate (`rust/crates/nomibot-plugins`)**: Unified tool registry (Declarative HTTP, sandboxed WASM via `wasmi`, confined scripts, built-ins), MCP client (Streamable HTTP + `stdio`) and scoped MCP server, Agent Skills (`SKILL.md`, 4-root discovery, lockfile, packs), pluggable context providers, pluggable memory backends, and plugin bundles.
-- **Agent Engine (`rust/crates/nomibot-agent`)**: Resilient streaming turn loop, external ACP CLI runtime adapter, inline ephemeral sub-agents, named crew delegation with fan-out/fan-in, supervisor stop, shared channels, and FIFO queue.
-- **The Scout (`rust/crates/nomibot-scout`)**: Proactive follow-up watcher (Today/All Open/History, alert window, daily budget), routines with zero-LLM check scripts and quiet runs, workflow DAG runner, and background memory/episode/skill curator.
-- **Host Gateway & Daemon (`rust/crates/nomibot-host-gateway`, `rust/crates/nomibot-daemon`)**: Authenticated HTTP/WebSocket remote control gateway, strict `127.0.0.1` loopback automation API, and incoming scoped MCP server endpoint.
-- **Native Desktop (`rust/crates/nomibot-desktop`)**: Pure Rust `gpui` + `gpui-component` 4-region desktop workspace embedding the engine and host gateway in-process.
-- **Mobile Remote Control (`mobile/rust/crates/nomibot-remote-client`, `mobile/rust/crates/nomibot-remote-ffi`, `mobile/`)**: Standalone Rust remote SDK workspace (SQLite projection cache + offline outbox + auto-reconnecting WS + UniFFI bridge) paired with a Compose Multiplatform Android & iOS app. It shares only `nomibot-core` wire types via path dependency.
+- **Shared Protocol (`proto/`)**: Protobuf schemas generated into Rust, Kotlin, and TypeScript via `scripts/proto gen`.
+- **Cloud / Control Plane Backend (`backend/`)**: Rust Axum server (`POST /api/{feature}/{method}` Protobuf RPC), Postgres (`sqlx`), Redis, MQTT change signals, RustFS/S3 file attachments, and email auth.
+- **Offline-First Client SDK (`sdk/`)**: Rust sync engine with local SQLite cache, outbox replay, realtime hints, and debug-only devtools.
+- **Local Runtime & Worker (`runtime/`)**: Reusable agent runtime crates (`nomibot-core`, `nomibot-storage`, `nomibot-llm`, `nomibot-plugins`, `nomibot-agent`, `nomibot-scout`, `nomibot-engine`) plus `nomibot-worker` for executing local CLI/API runtimes against the backend.
+- **Native GPUI Desktop (`desktop/`)**: Standalone GPUI workspace embedding the Foundation SDK and local `WorkerRunner`.
+- **Mobile Apps (`apps/`)**: Compose Multiplatform Android & iOS apps using the shared `Ui*` design system (`Home`, `Projects`, `Crew`, `Scout`, `Plugins`, `Settings`).
+- **Web App (`web/`)**: SvelteKit on Cloudflare Workers (`Home`, `Projects`, `Crew`, `Settings`, `Admin`, `/ds`).
 
 ## Quick Commands
 
 ```bash
-# Desktop & engine checks & tests
-cd rust
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+# Start local services (Postgres, Redis, broker, storage, mail, Google stand-in)
+docker compose -f infra/compose.yml up -d --wait --build
 
-# Mobile remote SDK checks & tests
-cd mobile/rust
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+# Repo checks & codegen
+npm test
+npm run test:proto
+./scripts/proto check
+node scripts/tokens.mjs --check
 
-# Run desktop app
-cargo run -p nomibot-desktop
+# Rust workspaces
+cd backend && cargo test --workspace
+cd sdk && cargo test --workspace --features devtools
+cd runtime && cargo test --workspace
+cd desktop && cargo test
 
-# Run headless daemon
-cargo run -p nomibot-daemon -- --data-dir ./nomibot-data --bind 127.0.0.1:7420 --print-pairing-code
+# Compose Multiplatform tests
+cd apps && ./gradlew desktopTest
+
+# SvelteKit web checks
+cd web && npm test && npm run check && npm run build
 ```
 
 ## License

@@ -1,0 +1,161 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.accounts.v1;
+
+option java_package = "app.foundation.proto.accounts";
+
+message User {
+  string id = 1;
+  string email = 2;
+  string name = 3;
+  bool has_password = 4;
+}
+
+// The device someone signs in on, as they will see it in their list of devices.
+message NewDevice {
+  string name = 1;
+  // android, ios, macos, windows, linux or web
+  string platform = 2;
+}
+
+message Session {
+  // Sent with every request. Lasts 15 minutes.
+  string access_token = 1;
+  // Swapped for a new pair with Refresh. Changes every time.
+  string refresh_token = 2;
+  User user = 3;
+  string device_id = 4;
+  int64 access_expires_at_ms = 5;
+}
+
+message SendCodeRequest {
+  string email = 1;
+  // en or id
+  string language = 2;
+}
+
+// The same answer whether or not the address has an account.
+message CodeSent {
+  int32 expires_in_seconds = 1;
+  int32 next_code_in_seconds = 2;
+}
+
+message SignUpRequest {
+  string email = 1;
+  string code = 2;
+  string name = 3;
+  optional string password = 4;
+  NewDevice device = 5;
+}
+
+message SignInWithCodeRequest {
+  string email = 1;
+  string code = 2;
+  NewDevice device = 3;
+}
+
+message SignInWithPasswordRequest {
+  string email = 1;
+  string password = 2;
+  NewDevice device = 3;
+}
+
+// Signs out every device, then signs this one in.
+message ResetPasswordRequest {
+  string email = 1;
+  string code = 2;
+  string new_password = 3;
+  NewDevice device = 4;
+}
+
+message OptionsRequest {}
+
+message SignInOptions {
+  // The website's page that starts signing in with Google. Empty when the server isn't set up for it.
+  string google_page = 1;
+}
+
+// The website keeps the state and the verifier of this challenge in a cookie.
+message StartGoogleRequest {
+  string state = 1;
+  string code_challenge = 2;
+}
+
+message GooglePage {
+  string url = 1;
+}
+
+message ConfirmGoogleRequest {
+  // From Google, with the verifier that belongs to the challenge in StartGoogle.
+  string google_code = 1;
+  string google_verifier = 2;
+  // Of the device that is signing in: base64url(SHA-256(verifier)).
+  string challenge = 3;
+}
+
+// Works once, for two minutes, and only with the verifier that never left the device.
+message GoogleConfirmed {
+  string code = 1;
+}
+
+message SignInWithGoogleRequest {
+  string code = 1;
+  string verifier = 2;
+  NewDevice device = 3;
+}
+
+message RefreshRequest {
+  string refresh_token = 1;
+}
+
+message SignOutRequest {}
+
+message MeRequest {}
+
+message UpdateMeRequest {
+  optional string name = 1;
+}
+
+message ListDevicesRequest {}
+
+message Device {
+  string id = 1;
+  string name = 2;
+  string platform = 3;
+  int64 last_seen_at_ms = 4;
+  bool current = 5;
+}
+
+message DeviceList {
+  repeated Device items = 1;
+}
+
+message SignOutDeviceRequest {
+  string id = 1;
+}
+
+message Done {}
+
+service Accounts {
+  // Emails a six-digit code. SignUp, SignInWithCode and ResetPassword each use one up.
+  rpc SendCode(SendCodeRequest) returns (CodeSent);
+  rpc SignUp(SignUpRequest) returns (Session);
+  rpc SignInWithCode(SignInWithCodeRequest) returns (Session);
+  rpc SignInWithPassword(SignInWithPasswordRequest) returns (Session);
+  rpc ResetPassword(ResetPasswordRequest) returns (Session);
+  // Can be watched.
+  rpc Options(OptionsRequest) returns (SignInOptions);
+  // Signing in with Google, in three steps: Google's page, who it was, and a session for the device.
+  rpc StartGoogle(StartGoogleRequest) returns (GooglePage);
+  rpc ConfirmGoogle(ConfirmGoogleRequest) returns (GoogleConfirmed);
+  rpc SignInWithGoogle(SignInWithGoogleRequest) returns (Session);
+  rpc Refresh(RefreshRequest) returns (Session);
+  rpc SignOut(SignOutRequest) returns (Done);
+  // Can be watched.
+  rpc Me(MeRequest) returns (User);
+  rpc UpdateMe(UpdateMeRequest) returns (User);
+  // Can be watched.
+  rpc ListDevices(ListDevicesRequest) returns (DeviceList);
+  rpc SignOutDevice(SignOutDeviceRequest) returns (Done);
+}

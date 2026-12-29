@@ -1,0 +1,5 @@
+# For gobley-uniffi-bindgen, which reads these at the top level.
+package_name = "app.foundation.sdk"
+cdylib_name = "foundation_sdk"
+kotlin_multiplatform = true
+kotlin_targets = ["jvm", "android", "native"]

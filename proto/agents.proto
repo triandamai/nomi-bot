@@ -1,0 +1,112 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.agents.v1;
+
+option java_package = "app.foundation.proto.agents";
+
+message Agent {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string title = 4;
+  string avatar_seed = 5;
+  string accent_color = 6;
+  string system_soul = 7;
+  string runtime_kind = 8;
+  optional string acp_flavor = 9;
+  string provider_id = 10;
+  string model_id = 11;
+  string permission_level = 12;
+  bool pinned = 13;
+  bool uses_memory = 14;
+  repeated string enabled_tools = 15;
+  repeated string enabled_mcp_servers = 16;
+  string phase = 17;
+  int64 version = 18;
+  int64 updated_at_ms = 19;
+}
+
+message CreateAgent {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string title = 4;
+  optional string avatar_seed = 5;
+  optional string accent_color = 6;
+  string system_soul = 7;
+  string runtime_kind = 8;
+  optional string acp_flavor = 9;
+  string provider_id = 10;
+  string model_id = 11;
+  string permission_level = 12;
+  bool pinned = 13;
+  bool uses_memory = 14;
+  repeated string enabled_tools = 15;
+  repeated string enabled_mcp_servers = 16;
+}
+
+message CreateCrewFromPurpose {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string purpose = 4;
+}
+
+message UpdateAgent {
+  string id = 1;
+  int64 base_version = 2;
+  optional string name = 3;
+  optional string title = 4;
+  optional string accent_color = 5;
+  optional string system_soul = 6;
+  optional string runtime_kind = 7;
+  optional string acp_flavor = 8;
+  optional string provider_id = 9;
+  optional string model_id = 10;
+  optional string permission_level = 11;
+  optional bool pinned = 12;
+  optional bool uses_memory = 13;
+  optional string phase = 14;
+}
+
+message DeleteAgent {
+  string id = 1;
+}
+
+message DeletedAgent {
+  string id = 1;
+  int64 version = 2;
+}
+
+message RestoreAgent {
+  string id = 1;
+}
+
+message GetAgents {
+  string workspace_id = 1;
+  repeated string ids = 2;
+}
+
+message ListAgents {
+  string workspace_id = 1;
+  optional string search = 2;
+  optional string after_id = 3;
+}
+
+message AgentList {
+  repeated Agent items = 1;
+  bool more = 2;
+}
+
+service Agents {
+  rpc Create(CreateAgent) returns (Agent);
+  rpc CreateFromPurpose(CreateCrewFromPurpose) returns (Agent);
+  rpc Update(UpdateAgent) returns (Agent);
+  rpc Delete(DeleteAgent) returns (DeletedAgent);
+  rpc Restore(RestoreAgent) returns (Agent);
+  // Can be watched.
+  rpc Get(GetAgents) returns (AgentList);
+  // Can be watched.
+  rpc List(ListAgents) returns (AgentList);
+}

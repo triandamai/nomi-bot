@@ -1,0 +1,1935 @@
+use nomibot_agent::{
+    detect_cli_subscriptions, subscription_specs, CliSubscriptionStatus, DiscoveredModel,
+};
+use nomibot_core::*;
+use nomibot_engine::{EngineConfig, NomiBotEngine};
+use nomibot_plugins::KeyringSecretStore;
+#[cfg(test)]
+use nomibot_plugins::InMemorySecretStore;
+use crate::foundation_bridge::{FoundationBridge, DEFAULT_SERVER_URL};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tokio::runtime::Runtime;
+use tokio::sync::broadcast;
+
+use crate::ds::blocks::{
+    ArtifactViewTab, ConsoleLevel, ConsoleLineView, FileChipStatus, PlanRunState,
+};
+use crate::ds::shapes::{resolve_agent_look, AgentShapeName, AgentTone};
+use crate::ds::tokens::CrewId;
+use crate::home::HomeState;
+use crate::navigation::NoticeTimes;
+use crate::new_crew::NewCrewState;
+use crate::organization::OrganizationState;
+use crate::permissions::{ComputerPermissionsState, PERMISSIONS_COMPLETED_META_KEY};
+use crate::profile::{
+    current_time_ms, LocalProfile, Locale, ProfileState, LOCALE_META_KEY, PROFILE_META_KEY,
+};
+
+pub const CHAT_PAGE_SIZE: usize = 20;
+pub const SHOWCASE_PAGE_SIZE: usize = 2;
+pub const AGENT_SETUP_COMPLETED_META_KEY: &str = "onboarding.agent_setup_v1";
+pub const DEFAULT_CLI_FLAVOR_META_KEY: &str = "workspace.default_cli_flavor";
+pub const SESSION_MODEL_SELECTION_META_KEY: &str = "workspace.session_model_selection";
+const LEGACY_ANTIGRAVITY_AUTH_CODE_META_KEY: &str = "provider.antigravity.auth_code";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DsGalleryTab {
+    Overview,
+    Chat,
+    CodeDiff,
+    Actions,
+    Media,
+}
+
+#[derive(Debug, Clone)]
+pub struct ComposerAttachment {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub path: std::path::PathBuf,
+    pub size_bytes: u64,
+    pub status: FileChipStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavPage {
+    Home,
+    NewCrew,
+    ShowcaseSession,
+    Chats,
+    Channels,
+    WorkspaceHub,
+    Organization,
+    Discover,
+    Scout,
+    Workflows,
+    Plugins,
+    Host,
+    DesignSystem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceHubTab {
+    Account,
+    Scout,
+    Workflows,
+    Plugins,
+    Host,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrewFilter {
+    All,
+    Unread,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginTab {
+    Providers,
+    Tools,
+    Mcp,
+    Skills,
+    Context,
+    Memory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ModelPickerProvider {
+    Cli(AcpFlavor),
+    Api(ProviderKind),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelFetchState {
+    Idle,
+    Loading,
+    Loaded(Vec<DiscoveredModel>),
+    Error(String),
+}
+
+impl ModelPickerProvider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cli(AcpFlavor::Antigravity) => "Antigravity",
+            Self::Cli(AcpFlavor::Codex) => "Codex",
+            Self::Cli(AcpFlavor::Grok) => "Grok Build",
+            Self::Cli(AcpFlavor::ClaudeCode) => "Claude",
+            Self::Cli(AcpFlavor::Muse) => "Muse",
+            Self::Cli(AcpFlavor::OpenCode) => "OpenCode",
+            Self::Cli(AcpFlavor::Pi) => "Pi",
+            Self::Cli(AcpFlavor::GeminiCli) => "Gemini CLI",
+            Self::Cli(_) => "External CLI",
+            Self::Api(ProviderKind::Ollama) => "Ollama (Local)",
+            Self::Api(ProviderKind::Anthropic) => "Anthropic API",
+            Self::Api(ProviderKind::OpenAiCompatible) => "OpenAI API",
+            Self::Api(ProviderKind::Gemini) => "Gemini API",
+            Self::Api(ProviderKind::DeepSeek) => "DeepSeek API",
+            Self::Api(_) => "Custom API",
+        }
+    }
+}
+
+pub const MODEL_PICKER_CLI_PROVIDERS: &[ModelPickerProvider] = &[
+    ModelPickerProvider::Cli(AcpFlavor::Antigravity),
+    ModelPickerProvider::Cli(AcpFlavor::Codex),
+    ModelPickerProvider::Cli(AcpFlavor::Grok),
+    ModelPickerProvider::Cli(AcpFlavor::ClaudeCode),
+    ModelPickerProvider::Cli(AcpFlavor::Muse),
+    ModelPickerProvider::Cli(AcpFlavor::OpenCode),
+    ModelPickerProvider::Cli(AcpFlavor::Pi),
+    ModelPickerProvider::Cli(AcpFlavor::GeminiCli),
+];
+
+pub const MODEL_PICKER_API_PROVIDERS: &[ModelPickerProvider] = &[
+    ModelPickerProvider::Api(ProviderKind::Ollama),
+    ModelPickerProvider::Api(ProviderKind::Anthropic),
+    ModelPickerProvider::Api(ProviderKind::OpenAiCompatible),
+    ModelPickerProvider::Api(ProviderKind::Gemini),
+    ModelPickerProvider::Api(ProviderKind::DeepSeek),
+];
+
+pub struct DesktopAppState {
+    pub runtime: Arc<Runtime>,
+    pub engine: Arc<NomiBotEngine>,
+    pub foundation: FoundationBridge,
+    pub gateway_addr: String,
+
+    pub profile: ProfileState,
+    pub permissions: ComputerPermissionsState,
+    pub permissions_reopened_from_app: bool,
+    pub last_permissions_poll_ms: u64,
+    pub agent_setup_completed: bool,
+    pub agent_setup_reopened_from_app: bool,
+    pub default_cli_flavor: Option<AcpFlavor>,
+
+    pub active_page: NavPage,
+    pub workspace_hub_tab: WorkspaceHubTab,
+    pub rail_open: bool,
+    pub crew_filter: CrewFilter,
+    pub active_plugin_tab: PluginTab,
+    pub inspector_open: bool,
+    pub dark_mode: bool,
+
+    pub command_palette_open: bool,
+    pub command_query: String,
+    pub model_picker_open: bool,
+    pub model_picker_provider: ModelPickerProvider,
+    pub model_picker_apply_all: bool,
+    /// The picker is choosing for the crew member being made, not the open conversation.
+    pub model_picker_for_new_crew: bool,
+    pub model_picker_cache: HashMap<ModelPickerProvider, ModelFetchState>,
+    pub new_crew: NewCrewState,
+    pub cli_subscriptions: Vec<CliSubscriptionStatus>,
+    pub selected_provider_preset: ProviderKind,
+
+    pub selected_agent_id: String,
+    pub selected_channel_id: Option<String>,
+    pub selected_thread_id: Option<String>,
+
+    pub overview: Option<WorkspaceOverviewSnapshot>,
+    pub conversation: Option<ConversationSnapshot>,
+    pub scout: Option<ScoutDashboardSnapshot>,
+    pub workflows: Option<WorkflowListSnapshot>,
+    pub plugins: Option<PluginsStudioSnapshot>,
+    pub memory: Option<MemoryExplorerSnapshot>,
+    pub host_status: Option<HostStatusSnapshot>,
+    pub organization: OrganizationState,
+    pub home: HomeState,
+
+    pub streaming_draft: String,
+    pub streaming_thinking: String,
+    pub status_banner: Option<String>,
+    pub toast_message: Option<String>,
+    pub notice_times: NoticeTimes,
+    pub sidebar_search: String,
+    pub expanded_reasoning: HashSet<String>,
+    pub collapsed_files: HashSet<String>,
+    pub expanded_shell_outputs: HashSet<String>,
+    pub artifact_tabs: HashMap<String, ArtifactViewTab>,
+    pub message_feedback: HashMap<String, bool>,
+    pub composer_attachments: Vec<ComposerAttachment>,
+    pub console_open: bool,
+    pub console_logs: Vec<ConsoleLineView>,
+
+    pub ds_tab: DsGalleryTab,
+    pub demo_thinking_open: bool,
+    pub demo_console_open: bool,
+    pub demo_artifact_tab: ArtifactViewTab,
+    pub demo_approval_state: ApprovalStatus,
+    pub demo_selection_checked: Vec<bool>,
+    pub demo_selection_confirmed: bool,
+    pub demo_decision_pick: Option<usize>,
+    pub demo_clarify_pick: Option<String>,
+    pub demo_reminder_done: bool,
+    pub demo_plan_state: PlanRunState,
+    pub demo_voice_playing: bool,
+    pub demo_voice_transcript_open: bool,
+    pub demo_citations_open: bool,
+    pub demo_memory_open: bool,
+    pub demo_memory_undone: bool,
+    pub showcase_extra_messages: Vec<(String, Vec<String>)>,
+    pub showcase_visible_turns: usize,
+    pub chat_page_limit: usize,
+    pub chat_has_more: bool,
+
+    pub last_mcp_grant_token: Option<String>,
+    pub event_rx: broadcast::Receiver<DomainEventEnvelope>,
+    pub live_rx: broadcast::Receiver<LiveNotification>,
+}
+
+impl DesktopAppState {
+    pub fn boot() -> Self {
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("nomibot-engine")
+                .build()
+                .expect("failed to build Tokio runtime"),
+        );
+
+        let cfg = EngineConfig::default_desktop();
+        let secrets = KeyringSecretStore::for_data_dir(&cfg.data_dir);
+        let engine = NomiBotEngine::open(cfg.clone(), secrets.clone()).expect("failed to open NomiBot engine");
+
+        {
+            let _guard = runtime.enter();
+            engine.start_background_work(2);
+        }
+
+        let server_url = std::env::var("NOMIBOT_SERVER_URL")
+            .unwrap_or_else(|_| DEFAULT_SERVER_URL.to_string());
+        let foundation = FoundationBridge::start(
+            &runtime,
+            server_url.clone(),
+            cfg.data_dir.clone(),
+            secrets,
+        );
+        let gateway_addr = server_url
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .to_string();
+
+        Self::init_with_engine(runtime, engine, foundation, gateway_addr)
+    }
+
+    fn init_with_engine(
+        runtime: Arc<Runtime>,
+        engine: Arc<NomiBotEngine>,
+        foundation: FoundationBridge,
+        gateway_addr: String,
+    ) -> Self {
+        let saved_locale = engine
+            .storage
+            .get_meta(LOCALE_META_KEY)
+            .ok()
+            .flatten()
+            .map(|raw| Locale::parse(&raw))
+            .unwrap_or(Locale::En);
+        let saved_profile = engine
+            .storage
+            .get_meta(PROFILE_META_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| LocalProfile::from_saved(&raw));
+        let profile = ProfileState::new(saved_profile, saved_locale);
+        let permissions_done = engine
+            .storage
+            .get_meta(PERMISSIONS_COMPLETED_META_KEY)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1");
+        let permissions = ComputerPermissionsState::new(permissions_done);
+        let agent_setup_completed = engine
+            .storage
+            .get_meta(AGENT_SETUP_COMPLETED_META_KEY)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1");
+        let default_cli_flavor = engine
+            .storage
+            .get_meta(DEFAULT_CLI_FLAVOR_META_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<AcpFlavor>(&raw).ok());
+        let _ = engine
+            .storage
+            .delete_meta(LEGACY_ANTIGRAVITY_AUTH_CODE_META_KEY);
+        std::env::remove_var("ANTIGRAVITY_AUTH_CODE");
+        let event_rx = engine.subscribe_events_rx();
+        let live_rx = engine.subscribe_live_rx();
+        let gw_display = gateway_addr.clone();
+
+        let mut app = Self {
+            runtime,
+            engine,
+            foundation,
+            gateway_addr,
+            profile,
+            permissions,
+            permissions_reopened_from_app: false,
+            last_permissions_poll_ms: 0,
+            agent_setup_completed,
+            agent_setup_reopened_from_app: false,
+            default_cli_flavor,
+            active_page: NavPage::Home,
+            workspace_hub_tab: WorkspaceHubTab::Account,
+            rail_open: true,
+            crew_filter: CrewFilter::All,
+            active_plugin_tab: PluginTab::Tools,
+            inspector_open: false,
+            dark_mode: true,
+            command_palette_open: false,
+            command_query: String::new(),
+            model_picker_open: false,
+            model_picker_provider: default_cli_flavor
+                .map(ModelPickerProvider::Cli)
+                .unwrap_or(ModelPickerProvider::Cli(AcpFlavor::Antigravity)),
+            model_picker_apply_all: false,
+            model_picker_for_new_crew: false,
+            model_picker_cache: HashMap::new(),
+            new_crew: NewCrewState::default(),
+            cli_subscriptions: detect_cli_subscriptions(),
+            selected_provider_preset: ProviderKind::Anthropic,
+            selected_agent_id: "atlas".into(),
+            selected_channel_id: Some("launch-room".into()),
+            selected_thread_id: None,
+            overview: None,
+            conversation: None,
+            scout: None,
+            workflows: None,
+            plugins: None,
+            memory: None,
+            host_status: None,
+            organization: OrganizationState::default(),
+            home: HomeState::default(),
+            streaming_draft: String::new(),
+            streaming_thinking: String::new(),
+            status_banner: None,
+            toast_message: None,
+            notice_times: NoticeTimes::default(),
+            sidebar_search: String::new(),
+            expanded_reasoning: HashSet::new(),
+            collapsed_files: HashSet::new(),
+            expanded_shell_outputs: HashSet::new(),
+            artifact_tabs: HashMap::new(),
+            message_feedback: HashMap::new(),
+            composer_attachments: Vec::new(),
+            console_open: false,
+            console_logs: vec![
+                ConsoleLineView {
+                    time: "boot".into(),
+                    level: ConsoleLevel::Info,
+                    text: "Starting local NomiBot engine & embedded host gateway…".into(),
+                },
+                ConsoleLineView {
+                    time: "ready".into(),
+                    level: ConsoleLevel::Ok,
+                    text: format!("Host gateway listening on http://{gw_display}"),
+                },
+            ],
+            ds_tab: DsGalleryTab::Overview,
+            demo_thinking_open: true,
+            demo_console_open: false,
+            demo_artifact_tab: ArtifactViewTab::Preview,
+            demo_approval_state: ApprovalStatus::Pending,
+            demo_selection_checked: vec![true, false, true],
+            demo_selection_confirmed: false,
+            demo_decision_pick: Some(0),
+            demo_clarify_pick: Some("PDF summary".into()),
+            demo_reminder_done: false,
+            demo_plan_state: PlanRunState::Proposed,
+            demo_voice_playing: false,
+            demo_voice_transcript_open: true,
+            demo_citations_open: true,
+            demo_memory_open: true,
+            demo_memory_undone: false,
+            showcase_extra_messages: Vec::new(),
+            showcase_visible_turns: SHOWCASE_PAGE_SIZE,
+            chat_page_limit: CHAT_PAGE_SIZE,
+            chat_has_more: false,
+            last_mcp_grant_token: None,
+            event_rx,
+            live_rx,
+        };
+        // Drops the email address that earlier versions saved with the name.
+        app.persist_profile();
+        app.refresh_all();
+        app.refresh_home();
+        app
+    }
+
+    #[cfg(test)]
+    pub fn boot_for_test() -> Self {
+        Self::boot_for_test_with_replies(&["Test reply from Nomi!"])
+    }
+
+    #[cfg(test)]
+    pub fn boot_for_test_with_replies(replies: &[&str]) -> Self {
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("nomibot-desktop-test")
+                .build()
+                .expect("failed to build Tokio test runtime"),
+        );
+        let tmp = std::env::temp_dir().join(format!("nomibot-desktop-test-{}", uuid::Uuid::new_v4()));
+        let cfg = EngineConfig {
+            host_id: "host-desktop-test".into(),
+            host_name: "Desktop Test Host".into(),
+            data_dir: tmp,
+            listen_addr: "127.0.0.1:0".into(),
+        };
+        let provider = Arc::new(nomibot_llm::FakeLlmProvider::from_texts(
+            replies.iter().copied(),
+        ));
+        let engine = NomiBotEngine::open_in_memory_with_provider(cfg, provider)
+            .expect("failed to open in-memory NomiBot engine");
+        Self::init_with_engine(
+            runtime,
+            engine,
+            FoundationBridge::for_test("http://127.0.0.1:0"),
+            "127.0.0.1:0".into(),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn boot_for_test_at(data_dir: &std::path::Path) -> Self {
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("nomibot-desktop-test")
+                .build()
+                .expect("failed to build Tokio test runtime"),
+        );
+        let cfg = EngineConfig {
+            host_id: "host-desktop-test".into(),
+            host_name: "Desktop Test Host".into(),
+            data_dir: data_dir.to_path_buf(),
+            listen_addr: "127.0.0.1:0".into(),
+        };
+        let engine = NomiBotEngine::open(cfg, InMemorySecretStore::new())
+            .expect("failed to open persistent NomiBot engine");
+        Self::init_with_engine(
+            runtime,
+            engine,
+            FoundationBridge::for_test("http://127.0.0.1:0"),
+            "127.0.0.1:0".into(),
+        )
+    }
+
+    pub fn persist_profile(&self) {
+        if let Some(json) = self
+            .profile
+            .profile
+            .as_ref()
+            .and_then(|profile| serde_json::to_string(profile).ok())
+        {
+            let _ = self.engine.storage.set_meta(PROFILE_META_KEY, &json);
+        }
+    }
+
+    pub fn persist_locale(&self) {
+        let _ = self
+            .engine
+            .storage
+            .set_meta(LOCALE_META_KEY, self.profile.locale.as_str());
+    }
+
+    pub fn complete_permissions_onboarding(&mut self) {
+        self.permissions.completed = true;
+        self.permissions.active_guide = None;
+        self.permissions_reopened_from_app = false;
+        let _ = self
+            .engine
+            .storage
+            .set_meta(PERMISSIONS_COMPLETED_META_KEY, "1");
+    }
+
+    pub fn reopen_permissions_screen(&mut self) {
+        self.permissions.refresh();
+        self.permissions.completed = false;
+        self.permissions_reopened_from_app = true;
+    }
+
+    pub fn refresh_permissions(&mut self) -> bool {
+        self.permissions.refresh()
+    }
+
+    pub fn skip_agent_setup(&mut self) {
+        self.agent_setup_completed = true;
+        self.agent_setup_reopened_from_app = false;
+        let _ = self
+            .engine
+            .storage
+            .set_meta(AGENT_SETUP_COMPLETED_META_KEY, "1");
+    }
+
+    pub fn complete_agent_setup_with_provider(&mut self, flavor: AcpFlavor) {
+        self.apply_cli_provider_to_crew(flavor);
+        self.agent_setup_completed = true;
+        self.agent_setup_reopened_from_app = false;
+        let _ = self
+            .engine
+            .storage
+            .set_meta(AGENT_SETUP_COMPLETED_META_KEY, "1");
+    }
+
+    pub fn apply_cli_provider_to_crew(&mut self, flavor: AcpFlavor) {
+        self.default_cli_flavor = Some(flavor);
+        if let Ok(raw) = serde_json::to_string(&flavor) {
+            let _ = self
+                .engine
+                .storage
+                .set_meta(DEFAULT_CLI_FLAVOR_META_KEY, &raw);
+        }
+
+        let default_model = self
+            .engine
+            .storage
+            .get_meta(SESSION_MODEL_SELECTION_META_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .filter(|v| {
+                v.get("provider_kind").and_then(|x| x.as_str()) == Some("cli")
+                    && v.get("flavor")
+                        .and_then(|x| serde_json::from_value::<AcpFlavor>(x.clone()).ok())
+                        == Some(flavor)
+            })
+            .and_then(|v| v.get("model_id").and_then(|x| x.as_str()).map(str::to_owned))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                subscription_specs()
+                    .iter()
+                    .find(|s| s.flavor == flavor)
+                    .map(|s| s.default_model.to_owned())
+                    .unwrap_or_else(|| "default".to_owned())
+            });
+        let label = subscription_specs()
+            .iter()
+            .find(|s| s.flavor == flavor)
+            .map(|s| s.label)
+            .unwrap_or_else(|| subscription_crew_defaults(flavor).0);
+
+        let agent_ids: Vec<String> = self
+            .overview
+            .as_ref()
+            .map(|o| o.agents.iter().map(|a| a.agent.id.clone()).collect())
+            .unwrap_or_default();
+
+        for agent_id in &agent_ids {
+            let _ = self.dispatch(Command::UpdateAgent {
+                agent_id: agent_id.clone(),
+                patch: AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::AcpCli),
+                    acp_flavor: Some(flavor),
+                    model_id: Some(default_model.clone()),
+                    ..Default::default()
+                },
+            });
+        }
+
+        self.active_page = NavPage::Chats;
+        self.reset_chat_pagination();
+        self.refresh_all();
+        self.toast_message = Some(format!(
+            "Connected {label} to your crew ({} members)",
+            agent_ids.len()
+        ));
+    }
+
+    pub fn set_agent_provider(&mut self, agent_id: &str, flavor: Option<AcpFlavor>) {
+        let patch = match flavor {
+            Some(fl) => {
+                let default_model = subscription_specs()
+                    .iter()
+                    .find(|s| s.flavor == fl)
+                    .map(|s| s.default_model.to_owned())
+                    .unwrap_or_else(|| "default".to_owned());
+                AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::AcpCli),
+                    acp_flavor: Some(fl),
+                    model_id: Some(default_model),
+                    ..Default::default()
+                }
+            }
+            None => AgentPatch {
+                runtime_kind: Some(AgentRuntimeKind::Native),
+                ..Default::default()
+            },
+        };
+        if self
+            .dispatch(Command::UpdateAgent {
+                agent_id: agent_id.to_owned(),
+                patch,
+            })
+            .is_ok()
+        {
+            let label = flavor
+                .map(|fl| {
+                    subscription_specs()
+                        .iter()
+                        .find(|s| s.flavor == fl)
+                        .map(|s| s.label)
+                        .unwrap_or_else(|| subscription_crew_defaults(fl).0)
+                })
+                .unwrap_or("Native API");
+            self.toast_message = Some(format!("Switched crew member to {label}"));
+        }
+    }
+
+    pub fn reopen_agent_setup_screen(&mut self) {
+        self.cli_subscriptions = detect_cli_subscriptions();
+        self.agent_setup_completed = false;
+        self.agent_setup_reopened_from_app = true;
+    }
+
+    pub fn open_workspace_hub(&mut self, tab: WorkspaceHubTab) {
+        self.workspace_hub_tab = tab;
+        self.active_page = NavPage::WorkspaceHub;
+        self.refresh_all();
+    }
+
+    pub fn active_model_picker_provider(&self) -> ModelPickerProvider {
+        if self.model_picker_for_new_crew {
+            return self.new_crew_model().0;
+        }
+        self.model_provider_of(self.selected_agent())
+    }
+
+    pub fn model_provider_of(&self, agent: Option<&AgentStatusSummary>) -> ModelPickerProvider {
+        if let Some(a) = agent {
+            if a.agent.runtime_kind == AgentRuntimeKind::AcpCli {
+                if let Some(fl) = a.agent.acp_flavor {
+                    return ModelPickerProvider::Cli(fl);
+                }
+            }
+            return match a.agent.provider_id.as_str() {
+                "anthropic" => ModelPickerProvider::Api(ProviderKind::Anthropic),
+                "openai" => ModelPickerProvider::Api(ProviderKind::OpenAiCompatible),
+                "gemini" => ModelPickerProvider::Api(ProviderKind::Gemini),
+                "deepseek" => ModelPickerProvider::Api(ProviderKind::DeepSeek),
+                _ => ModelPickerProvider::Api(ProviderKind::Ollama),
+            };
+        }
+        self.default_cli_flavor
+            .map(ModelPickerProvider::Cli)
+            .unwrap_or(ModelPickerProvider::Cli(AcpFlavor::Antigravity))
+    }
+
+    pub fn open_new_crew_model_picker(&mut self) {
+        self.show_model_picker(true);
+    }
+
+    pub fn open_model_picker(&mut self) {
+        self.show_model_picker(false);
+    }
+
+    fn show_model_picker(&mut self, for_new_crew: bool) {
+        self.model_picker_for_new_crew = for_new_crew;
+        self.model_picker_provider = self.active_model_picker_provider();
+        self.model_picker_open = true;
+    }
+
+    pub fn should_fetch_model_catalog(&self, provider: ModelPickerProvider, force: bool) -> bool {
+        force
+            || !matches!(
+                self.model_picker_cache.get(&provider),
+                Some(ModelFetchState::Loading | ModelFetchState::Loaded(_))
+            )
+    }
+
+    pub fn api_provider_fetch_params(&self, kind: ProviderKind) -> (String, Option<String>) {
+        let preset = provider_preset_defaults(kind);
+        let saved = self
+            .plugins
+            .as_ref()
+            .and_then(|p| p.providers.iter().find(|cfg| cfg.kind == kind));
+        let base_url = saved
+            .map(|cfg| cfg.base_url.clone())
+            .unwrap_or_else(|| preset.base_url.to_owned());
+        let api_key = saved
+            .and_then(|cfg| {
+                cfg.api_key_inline.clone().or_else(|| {
+                    cfg.api_key_secret
+                        .as_deref()
+                        .and_then(|k| self.engine.secrets.read(k))
+                })
+            })
+            .or_else(|| {
+                preset
+                    .secret_key
+                    .and_then(|k| self.engine.secrets.read(k))
+            });
+        (base_url, api_key)
+    }
+
+    pub fn apply_model_picker_selection(
+        &mut self,
+        provider: ModelPickerProvider,
+        model_id: &str,
+        apply_to_all: bool,
+    ) {
+        if self.model_picker_for_new_crew {
+            self.new_crew.model = Some((provider, model_id.to_owned()));
+            self.model_picker_open = false;
+            return;
+        }
+        let target_ids: Vec<String> = if apply_to_all {
+            self.overview
+                .as_ref()
+                .map(|o| o.agents.iter().map(|a| a.agent.id.clone()).collect())
+                .unwrap_or_default()
+        } else {
+            vec![self.selected_agent_id.clone()]
+        };
+
+        let patch = match provider {
+            ModelPickerProvider::Cli(fl) => {
+                self.default_cli_flavor = Some(fl);
+                if let Ok(raw) = serde_json::to_string(&fl) {
+                    let _ = self
+                        .engine
+                        .storage
+                        .set_meta(DEFAULT_CLI_FLAVOR_META_KEY, &raw);
+                }
+                let _ = self.engine.storage.set_meta(
+                    SESSION_MODEL_SELECTION_META_KEY,
+                    &json!({
+                        "provider_kind": "cli",
+                        "flavor": fl,
+                        "model_id": model_id,
+                    })
+                    .to_string(),
+                );
+                AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::AcpCli),
+                    acp_flavor: Some(fl),
+                    model_id: Some(model_id.to_owned()),
+                    ..Default::default()
+                }
+            }
+            ModelPickerProvider::Api(kind) => {
+                let preset = provider_preset_defaults(kind);
+                let _ = self.engine.storage.set_meta(
+                    SESSION_MODEL_SELECTION_META_KEY,
+                    &json!({
+                        "provider_kind": "api",
+                        "provider_id": preset.id,
+                        "model_id": model_id,
+                    })
+                    .to_string(),
+                );
+                AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::Native),
+                    provider_id: Some(preset.id.to_owned()),
+                    model_id: Some(model_id.to_owned()),
+                    ..Default::default()
+                }
+            }
+        };
+
+        for id in &target_ids {
+            let _ = self.dispatch(Command::UpdateAgent {
+                agent_id: id.clone(),
+                patch: patch.clone(),
+            });
+        }
+
+        self.model_picker_provider = provider;
+        self.model_picker_open = false;
+        self.refresh_all();
+        let scope = if apply_to_all {
+            format!("all {} crew members", target_ids.len())
+        } else {
+            self.selected_agent()
+                .map(|a| a.agent.name.clone())
+                .unwrap_or_else(|| "crew".into())
+        };
+        self.toast_message = Some(format!(
+            "Set {scope} to {} · {model_id}",
+            provider.label()
+        ));
+    }
+
+    pub fn drain_streams(&mut self) -> bool {
+        let mut dirty = false;
+        let mut repaint = self.clear_old_notices(current_time_ms());
+
+        if self.profile.is_ready()
+            && (!self.permissions.completed || self.permissions.active_guide.is_some())
+        {
+            let now = current_time_ms();
+            if now.saturating_sub(self.last_permissions_poll_ms) >= 1000 {
+                self.last_permissions_poll_ms = now;
+                if self.permissions.refresh() {
+                    repaint = true;
+                }
+            }
+        }
+
+        let mut changed = false;
+        while let Ok(env) = self.event_rx.try_recv() {
+            dirty = true;
+            changed = true;
+            if matches!(env.event, DomainEvent::MessagePosted { .. }) {
+                self.streaming_draft.clear();
+                self.streaming_thinking.clear();
+            }
+            if let DomainEvent::AutomationRunChanged {
+                automation_id,
+                status,
+                ..
+            } = &env.event
+            {
+                if let Some(notice) = self.automation_notice(automation_id, *status) {
+                    self.status_banner = Some(notice);
+                }
+            }
+        }
+        while let Ok(note) = self.live_rx.try_recv() {
+            dirty = true;
+            match note {
+                LiveNotification::TextDelta {
+                    conversation_id,
+                    delta,
+                    ..
+                } => {
+                    if self.active_conversation_id() == conversation_id {
+                        self.streaming_draft.push_str(&delta);
+                    }
+                }
+                LiveNotification::ThinkingDelta {
+                    conversation_id,
+                    delta,
+                    ..
+                } => {
+                    if self.active_conversation_id() == conversation_id {
+                        self.streaming_thinking.push_str(&delta);
+                    }
+                }
+                LiveNotification::FollowUpAlert { title, .. } => {
+                    self.status_banner = Some(format!("Scout: {title}"));
+                }
+                _ => {}
+            }
+        }
+        if dirty {
+            self.refresh_all();
+        }
+        // Streamed words do not change plans or files, so they do not reload them.
+        if changed {
+            self.refresh_organization();
+            self.refresh_home();
+        }
+        dirty || repaint
+    }
+
+    pub fn active_conversation_id(&self) -> String {
+        if self.active_page == NavPage::Channels {
+            self.selected_channel_id
+                .clone()
+                .unwrap_or_else(|| "launch-room".into())
+        } else {
+            self.selected_agent_id.clone()
+        }
+    }
+
+    pub fn refresh_all(&mut self) {
+        if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::WorkspaceOverview) {
+            if let SnapshotData::WorkspaceOverview(s) = r.data {
+                if !s.agents.iter().any(|a| a.agent.id == self.selected_agent_id) {
+                    if let Some(first) = s.agents.first() {
+                        self.selected_agent_id = first.agent.id.clone();
+                    }
+                }
+                if self.selected_channel_id.is_none() {
+                    self.selected_channel_id = s.channels.first().map(|c| c.id.clone());
+                }
+                self.overview = Some(s);
+            }
+        }
+        let conv_id = self.active_conversation_id();
+        let fetch_limit = (self.chat_page_limit + 1) as u32;
+        if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::Conversation {
+            conversation_id: conv_id,
+            thread_id: if self.active_page == NavPage::Channels {
+                None
+            } else {
+                self.selected_thread_id.clone()
+            },
+            limit: Some(fetch_limit),
+        }) {
+            if let SnapshotData::Conversation(mut c) = r.data {
+                if c.messages.len() > self.chat_page_limit {
+                    self.chat_has_more = true;
+                    let excess = c.messages.len() - self.chat_page_limit;
+                    c.messages.drain(0..excess);
+                } else {
+                    self.chat_has_more = false;
+                }
+                self.conversation = Some(c);
+            }
+        }
+        if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::ScoutDashboard) {
+            if let SnapshotData::ScoutDashboard(s) = r.data {
+                self.scout = Some(s);
+            }
+        }
+        if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::WorkflowList) {
+            if let SnapshotData::WorkflowList(w) = r.data {
+                self.workflows = Some(w);
+            }
+        }
+        if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::PluginsStudio) {
+            if let SnapshotData::PluginsStudio(p) = r.data {
+                self.plugins = Some(p);
+            }
+        }
+        if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::MemoryExplorer {
+            query: None,
+            scope_id: None,
+        }) {
+            if let SnapshotData::MemoryExplorer(m) = r.data {
+                self.memory = Some(m);
+            }
+        }
+        if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::HostStatus) {
+            if let SnapshotData::HostStatus(mut h) = r.data {
+                h.listen_addr = self.gateway_addr.clone();
+                self.host_status = Some(h);
+            }
+        }
+    }
+
+    pub fn envelope(&self, command: Command) -> CommandEnvelope {
+        CommandEnvelope {
+            schema_version: CURRENT_COMMAND_SCHEMA_VERSION,
+            command_id: uuid::Uuid::new_v4().to_string(),
+            issued_at_ms: current_time_ms(),
+            host_id: Some(self.engine.config.host_id.clone()),
+            command,
+        }
+    }
+
+    pub fn dispatch(&mut self, command: Command) -> Result<CommandOutcome, CoreError> {
+        let env = self.envelope(command);
+        let eng = self.engine.clone();
+        let res = self.runtime.block_on(async move { eng.dispatch_command(env).await });
+        self.settle(&res);
+        res
+    }
+
+    /// Reports a finished command and reloads what is on screen.
+    pub fn settle(&mut self, res: &Result<CommandOutcome, CoreError>) {
+        match res {
+            Ok(_) => {
+                self.status_banner = None;
+                self.push_console(ConsoleLevel::Ok, "Command completed.");
+            }
+            Err(e) => {
+                let msg = e.user_message().to_owned();
+                self.status_banner = Some(msg.clone());
+                self.push_console(ConsoleLevel::Err, msg);
+            }
+        }
+        self.refresh_all();
+        self.refresh_organization();
+        self.refresh_home();
+    }
+
+    pub fn push_console(&mut self, level: ConsoleLevel, text: impl Into<String>) {
+        let idx = self.console_logs.len() + 1;
+        self.console_logs.push(ConsoleLineView {
+            time: format!("#{idx:02}"),
+            level,
+            text: text.into(),
+        });
+        if self.console_logs.len() > 80 {
+            let drain = self.console_logs.len() - 80;
+            self.console_logs.drain(0..drain);
+        }
+    }
+
+    pub fn add_file_attachments(&mut self, paths: Vec<std::path::PathBuf>) {
+        let mut added = 0usize;
+        for path in paths {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_owned();
+            let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let detail = format!("{} · Ready", format_byte_size(size_bytes));
+            self.composer_attachments.push(ComposerAttachment {
+                id: uuid::Uuid::new_v4().to_string(),
+                name,
+                detail,
+                path,
+                size_bytes,
+                status: FileChipStatus::Ready,
+            });
+            added += 1;
+        }
+        if added > 0 {
+            self.toast_message = Some(if added == 1 {
+                "Attached 1 file".into()
+            } else {
+                format!("Attached {added} files")
+            });
+        }
+    }
+
+    pub fn remove_attachment(&mut self, id: &str) {
+        self.composer_attachments.retain(|a| a.id != id);
+    }
+
+    pub fn toggle_shell_output(&mut self, key: String) {
+        if !self.expanded_shell_outputs.remove(&key) {
+            self.expanded_shell_outputs.insert(key);
+        }
+    }
+
+    pub fn toggle_diff_file(&mut self, key: String) {
+        if !self.collapsed_files.remove(&key) {
+            self.collapsed_files.insert(key);
+        }
+    }
+
+    pub fn set_message_feedback(&mut self, msg_id: String, up: bool) {
+        if self.message_feedback.get(&msg_id).copied() == Some(up) {
+            self.message_feedback.remove(&msg_id);
+        } else {
+            self.message_feedback.insert(msg_id, up);
+        }
+    }
+
+    pub fn toggle_console(&mut self) {
+        toggle_exclusive_panel(&mut self.console_open, &mut self.inspector_open);
+    }
+
+    pub fn toggle_inspector(&mut self) {
+        toggle_exclusive_panel(&mut self.inspector_open, &mut self.console_open);
+    }
+
+    pub fn clear_console(&mut self) {
+        self.console_logs.clear();
+    }
+
+    pub fn load_more_chat_messages(&mut self) {
+        self.chat_page_limit += CHAT_PAGE_SIZE;
+        self.refresh_all();
+    }
+
+    pub fn reset_chat_pagination(&mut self) {
+        self.chat_page_limit = CHAT_PAGE_SIZE;
+        self.chat_has_more = false;
+    }
+
+    pub fn showcase_total_turns(&self) -> usize {
+        5 + self.showcase_extra_messages.len()
+    }
+
+    pub fn load_more_showcase_turns(&mut self) {
+        self.showcase_visible_turns =
+            advance_page_window(self.showcase_visible_turns, SHOWCASE_PAGE_SIZE, self.showcase_total_turns());
+    }
+
+    pub fn show_all_showcase_turns(&mut self) {
+        self.showcase_visible_turns = self.showcase_total_turns();
+    }
+
+    pub fn send_chat_message(&mut self, text: String) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.active_page == NavPage::Home {
+            self.active_page = NavPage::Chats;
+        }
+        let target = if self.active_page == NavPage::Channels {
+            ConversationTarget::Channel {
+                channel_id: self
+                    .selected_channel_id
+                    .clone()
+                    .unwrap_or_else(|| "launch-room".into()),
+            }
+        } else {
+            ConversationTarget::Agent {
+                agent_id: self.selected_agent_id.clone(),
+                thread_id: self.selected_thread_id.clone(),
+            }
+        };
+        let drained: Vec<ComposerAttachment> = std::mem::take(&mut self.composer_attachments);
+        let context_refs: Vec<ContextRef> = drained
+            .iter()
+            .map(|a| ContextRef {
+                provider_id: "file".into(),
+                uri: a.path.display().to_string(),
+                label: a.name.clone(),
+            })
+            .collect();
+        let attachments: Vec<AttachmentRef> = drained
+            .into_iter()
+            .map(|a| AttachmentRef {
+                id: a.id,
+                name: a.name,
+                mime_type: "application/octet-stream".into(),
+                path: Some(a.path.display().to_string()),
+                size_bytes: a.size_bytes,
+            })
+            .collect();
+        let _ = self.dispatch(Command::SendMessage {
+            target,
+            text: trimmed.to_owned(),
+            attachments,
+            skill_tags: extract_skill_tags(trimmed),
+            context_refs,
+        });
+    }
+
+    pub fn refresh_cli_subscriptions(&mut self) {
+        self.cli_subscriptions = detect_cli_subscriptions();
+        self.toast_message = Some("Checked installed subscription CLIs".into());
+    }
+
+    pub fn connect_subscription_crew(&mut self, flavor: AcpFlavor) {
+        self.apply_cli_provider_to_crew(flavor);
+    }
+
+    pub fn launch_cli_login(&mut self, login_cmd: &str) {
+        #[cfg(target_os = "macos")]
+        {
+            let escaped = login_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!("tell application \"Terminal\" to do script \"{escaped}\"");
+            let res = std::process::Command::new("osascript")
+                .args(["-e", &script, "-e", "tell application \"Terminal\" to activate"])
+                .spawn();
+            match res {
+                Ok(_) => {
+                    self.toast_message = Some(format!("Opened Terminal to run `{login_cmd}`"));
+                }
+                Err(_) => {
+                    self.status_banner =
+                        Some(format!("Open your terminal and run `{login_cmd}` to sign in."));
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.toast_message = Some(format!("Run `{login_cmd}` in your terminal to sign in."));
+        }
+    }
+
+    pub fn save_api_provider(&mut self, kind: ProviderKind, model: &str, api_key: &str) {
+        let preset = provider_preset_defaults(kind);
+        let default_model = if model.trim().is_empty() {
+            preset.default_model.to_owned()
+        } else {
+            model.trim().to_owned()
+        };
+        let key_trimmed = api_key.trim();
+        let api_key_inline = if preset.secret_key.is_some() && !key_trimmed.is_empty() {
+            Some(key_trimmed.to_owned())
+        } else {
+            None
+        };
+        let provider = ProviderConfig {
+            id: preset.id.to_owned(),
+            label: preset.label.to_owned(),
+            kind,
+            base_url: preset.base_url.to_owned(),
+            default_model,
+            api_key_secret: preset.secret_key.map(str::to_owned),
+            api_key_inline,
+            enabled: true,
+        };
+        if self.dispatch(Command::UpsertProvider { provider }).is_ok() {
+            self.toast_message = Some(format!("Saved {} provider", preset.label));
+            self.cli_subscriptions = detect_cli_subscriptions();
+        }
+    }
+
+    pub fn create_sample_workflow(&mut self) {
+        let agent_id = self.selected_agent_id.clone();
+        let count = self
+            .workflows
+            .as_ref()
+            .map(|w| w.workflows.len() + 1)
+            .unwrap_or(1);
+        let wf_id = uuid::Uuid::new_v4().to_string();
+        let t_id = format!("n-trigger-{count}");
+        let a_id = format!("n-agent-{count}");
+        let o_id = format!("n-out-{count}");
+        let graph = WorkflowGraph {
+            id: wf_id,
+            name: format!("Daily Digest {count}"),
+            description: "Summarizes workspace updates and posts a concise briefing.".into(),
+            revision: 1,
+            nodes: vec![
+                WorkflowNode {
+                    id: t_id.clone(),
+                    label: "Manual Trigger".into(),
+                    kind: WorkflowNodeKind::Trigger,
+                    agent_id: None,
+                    prompt: None,
+                    condition_expr: None,
+                    config: json!({}),
+                    x: 80.0,
+                    y: 120.0,
+                },
+                WorkflowNode {
+                    id: a_id.clone(),
+                    label: "Summarize Changes".into(),
+                    kind: WorkflowNodeKind::Agent,
+                    agent_id: Some(agent_id),
+                    prompt: Some("Summarize today's highlights in three crisp bullets.".into()),
+                    condition_expr: None,
+                    config: json!({}),
+                    x: 320.0,
+                    y: 120.0,
+                },
+                WorkflowNode {
+                    id: o_id.clone(),
+                    label: "Post Summary".into(),
+                    kind: WorkflowNodeKind::Output,
+                    agent_id: None,
+                    prompt: None,
+                    condition_expr: None,
+                    config: json!({}),
+                    x: 560.0,
+                    y: 120.0,
+                },
+            ],
+            edges: vec![
+                WorkflowEdge {
+                    id: format!("e1-{count}"),
+                    from_node: t_id,
+                    to_node: a_id.clone(),
+                    branch: None,
+                },
+                WorkflowEdge {
+                    id: format!("e2-{count}"),
+                    from_node: a_id,
+                    to_node: o_id,
+                    branch: None,
+                },
+            ],
+            max_loop_iterations: 3,
+        };
+        if self
+            .dispatch(Command::SaveWorkflow {
+                graph,
+                expected_revision: None,
+            })
+            .is_ok()
+        {
+            self.toast_message = Some(format!("Saved workflow Daily Digest {count}"));
+        }
+    }
+
+    pub fn filtered_agents(&self) -> Vec<AgentStatusSummary> {
+        let q = self.sidebar_search.trim().to_lowercase();
+        let Some(ov) = &self.overview else {
+            return Vec::new();
+        };
+        ov.agents
+            .iter()
+            .filter(|a| {
+                let matches_query = q.is_empty()
+                    || a.agent.name.to_lowercase().contains(&q)
+                    || a.agent.title.to_lowercase().contains(&q)
+                    || a.agent.model_id.to_lowercase().contains(&q);
+                let matches_filter = match self.crew_filter {
+                    CrewFilter::All => true,
+                    CrewFilter::Unread => {
+                        a.pending_approvals > 0
+                            || matches!(
+                                a.phase,
+                                AgentPhase::WaitingApproval | AgentPhase::WaitingAnswer
+                            )
+                            || a.queued_count > 0
+                    }
+                };
+                matches_query && matches_filter
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn filtered_channels(&self) -> Vec<ChannelView> {
+        let q = self.sidebar_search.trim().to_lowercase();
+        let Some(ov) = &self.overview else {
+            return Vec::new();
+        };
+        ov.channels
+            .iter()
+            .filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q))
+            .cloned()
+            .collect()
+    }
+
+    pub fn needs_you_count(&self) -> u32 {
+        let Some(ov) = &self.overview else {
+            return 0;
+        };
+        let agent_needs: u32 = ov
+            .agents
+            .iter()
+            .filter(|a| {
+                a.pending_approvals > 0
+                    || matches!(
+                        a.phase,
+                        AgentPhase::WaitingApproval | AgentPhase::WaitingAnswer
+                    )
+            })
+            .count() as u32;
+        agent_needs + ov.scout_today_count
+    }
+
+    pub fn toggle_reasoning(&mut self, block_key: String) {
+        if !self.expanded_reasoning.remove(&block_key) {
+            self.expanded_reasoning.insert(block_key);
+        }
+    }
+
+    pub fn create_sample_http_tool(&mut self, name: &str, url: &str) {
+        if name.trim().is_empty() || url.trim().is_empty() {
+            self.status_banner = Some("Enter both a tool name and an endpoint URL.".into());
+            return;
+        }
+        let _ = self.dispatch(Command::UpsertCustomTool {
+            manifest: CustomToolManifest {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: name.trim().to_owned(),
+                description: format!("Declarative HTTP tool calling {url}"),
+                kind: CustomToolKind::Http,
+                input_schema: json!({"type":"object","properties":{"query":{"type":"string"}}}),
+                read_only: true,
+                destructive: false,
+                method: Some("GET".into()),
+                url_template: Some(url.trim().to_owned()),
+                headers: HashMap::new(),
+                body_template: None,
+                output_pointer: None,
+                wasm_path: None,
+                wasm_export: None,
+                command: None,
+                args: vec![],
+                enabled: true,
+            },
+        });
+        self.toast_message = Some(format!("Added tool {}", name.trim()));
+    }
+
+    pub fn create_mcp_grant(&mut self, client_name: &str) {
+        if let Ok(out) = self.dispatch(Command::UpsertMcpServerGrant {
+            grant: IncomingMcpGrant {
+                id: uuid::Uuid::new_v4().to_string(),
+                client_name: client_name.to_owned(),
+                token_hash: None,
+                preset: McpGrantPreset::RequestWork,
+                allowed_agent_ids: vec![self.selected_agent_id.clone()],
+                allowed_workflow_ids: vec![],
+                daily_call_limit: 200,
+                calls_used_today: 0,
+                revoked: false,
+                created_at_ms: 0,
+            },
+        }) {
+            if let CommandResult::ExportedJson { payload } = out.result {
+                self.last_mcp_grant_token = payload
+                    .get("token")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                self.toast_message = Some("Created MCP bearer token".into());
+            }
+        }
+    }
+
+    pub fn selected_agent(&self) -> Option<&AgentStatusSummary> {
+        self.overview
+            .as_ref()?
+            .agents
+            .iter()
+            .find(|a| a.agent.id == self.selected_agent_id)
+    }
+
+    pub fn selected_crew_id(&self) -> CrewId {
+        self.selected_agent()
+            .map(|a| CrewId::from_agent(&a.agent.id, &a.agent.avatar_seed))
+            .unwrap_or(CrewId::Nomi)
+    }
+
+    pub fn selected_agent_look(&self) -> (AgentShapeName, AgentTone) {
+        self.selected_agent()
+            .map(|a| resolve_agent_look(&a.agent.id, &a.agent.avatar_seed))
+            .unwrap_or((AgentShapeName::Cookie9, AgentTone::Glow))
+    }
+}
+
+fn toggle_exclusive_panel(target: &mut bool, other: &mut bool) {
+    let next = !*target;
+    *target = next;
+    if next {
+        *other = false;
+    }
+}
+
+fn advance_page_window(current: usize, page_size: usize, total: usize) -> usize {
+    current.saturating_add(page_size).min(total)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub base_url: &'static str,
+    pub default_model: &'static str,
+    pub secret_key: Option<&'static str>,
+}
+
+pub fn provider_preset_defaults(kind: ProviderKind) -> ProviderPreset {
+    match kind {
+        ProviderKind::Anthropic => ProviderPreset {
+            id: "anthropic",
+            label: "Anthropic",
+            base_url: "https://api.anthropic.com",
+            default_model: "claude-sonnet-4-20250514",
+            secret_key: Some("ANTHROPIC_API_KEY"),
+        },
+        ProviderKind::Gemini => ProviderPreset {
+            id: "gemini",
+            label: "Google Gemini",
+            base_url: "https://generativelanguage.googleapis.com",
+            default_model: "gemini-2.5-pro",
+            secret_key: Some("GEMINI_API_KEY"),
+        },
+        ProviderKind::OpenRouter => ProviderPreset {
+            id: "openrouter",
+            label: "OpenRouter",
+            base_url: "https://openrouter.ai/api/v1",
+            default_model: "anthropic/claude-sonnet-4",
+            secret_key: Some("OPENROUTER_API_KEY"),
+        },
+        ProviderKind::DeepSeek => ProviderPreset {
+            id: "deepseek",
+            label: "DeepSeek",
+            base_url: "https://api.deepseek.com/v1",
+            default_model: "deepseek-chat",
+            secret_key: Some("DEEPSEEK_API_KEY"),
+        },
+        ProviderKind::Ollama => ProviderPreset {
+            id: "ollama",
+            label: "Ollama (Local)",
+            base_url: "http://127.0.0.1:11434/v1",
+            default_model: "llama3.2",
+            secret_key: None,
+        },
+        _ => ProviderPreset {
+            id: "openai",
+            label: "OpenAI",
+            base_url: "https://api.openai.com/v1",
+            default_model: "gpt-4.1",
+            secret_key: Some("OPENAI_API_KEY"),
+        },
+    }
+}
+
+fn format_byte_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn subscription_crew_defaults(
+    flavor: AcpFlavor,
+) -> (&'static str, &'static str, AgentShapeName, AgentTone) {
+    match flavor {
+        AcpFlavor::ClaudeCode => (
+            "Claude",
+            "Claude subscription via official CLI",
+            AgentShapeName::Sunny8,
+            AgentTone::Ember,
+        ),
+        AcpFlavor::Codex => (
+            "Codex",
+            "ChatGPT / Codex subscription via official CLI",
+            AgentShapeName::Cookie9,
+            AgentTone::Glow,
+        ),
+        AcpFlavor::GeminiCli => (
+            "Gemini",
+            "Google Gemini subscription via official CLI",
+            AgentShapeName::Clover4,
+            AgentTone::Sky,
+        ),
+        AcpFlavor::OpenCode => (
+            "OpenCode",
+            "OpenCode CLI workspace crew",
+            AgentShapeName::Cookie6,
+            AgentTone::Tide,
+        ),
+        AcpFlavor::Grok => (
+            "Grok Build",
+            "xAI Grok Build autonomous coding CLI",
+            AgentShapeName::Pill,
+            AgentTone::Slate,
+        ),
+        AcpFlavor::Antigravity => (
+            "Antigravity",
+            "Google Antigravity agentic CLI",
+            AgentShapeName::Burst16,
+            AgentTone::Sky,
+        ),
+        AcpFlavor::Muse => (
+            "Muse",
+            "Muse coding agent CLI",
+            AgentShapeName::Flower5,
+            AgentTone::Bloom,
+        ),
+        AcpFlavor::Pi => (
+            "Pi",
+            "Pi coding agent CLI",
+            AgentShapeName::Pentagon,
+            AgentTone::Citrus,
+        ),
+        _ => (
+            "External CLI",
+            "External ACP CLI crew",
+            AgentShapeName::Wave10,
+            AgentTone::Slate,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_side_panels_are_mutually_exclusive_and_toggle_closed() {
+        let mut console_open = false;
+        let mut inspector_open = false;
+
+        toggle_exclusive_panel(&mut console_open, &mut inspector_open);
+        assert!(console_open);
+        assert!(!inspector_open);
+
+        toggle_exclusive_panel(&mut inspector_open, &mut console_open);
+        assert!(!console_open);
+        assert!(inspector_open);
+
+        toggle_exclusive_panel(&mut inspector_open, &mut console_open);
+        assert!(!console_open);
+        assert!(!inspector_open);
+    }
+
+    #[test]
+    fn pagination_window_advances_and_clamps_to_total() {
+        assert_eq!(advance_page_window(2, 2, 5), 4);
+        assert_eq!(advance_page_window(4, 2, 5), 5);
+        assert_eq!(advance_page_window(5, 2, 5), 5);
+        assert_eq!(advance_page_window(20, 20, 35), 35);
+    }
+
+    #[test]
+    fn provider_and_subscription_presets_cover_major_vendors() {
+        let anth = provider_preset_defaults(ProviderKind::Anthropic);
+        assert_eq!(anth.secret_key, Some("ANTHROPIC_API_KEY"));
+        let gem = provider_preset_defaults(ProviderKind::Gemini);
+        assert_eq!(gem.secret_key, Some("GEMINI_API_KEY"));
+        let ollama = provider_preset_defaults(ProviderKind::Ollama);
+        assert!(ollama.secret_key.is_none());
+
+        assert_eq!(subscription_crew_defaults(AcpFlavor::ClaudeCode).0, "Claude");
+        assert_eq!(subscription_crew_defaults(AcpFlavor::Codex).0, "Codex");
+        assert_eq!(subscription_crew_defaults(AcpFlavor::GeminiCli).0, "Gemini");
+    }
+
+    #[test]
+    fn boot_seeds_starter_agents_channels_and_snapshots() {
+        let state = DesktopAppState::boot_for_test();
+        let overview = state.overview.as_ref().expect("overview snapshot");
+        assert_eq!(overview.agents.len(), 3);
+        assert_eq!(overview.channels.len(), 1);
+        assert!(state.conversation.is_some());
+        assert!(state.scout.is_some());
+        assert!(state.workflows.is_some());
+        assert!(state.plugins.is_some());
+        assert!(state.memory.is_some());
+        assert!(state.host_status.is_some());
+        assert_eq!(state.selected_agent_id, "atlas");
+        assert_eq!(state.selected_crew_id(), CrewId::Nomi);
+    }
+
+    #[test]
+    fn profile_and_language_persist_across_restarts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let mut state = DesktopAppState::boot_for_test_at(dir.path());
+            assert!(!state.profile.is_ready());
+            assert_eq!(state.profile.locale, Locale::En);
+            assert!(state.profile.save("Budi Santoso", 7));
+            state.profile.toggle_locale();
+            state.persist_profile();
+            state.persist_locale();
+        }
+        let state = DesktopAppState::boot_for_test_at(dir.path());
+        assert!(state.profile.is_ready());
+        assert_eq!(state.profile.locale, Locale::Id);
+        let profile = state.profile.profile.as_ref().unwrap();
+        assert_eq!(profile.display_name, "Budi Santoso");
+        assert_eq!(profile.created_at_ms, 7);
+    }
+
+    #[test]
+    fn an_older_sign_in_opens_the_app_and_its_email_is_erased() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let state = DesktopAppState::boot_for_test_at(dir.path());
+            let old = r#"{"email":"budi@example.com","display_name":"Budi","initials":"BU","provider":"EmailOtp","authenticated_at_ms":9}"#;
+            state.engine.storage.set_meta(PROFILE_META_KEY, old).unwrap();
+        }
+        let state = DesktopAppState::boot_for_test_at(dir.path());
+        assert!(state.profile.is_ready());
+        let saved = state.engine.storage.get_meta(PROFILE_META_KEY).unwrap().unwrap();
+        assert!(saved.contains("Budi") && !saved.contains("example.com"), "{saved}");
+    }
+
+    #[test]
+    fn filtered_agents_and_channels_respect_search_and_unread_filter() {
+        let mut state = DesktopAppState::boot_for_test();
+        assert_eq!(state.filtered_agents().len(), 3);
+        assert_eq!(state.filtered_channels().len(), 1);
+
+        state.sidebar_search = "forge".into();
+        let hits = state.filtered_agents();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].agent.id, "forge");
+        assert!(state.filtered_channels().is_empty());
+
+        state.sidebar_search = "launch".into();
+        assert_eq!(state.filtered_channels().len(), 1);
+
+        state.sidebar_search.clear();
+        state.crew_filter = CrewFilter::Unread;
+        assert!(state.filtered_agents().is_empty());
+        assert_eq!(state.needs_you_count(), 0);
+    }
+
+    #[test]
+    fn create_sample_workflow_saves_dag_and_sets_toast() {
+        let mut state = DesktopAppState::boot_for_test();
+        let before = state
+            .workflows
+            .as_ref()
+            .map(|w| w.workflows.len())
+            .unwrap_or(0);
+        state.create_sample_workflow();
+        let after = state
+            .workflows
+            .as_ref()
+            .map(|w| w.workflows.len())
+            .unwrap_or(0);
+        assert_eq!(after, before + 1);
+        assert!(state
+            .toast_message
+            .as_deref()
+            .unwrap()
+            .contains("Daily Digest"));
+    }
+
+    #[test]
+    fn create_sample_http_tool_validates_inputs_and_registers_tool() {
+        let mut state = DesktopAppState::boot_for_test();
+        state.create_sample_http_tool("", "https://example.com");
+        assert!(state.status_banner.is_some());
+
+        let before = state
+            .plugins
+            .as_ref()
+            .map(|p| p.custom_tools.len())
+            .unwrap_or(0);
+        state.create_sample_http_tool("fetch_ip", "https://api.example.com/ip?q={query}");
+        let after = state
+            .plugins
+            .as_ref()
+            .map(|p| p.custom_tools.len())
+            .unwrap_or(0);
+        assert_eq!(after, before + 1);
+        assert_eq!(state.toast_message.as_deref(), Some("Added tool fetch_ip"));
+    }
+
+    #[test]
+    fn create_mcp_grant_issues_bearer_token() {
+        let mut state = DesktopAppState::boot_for_test();
+        assert!(state.last_mcp_grant_token.is_none());
+        state.create_mcp_grant("Test Client");
+        assert!(state.last_mcp_grant_token.as_ref().is_some_and(|t| !t.is_empty()));
+        assert_eq!(
+            state.toast_message.as_deref(),
+            Some("Created MCP bearer token")
+        );
+    }
+
+    #[test]
+    fn toggle_reasoning_and_active_conversation_id_switch_cleanly() {
+        let mut state = DesktopAppState::boot_for_test();
+        state.toggle_reasoning("msg-1:0".into());
+        assert!(state.expanded_reasoning.contains("msg-1:0"));
+        state.toggle_reasoning("msg-1:0".into());
+        assert!(!state.expanded_reasoning.contains("msg-1:0"));
+
+        state.active_page = NavPage::Chats;
+        assert_eq!(state.active_conversation_id(), "atlas");
+        state.active_page = NavPage::Channels;
+        assert_eq!(state.active_conversation_id(), "launch-room");
+    }
+
+    #[test]
+    fn send_chat_message_ignores_blank_and_transitions_home_to_chats() {
+        let mut state = DesktopAppState::boot_for_test();
+        assert_eq!(state.active_page, NavPage::Home);
+
+        state.send_chat_message("   \n\t ".into());
+        assert_eq!(state.active_page, NavPage::Home);
+
+        state.send_chat_message("Hello Atlas".into());
+        assert_eq!(state.active_page, NavPage::Chats);
+        let conv = state.conversation.as_ref().expect("conversation snapshot");
+        assert!(conv.messages.iter().any(|m| m.text == "Hello Atlas"));
+    }
+
+    #[test]
+    fn permissions_onboarding_persists_across_restart_and_can_reopen() {
+        let dir = std::env::temp_dir()
+            .join(format!("nomibot-perms-persist-{}", uuid::Uuid::new_v4()));
+        {
+            let mut state = DesktopAppState::boot_for_test_at(&dir);
+            assert!(!state.permissions.completed);
+            state.complete_permissions_onboarding();
+            assert!(state.permissions.completed);
+        }
+        {
+            let mut reopened = DesktopAppState::boot_for_test_at(&dir);
+            assert!(reopened.permissions.completed);
+            reopened.reopen_permissions_screen();
+            assert!(!reopened.permissions.completed);
+            assert!(reopened.permissions_reopened_from_app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_setup_onboarding_can_connect_or_skip_and_persists_across_restart() {
+        let dir = std::env::temp_dir()
+            .join(format!("nomibot-agent-setup-{}", uuid::Uuid::new_v4()));
+        {
+            let mut state = DesktopAppState::boot_for_test_at(&dir);
+            assert!(!state.agent_setup_completed);
+            state.skip_agent_setup();
+            assert!(state.agent_setup_completed);
+        }
+        {
+            let mut reopened = DesktopAppState::boot_for_test_at(&dir);
+            assert!(reopened.agent_setup_completed);
+            reopened.reopen_agent_setup_screen();
+            assert!(!reopened.agent_setup_completed);
+            assert!(reopened.agent_setup_reopened_from_app);
+
+            reopened.complete_agent_setup_with_provider(AcpFlavor::Antigravity);
+            assert!(reopened.agent_setup_completed);
+            assert!(!reopened.agent_setup_reopened_from_app);
+            assert_eq!(reopened.default_cli_flavor, Some(AcpFlavor::Antigravity));
+            assert_eq!(reopened.active_page, NavPage::Chats);
+            let agents = &reopened.overview.as_ref().expect("overview").agents;
+            assert!(!agents.is_empty());
+            for a in agents {
+                assert_eq!(a.agent.runtime_kind, AgentRuntimeKind::AcpCli);
+                assert_eq!(a.agent.acp_flavor, Some(AcpFlavor::Antigravity));
+            }
+
+            let first_id = agents[0].agent.id.clone();
+            reopened.set_agent_provider(&first_id, Some(AcpFlavor::ClaudeCode));
+            let updated_first = reopened
+                .overview
+                .as_ref()
+                .unwrap()
+                .agents
+                .iter()
+                .find(|a| a.agent.id == first_id)
+                .unwrap();
+            assert_eq!(updated_first.agent.acp_flavor, Some(AcpFlavor::ClaudeCode));
+        }
+        {
+            let after_restart = DesktopAppState::boot_for_test_at(&dir);
+            assert_eq!(
+                after_restart.default_cli_flavor,
+                Some(AcpFlavor::Antigravity)
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_antigravity_auth_code_is_removed_on_boot() {
+        let dir = std::env::temp_dir()
+            .join(format!("nomibot-agy-legacy-code-{}", uuid::Uuid::new_v4()));
+        {
+            let state = DesktopAppState::boot_for_test_at(&dir);
+            state
+                .engine
+                .storage
+                .set_meta(
+                    LEGACY_ANTIGRAVITY_AUTH_CODE_META_KEY,
+                    "legacy-fixture-code",
+                )
+                .expect("store legacy fixture");
+        }
+
+        let reopened = DesktopAppState::boot_for_test_at(&dir);
+        assert!(reopened
+            .engine
+            .storage
+            .get_meta(LEGACY_ANTIGRAVITY_AUTH_CODE_META_KEY)
+            .expect("read removed value")
+            .is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_picker_updates_selected_or_all_crew_and_tracks_fetch_state() {
+        let mut state = DesktopAppState::boot_for_test();
+        state.open_model_picker();
+        assert!(state.model_picker_open);
+        state.model_picker_cache.insert(
+            ModelPickerProvider::Cli(AcpFlavor::Antigravity),
+            ModelFetchState::Loaded(vec![DiscoveredModel {
+                id: "gemini-4-neon-high".into(),
+                label: "Gemini Neon (High)".into(),
+            }]),
+        );
+
+        state.apply_model_picker_selection(
+            ModelPickerProvider::Cli(AcpFlavor::Antigravity),
+            "gemini-4-neon-high",
+            false,
+        );
+        assert!(!state.model_picker_open);
+        let selected = state.selected_agent().expect("selected agent");
+        assert_eq!(selected.agent.runtime_kind, AgentRuntimeKind::AcpCli);
+        assert_eq!(selected.agent.acp_flavor, Some(AcpFlavor::Antigravity));
+        assert_eq!(selected.agent.model_id, "gemini-4-neon-high");
+
+        state.apply_model_picker_selection(
+            ModelPickerProvider::Cli(AcpFlavor::ClaudeCode),
+            "claude-opus-5-5-high",
+            true,
+        );
+        let agents = &state.overview.as_ref().expect("overview").agents;
+        for a in agents {
+            assert_eq!(a.agent.runtime_kind, AgentRuntimeKind::AcpCli);
+            assert_eq!(a.agent.acp_flavor, Some(AcpFlavor::ClaudeCode));
+            assert_eq!(a.agent.model_id, "claude-opus-5-5-high");
+        }
+    }
+
+    #[test]
+    fn model_picker_retries_errors_but_deduplicates_active_or_cached_fetches() {
+        let mut state = DesktopAppState::boot_for_test();
+        let provider = ModelPickerProvider::Api(ProviderKind::OpenAiCompatible);
+        state.model_picker_cache.insert(
+            provider,
+            ModelFetchState::Error("temporary failure".to_owned()),
+        );
+        assert!(state.should_fetch_model_catalog(provider, false));
+
+        state
+            .model_picker_cache
+            .insert(provider, ModelFetchState::Loading);
+        assert!(!state.should_fetch_model_catalog(provider, false));
+        assert!(state.should_fetch_model_catalog(provider, true));
+
+        state
+            .model_picker_cache
+            .insert(provider, ModelFetchState::Loaded(Vec::new()));
+        assert!(!state.should_fetch_model_catalog(provider, false));
+    }
+
+    #[test]
+    fn settings_open_on_the_tab_that_was_asked_for() {
+        let mut state = DesktopAppState::boot_for_test();
+        state.open_workspace_hub(WorkspaceHubTab::Plugins);
+        assert_eq!(state.active_page, NavPage::WorkspaceHub);
+        assert_eq!(state.workspace_hub_tab, WorkspaceHubTab::Plugins);
+    }
+}

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sign_in">Masuk</string>
+    <string name="create_account">Buat akun</string>
+    <string name="create_text">Kami akan mengirim kode ke emailmu untuk memastikan alamatnya benar.</string>
+    <string name="check_email">Periksa emailmu</string>
+    <string name="new_password_title">Buat kata sandi baru</string>
+    <string name="code_sent_to">Kami mengirim kode ke %1$s. Kode berlaku 10 menit.</string>
+    <string name="email">Email</string>
+    <string name="code">Kode</string>
+    <string name="name">Namamu</string>
+    <string name="password">Kata sandi</string>
+    <string name="password_optional">Kata sandi (opsional)</string>
+    <string name="new_password">Kata sandi baru</string>
+    <string name="password_hint">Minimal 10 karakter.</string>
+    <string name="send_code">Kirim kode</string>
+    <string name="save_password">Simpan dan masuk</string>
+    <string name="google">Lanjutkan dengan Google</string>
+    <string name="cancel">Batal</string>
+    <string name="email_code">Kirim kode ke emailku</string>
+    <string name="forgot_password">Lupa kata sandi?</string>
+    <string name="new_code">Kirim kode baru</string>
+    <string name="new_code_in">Kode baru dalam %1$d dtk</string>
+    <string name="other_email">Pakai email lain</string>
+    <string name="have_account">Saya sudah punya akun</string>
+</resources>

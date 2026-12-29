@@ -1,0 +1,45 @@
+[package]
+name = "foundation-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "foundation_sdk"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+default = []
+devtools = ["foundation-engine/devtools"]
+
+[dependencies]
+foundation-client-agents.workspace = true
+foundation-client-approvals.workspace = true
+foundation-client-channels.workspace = true
+foundation-client-deliverables.workspace = true
+foundation-client-files.workspace = true
+foundation-client-messages.workspace = true
+foundation-client-plugins.workspace = true
+foundation-client-projects.workspace = true
+foundation-client-scout.workspace = true
+foundation-client-tasks.workspace = true
+foundation-client-threads.workspace = true
+foundation-engine.workspace = true
+foundation-proto.workspace = true
+prost.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uniffi.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+foundation-test-support.workspace = true
+futures.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+rustls.workspace = true
+serde_json.workspace = true

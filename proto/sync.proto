@@ -1,0 +1,109 @@
+// generate: kotlin
+syntax = "proto3";
+
+package foundation.sync.v1;
+
+option java_package = "app.foundation.proto.sync";
+
+// Answered on the device by the client SDK. The server doesn't have this service.
+service Sync {
+  // Can be watched.
+  rpc Status(StatusRequest) returns (SyncStatus);
+  // Can be watched.
+  rpc Problems(ProblemsRequest) returns (ProblemList);
+  // Forgets a problem, once the person has seen it or saved their text elsewhere.
+  rpc Dismiss(DismissRequest) returns (Done);
+  // The workspace this person is looking at. Their own until they choose another.
+  // Can be watched.
+  rpc Here(HereRequest) returns (Place);
+  rpc Choose(ChooseRequest) returns (Place);
+}
+
+message StatusRequest {}
+
+message SyncStatus {
+  bool signed_in = 1;
+  // Live updates are arriving.
+  bool online = 2;
+  // Commands that still have to be sent.
+  int32 unsent = 3;
+  int32 problems = 4;
+}
+
+message ProblemsRequest {}
+
+// Something done on this device that the server refused.
+message Problem {
+  int64 id = 1;
+  string feature = 2;
+  string workspace_id = 3;
+  string entity_id = 4;
+  // Why, such as version_conflict or deleted. Never show it as it is.
+  string key = 5;
+  // The record as this person left it, so the app can offer to save it as a new one.
+  bytes record = 6;
+}
+
+message ProblemList {
+  repeated Problem items = 1;
+}
+
+message DismissRequest {
+  int64 id = 1;
+}
+
+message Done {}
+
+message HereRequest {}
+
+message ChooseRequest {
+  string workspace_id = 1;
+}
+
+message Place {
+  // Empty until the workspaces are known.
+  string workspace_id = 1;
+}
+
+// What the SDK tells the app. The app never has to ask whether something changed.
+message Event {
+  reserved 1;
+  oneof kind {
+    SyncStatus status = 2;
+    CommandUpdate command = 3;
+    WatchUpdate watch = 4;
+  }
+}
+
+enum CommandState {
+  COMMAND_STATE_UNSPECIFIED = 0;
+  // Kept on this device, and sent when possible. Another update follows, maybe after a restart.
+  COMMAND_STATE_SAVED = 1;
+  // Nothing more will come.
+  COMMAND_STATE_DONE = 2;
+  COMMAND_STATE_REFUSED = 3;
+}
+
+message CommandUpdate {
+  // The id the app sent it with.
+  string id = 1;
+  CommandState state = 2;
+  // What the method returns, encoded. Not when it was refused.
+  bytes answer = 3;
+  Refusal refusal = 4;
+}
+
+// The answer of a read, now and after every change.
+message WatchUpdate {
+  // The id the app gave the watch.
+  string id = 1;
+  bytes answer = 2;
+  // Why there is no answer yet. It keeps trying.
+  Refusal refusal = 3;
+}
+
+message Refusal {
+  // Such as offline. Never show it as it is.
+  string key = 1;
+  map<string, string> details = 2;
+}

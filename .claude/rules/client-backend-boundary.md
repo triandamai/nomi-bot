@@ -1,0 +1,1 @@
+../../plugins/foundation/rules/client-backend-boundary.md

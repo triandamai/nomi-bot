@@ -1,0 +1,24 @@
+[package]
+name = "foundation-client-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+foundation-engine.workspace = true
+foundation-proto.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+futures.workspace = true
+image.workspace = true
+md-5.workspace = true
+prost.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

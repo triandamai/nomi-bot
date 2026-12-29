@@ -1,0 +1,64 @@
+name: Backend
+
+on:
+  pull_request:
+    paths: ['backend/**', 'proto/gen/rust/**', 'runtime/crates/nomibot-core/**', 'infra/**', 'scripts/smoke.mjs', '.github/workflows/backend.yml']
+  push:
+    branches: [main, 'staging/**', 'release/**']
+    paths: ['backend/**', 'proto/gen/rust/**', 'runtime/crates/nomibot-core/**', 'infra/**', 'scripts/smoke.mjs', '.github/workflows/backend.yml']
+  # Also part of every release.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  test:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+      - name: Start Postgres, Redis, the broker, storage and the test mailbox
+        run: docker compose -f ../infra/compose.yml up -d --wait
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Try the running server
+        run: |
+          npm ci --prefix ../proto --silent
+          cp .env.example .env
+          cargo build --locked --bin foundation-server
+          ./target/debug/foundation-server &
+          curl --silent --fail --retry 30 --retry-delay 1 --retry-all-errors localhost:8090/healthz
+          node --no-warnings --experimental-transform-types ../scripts/smoke.mjs
+
+  image:
+    name: Backend image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          file: backend/Dockerfile
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

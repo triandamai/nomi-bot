@@ -1,0 +1,1 @@
+../../plugins/foundation/rules/final-visual-gate.md

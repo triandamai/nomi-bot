@@ -1,0 +1,3 @@
+# Whatever a token doesn't allow is refused. The image's own rules end in "allow all".
+disconnect_if_pub_rejected = true
+rules = [["deny", "all"]]

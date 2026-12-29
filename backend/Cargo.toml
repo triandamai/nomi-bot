@@ -1,0 +1,75 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "features/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+foundation-admin = { path = "features/admin" }
+foundation-agents = { path = "features/agents" }
+foundation-approvals = { path = "features/approvals" }
+foundation-auth = { path = "crates/auth" }
+foundation-channels = { path = "features/channels" }
+foundation-core = { path = "crates/core" }
+foundation-deliverables = { path = "features/deliverables" }
+foundation-files = { path = "features/files" }
+foundation-mail = { path = "crates/mail" }
+foundation-messages = { path = "features/messages" }
+foundation-plugins = { path = "features/plugins" }
+foundation-projects = { path = "features/projects" }
+foundation-proto = { path = "../proto/gen/rust" }
+foundation-realtime = { path = "crates/realtime" }
+foundation-runtimes = { path = "features/runtimes" }
+foundation-scout = { path = "features/scout" }
+foundation-server = { path = "crates/server" }
+foundation-storage = { path = "crates/storage" }
+foundation-tasks = { path = "features/tasks" }
+foundation-test-support = { path = "crates/test-support" }
+foundation-threads = { path = "features/threads" }
+foundation-workspaces = { path = "features/workspaces" }
+nomibot-core = { path = "../runtime/crates/nomibot-core" }
+
+anyhow = "1"
+argon2 = "0.6"
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.22"
+dotenvy = "0.15"
+futures = "0.3"
+hex = "0.4"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "ring", "smtp-transport", "tokio1", "tokio1-rustls", "webpki-roots"] }
+md-5 = "0.11"
+prost = "0.14"
+rand = "0.10"
+redis = { version = "1.8", features = ["connection-manager", "script", "tokio-comp"] }
+# TLS as everywhere else: rustls with ring and Mozilla's roots.
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls-no-provider"] }
+rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider", "websocket"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Only signs. Requests go through our own client.
+rusty-s3 = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-ring", "uuid"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["catch-panic"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+url = "2"
+uuid = { version = "1", features = ["serde", "v7"] }
+webpki-roots = "1"
+
+# Password hashing is far too slow without optimisation, which would make the tests crawl.
+[profile.dev.package."*"]
+opt-level = 2

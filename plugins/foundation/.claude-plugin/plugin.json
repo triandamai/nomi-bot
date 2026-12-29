@@ -1,0 +1,6 @@
+{
+  "name": "foundation",
+  "description": "Design taste, testing discipline and shipping flow for Rust, Compose Multiplatform and Svelte products.",
+  "version": "0.1.0",
+  "author": { "name": "Trian" }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "foundation",
+  "description": "Rules and skills shared by projects built on Foundation.",
+  "owner": { "name": "Trian" },
+  "plugins": [
+    {
+      "name": "foundation",
+      "description": "Design taste, testing discipline and shipping flow for Rust, Compose Multiplatform and Svelte products.",
+      "source": "./plugins/foundation"
+    }
+  ]
+}

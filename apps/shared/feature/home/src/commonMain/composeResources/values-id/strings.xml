@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_title">Beranda</string>
+    <string name="home_approvals">Menunggu persetujuan</string>
+    <string name="home_allow">Izinkan</string>
+    <string name="home_deny">Tolak</string>
+    <string name="home_projects">Proyek</string>
+    <string name="home_crew">Tim</string>
+    <string name="home_empty_title">Semua beres</string>
+    <string name="home_empty_text">Tidak ada persetujuan atau tugas aktif saat ini.</string>
+    <string name="home_open_projects">Buka Proyek</string>
+    <string name="home_open_crew">Buka Tim</string>
+</resources>

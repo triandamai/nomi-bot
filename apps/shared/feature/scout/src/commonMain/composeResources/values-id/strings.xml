@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scout_title">Scout</string>
+    <string name="scout_follow_ups">Tindak lanjut</string>
+    <string name="scout_routines">Rutinitas</string>
+    <string name="scout_done">Selesai</string>
+    <string name="scout_dismiss">Tutup</string>
+    <string name="scout_run">Jalankan</string>
+    <string name="scout_empty_title">Tidak ada antrean</string>
+    <string name="scout_empty_text">Tindak lanjut dan rutinitas dari tim muncul di sini.</string>
+</resources>

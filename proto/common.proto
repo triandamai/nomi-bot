@@ -1,0 +1,13 @@
+// generate: kotlin, typescript
+syntax = "proto3";
+
+package foundation.common.v1;
+
+option java_package = "app.foundation.proto.common";
+
+// What the server answers when a request fails. The key is stable and never shown on screen;
+// the clients turn it into plain words.
+message ErrorBody {
+  string key = 1;
+  map<string, string> details = 2;
+}
