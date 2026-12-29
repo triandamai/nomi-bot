@@ -26,12 +26,7 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
-import app.foundation.app.resources.Res
-import app.foundation.app.resources.crew
-import app.foundation.app.resources.home
-import app.foundation.app.resources.projects
-import app.foundation.app.resources.scout
-import app.foundation.app.resources.settings
+import app.foundation.app.resources.*
 import app.foundation.designsystem.Icons
 import app.foundation.designsystem.Motion
 import app.foundation.designsystem.Tab
