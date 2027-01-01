@@ -63,6 +63,7 @@ fn shortcuts_move_between_pages_without_a_click(cx: &mut TestAppContext) {
         ("secondary-3", NavPage::Chats),
         ("secondary-4", NavPage::Discover),
         ("secondary-5", NavPage::Threads),
+        ("secondary-6", NavPage::Workflows),
         ("secondary-,", NavPage::WorkspaceHub),
         ("secondary-1", NavPage::Home),
     ] {
@@ -647,4 +648,53 @@ fn enter_in_the_message_box_asks_for_work(cx: &mut TestAppContext) {
         assert_eq!(last.plan.description, "Add a slide");
         assert_eq!(app.project_input.read(cx).value(), "");
     });
+}
+
+#[gpui::test]
+fn a_workflow_is_written_saved_and_run(cx: &mut TestAppContext) {
+    fn click(cx: &mut VisualTestContext, name: &'static str) {
+        let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}")).center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+    }
+    let (app, cx) = open_ready(cx);
+    cx.simulate_keystrokes("secondary-6");
+    cx.run_until_parked();
+    click(cx, "new-workflow");
+    cx.simulate_input("Monday email");
+    app.update_in(cx, |app, window, cx| {
+        app.workflow_step_inputs[0].update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.simulate_input("Read the sales file");
+    click(cx, "add-step");
+    cx.simulate_input("Write a summary");
+    click(cx, "save-workflow");
+    app.read_with(cx, |app, _| {
+        let flow = app.state.workflow_details().unwrap();
+        assert_eq!(flow.name, "Monday email");
+        let steps: Vec<_> = flow.steps.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(steps, ["Read the sales file", "Write a summary"]);
+    });
+    let card = cx.debug_bounds("workflow-card").unwrap();
+    assert!(card.size.width == px(360.0) && card.size.height > px(150.0), "{card:?}");
+
+    click(cx, "run-workflow");
+    for _ in 0..200 {
+        app.update(cx, |app, _| app.state.drain_streams());
+        if app.read_with(cx, |app, _| !app.state.flows.runs.is_empty()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the workflow never started");
+}
+
+#[gpui::test]
+fn every_place_fits_on_one_line_in_the_menu(cx: &mut TestAppContext) {
+    let (_, cx) = open_ready(cx);
+    let home = cx.debug_bounds("place-Home").unwrap().size.height;
+    for name in ["place-Threads", "place-Studio", "place-Workflows", "place-Discover"] {
+        let height = cx.debug_bounds(name).unwrap().size.height;
+        assert!(height < home + px(2.0), "{name}: {height}, not {home}");
+    }
 }

@@ -18,6 +18,6 @@ The owner's design has nine places: Home, Threads, Studio, Library, Workflows, C
 
 ## Consequences
 
-- Library, Workflows, and Usage are still to come. Workflows stays in Settings until then.
+- Library and Usage are still to come. Workflows followed with ADR 0031, as shortcut 6.
 - The list has the latest 100 chats. Older ones are with their crew member on the Crew page.
 - In the code, commands and data keep the name project. Only the words people read changed.

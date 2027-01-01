@@ -29,6 +29,8 @@ impl Clock for SystemClock {
 pub trait ScoutAgentPort: Send + Sync {
     async fn run_prompt(&self, agent_id: &str, prompt: &str, quiet: bool) -> Result<String, String>;
     fn emit_alert(&self, item_id: &str, title: &str, agent_id: &str);
+    /// A workflow run moved on.
+    fn workflow_changed(&self, _run: &WorkflowRunView) {}
 }
 
 #[derive(Default)]
@@ -327,9 +329,23 @@ pub async fn run_workflow(
         .find(|n| n.kind == WorkflowNodeKind::Trigger)
         .or_else(|| graph.nodes.first())
         .map(|n| n.id.clone());
-    let run_id = uuid::Uuid::new_v4().to_string();
-    let started_at_ms = clock.now_ms();
-    walk_workflow(storage, clock, port, graph, input, start, run_id, started_at_ms).await
+    validate_workflow_graph(graph)?;
+    let run = WorkflowRunView {
+        id: uuid::Uuid::new_v4().to_string(),
+        workflow_id: graph.id.clone(),
+        status: "running".into(),
+        current_node: start.clone(),
+        output: Some(input),
+        started_at_ms: clock.now_ms(),
+        finished_at_ms: None,
+    };
+    if !storage.start_workflow_run(&run)? {
+        return Err(CoreError::conflict(
+            "This workflow is already running. Wait for it to finish, or stop it.",
+            None,
+        ));
+    }
+    walk_workflow(storage, clock, port, graph, run, start).await
 }
 
 /// Continues a run that stopped at an approval step, or ends it when the person declined.
@@ -355,25 +371,26 @@ pub async fn resume_workflow(
         .iter()
         .find(|e| Some(&e.from_node) == run.current_node.as_ref() && e.branch.is_none())
         .map(|e| e.to_node.clone());
-    let data = run.output.unwrap_or(Value::Null);
-    walk_workflow(storage, clock, port, graph, data, next, run.id, run.started_at_ms).await
+    let run = WorkflowRunView {
+        status: "running".into(),
+        ..run
+    };
+    walk_workflow(storage, clock, port, graph, run, next).await
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Does the steps one by one and saves each move, so the run can be watched and stopped.
 async fn walk_workflow(
     storage: &Storage,
     clock: &dyn Clock,
     port: &dyn ScoutAgentPort,
     graph: &WorkflowGraph,
-    mut current_data: Value,
+    mut run: WorkflowRunView,
     mut current: Option<String>,
-    run_id: String,
-    started_at_ms: u64,
 ) -> Result<WorkflowRunView, CoreError> {
     validate_workflow_graph(graph)?;
+    let mut current_data = run.output.take().unwrap_or(Value::Null);
     let mut visits: HashMap<String, u32> = HashMap::new();
     let mut status = "completed".to_owned();
-    let mut last_node = None;
 
     while let Some(node_id) = current {
         let count = visits.entry(node_id.clone()).or_insert(0);
@@ -383,7 +400,12 @@ async fn walk_workflow(
             break;
         }
         let Some(node) = graph.nodes.iter().find(|n| n.id == node_id) else { break };
-        last_node = Some(node.id.clone());
+        run.current_node = Some(node.id.clone());
+        run.output = Some(current_data.clone());
+        if !storage.update_workflow_run(&run)? {
+            return stopped(storage, run);
+        }
+        port.workflow_changed(&run);
 
         let mut chosen_branch: Option<&str> = None;
         match node.kind {
@@ -444,15 +466,16 @@ async fn walk_workflow(
             .map(|e| e.to_node.clone());
     }
 
-    let run = WorkflowRunView {
-        id: run_id,
-        workflow_id: graph.id.clone(),
-        finished_at_ms: (status != "awaiting_approval").then(|| clock.now_ms()),
-        status,
-        current_node: last_node,
-        output: Some(current_data),
-        started_at_ms,
-    };
-    storage.record_workflow_run(&run)?;
+    run.finished_at_ms = (status != "awaiting_approval").then(|| clock.now_ms());
+    run.status = status;
+    run.output = Some(current_data);
+    if !storage.update_workflow_run(&run)? {
+        return stopped(storage, run);
+    }
     Ok(run)
+}
+
+/// The run as it was saved when someone stopped it.
+fn stopped(storage: &Storage, run: WorkflowRunView) -> Result<WorkflowRunView, CoreError> {
+    Ok(storage.get_workflow_run(&run.id)?.unwrap_or(run))
 }

@@ -10,6 +10,7 @@ mod projects;
 mod shortcuts;
 mod state;
 mod threads;
+mod workflows;
 mod views;
 mod web_view;
 mod workspace;
@@ -35,6 +36,9 @@ pub struct NomiBotApp {
     pub composer: Entity<InputState>,
     pub sidebar_search_input: Entity<InputState>,
     pub thread_search_input: Entity<InputState>,
+    pub workflow_name_input: Entity<InputState>,
+    /// One for each step of the workflow being written.
+    pub workflow_step_inputs: Vec<Entity<InputState>>,
     pub command_search_input: Entity<InputState>,
     pub new_crew_name_input: Entity<InputState>,
     pub new_crew_purpose_input: Entity<InputState>,
@@ -54,6 +58,7 @@ pub struct NomiBotApp {
     pub org_dialog_input: Entity<InputState>,
     pub home_scroll: ScrollHandle,
     pub threads_scroll: ScrollHandle,
+    pub workflows_scroll: ScrollHandle,
     pub new_crew_scroll: ScrollHandle,
     pub new_project_scroll: ScrollHandle,
     pub workspace_scroll: ScrollHandle,
@@ -96,6 +101,14 @@ impl NomiBotApp {
             InputState::new(window, cx)
                 .placeholder("Ask Nomi anything, attach context, or describe a task to run…")
         });
+        let workflow_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Monday sales email"));
+        let sub_workflow_name =
+            cx.subscribe(&workflow_name_input, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { secondary: false }) {
+                    this.save_workflow(cx);
+                }
+            });
         let thread_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search threads"));
         let sidebar_search_input =
@@ -300,6 +313,8 @@ impl NomiBotApp {
             composer,
             sidebar_search_input,
             thread_search_input,
+            workflow_name_input,
+            workflow_step_inputs: vec![],
             command_search_input,
             new_crew_name_input,
             new_crew_purpose_input,
@@ -319,6 +334,7 @@ impl NomiBotApp {
             org_dialog_input,
             home_scroll: ScrollHandle::new(),
             threads_scroll: ScrollHandle::new(),
+            workflows_scroll: ScrollHandle::new(),
             new_crew_scroll: ScrollHandle::new(),
             new_project_scroll: ScrollHandle::new(),
             workspace_scroll: ScrollHandle::new(),
@@ -346,6 +362,7 @@ impl NomiBotApp {
                 sub_composer,
                 sub_search,
                 sub_threads,
+                sub_workflow_name,
                 sub_cmd,
                 sub_memory,
                 sub_new_crew,
@@ -599,9 +616,9 @@ impl Render for NomiBotApp {
             }
             NavPage::WorkspaceHub
             | NavPage::Scout
-            | NavPage::Workflows
             | NavPage::Plugins
             | NavPage::Host => self.render_workspace_hub(window, cx).into_any_element(),
+            NavPage::Workflows => self.render_workflows_stage(cx).into_any_element(),
             NavPage::DesignSystem => self.render_ds_gallery(cx).into_any_element(),
             NavPage::Organization | NavPage::Discover => self.render_organization(cx).into_any_element(),
         };

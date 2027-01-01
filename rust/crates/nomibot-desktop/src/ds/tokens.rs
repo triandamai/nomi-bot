@@ -28,7 +28,7 @@ pub const TEXT_CONTROL: f32 = 13.0;
 pub const TEXT_META: f32 = 12.0;
 
 pub const SHELL_INSET: f32 = 8.0;
-pub const SPINE_WIDTH: f32 = 54.0;
+pub const SPINE_WIDTH: f32 = 68.0;
 pub const RAIL_WIDTH: f32 = 256.0;
 pub const TOPBAR_HEIGHT: f32 = 52.0;
 

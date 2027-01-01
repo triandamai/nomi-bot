@@ -145,6 +145,7 @@ impl NomiBotEngine {
         let (live_tx, _) = broadcast::channel(1024);
 
         let _ = storage.recover_stale_queue();
+        let _ = storage.close_interrupted_workflow_runs(now_ms());
 
         // Reload persisted custom tools
         if let Ok(saved_tools) = storage.list_custom_tools() {
@@ -990,6 +991,10 @@ impl NomiBotEngine {
         ])))
     }
 
+    pub(crate) fn cancel_agent_turn(&self, agent_id: &str) {
+        self.cancel_flag_for(agent_id).store(true, Ordering::Relaxed);
+    }
+
     fn cancel_flag_for(&self, agent_id: &str) -> Arc<AtomicBool> {
         let mut g = self.cancel_flags.lock().unwrap();
         g.entry(agent_id.to_owned())
@@ -1755,6 +1760,10 @@ impl NomiBotEngine {
                 self.resolve_workflow_run(&run_id, approve).await?;
                 self.acknowledge(env.command_id)
             }
+            Command::StopWorkflowRun { run_id } => {
+                self.stop_workflow_run(&run_id)?;
+                self.acknowledge(env.command_id)
+            }
             Command::InstallStudioCrew { project_id } => {
                 self.install_studio_crew(&project_id)?;
                 self.acknowledge(env.command_id)
@@ -2116,8 +2125,7 @@ impl NomiBotEngine {
             Command::StopAgent { scope } => {
                 match scope {
                     StopScope::Agent { agent_id } => {
-                        self.cancel_flag_for(&agent_id)
-                            .store(true, Ordering::Relaxed);
+                        self.cancel_agent_turn(&agent_id);
                         self.set_phase(&agent_id, AgentPhase::Stopped);
                     }
                     StopScope::ThisChat { conversation_id } => {
@@ -3210,7 +3218,16 @@ impl ScoutAgentPort for NomiBotEngine {
             .await
         {
             Ok(TurnOutcome::Reply { text, .. }) => Ok(text),
-            Ok(other) => Ok(format!("{other:?}")),
+            Ok(TurnOutcome::AwaitingApproval { .. }) => Err(
+                "This step needs your permission, and a workflow cannot wait for that yet. Give this crew member more access, or change the step.".into(),
+            ),
+            Ok(TurnOutcome::AwaitingAnswer { .. }) => Err(
+                "This step asked you a question, and a workflow cannot wait for that yet. Add the answer to the step.".into(),
+            ),
+            Ok(TurnOutcome::HandOff { .. }) => Err(
+                "This step was handed to another crew member. Choose that crew member for the step.".into(),
+            ),
+            Ok(TurnOutcome::Cancelled) => Err("This step was stopped.".into()),
             Err(e) => Err(e.user_message().to_owned()),
         }
     }
@@ -3220,6 +3237,14 @@ impl ScoutAgentPort for NomiBotEngine {
             item_id: item_id.to_owned(),
             title: title.to_owned(),
             agent_id: agent_id.to_owned(),
+        });
+    }
+
+    fn workflow_changed(&self, run: &WorkflowRunView) {
+        self.emit_event(DomainEvent::WorkflowRunUpdated {
+            run_id: run.id.clone(),
+            workflow_id: run.workflow_id.clone(),
+            status: run.status.clone(),
         });
     }
 }

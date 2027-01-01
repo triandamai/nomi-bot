@@ -79,7 +79,6 @@ pub enum NavPage {
 pub enum WorkspaceHubTab {
     Account,
     Scout,
-    Workflows,
     Plugins,
     Host,
 }
@@ -204,6 +203,7 @@ pub struct DesktopAppState {
     pub organization: OrganizationState,
     pub home: HomeState,
     pub threads: crate::threads::ThreadsState,
+    pub flows: crate::workflows::WorkflowsState,
 
     pub streaming_draft: String,
     pub streaming_thinking: String,
@@ -380,6 +380,7 @@ impl DesktopAppState {
             organization: OrganizationState::default(),
             home: HomeState::default(),
             threads: Default::default(),
+            flows: Default::default(),
             streaming_draft: String::new(),
             streaming_thinking: String::new(),
             status_banner: None,
@@ -959,6 +960,9 @@ impl DesktopAppState {
                 self.workflows = Some(w);
             }
         }
+        if let Ok(runs) = self.engine.storage.last_workflow_runs() {
+            self.flows.runs = runs;
+        }
         if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::PluginsStudio) {
             if let SnapshotData::PluginsStudio(p) = r.data {
                 self.plugins = Some(p);
@@ -1296,6 +1300,7 @@ impl DesktopAppState {
             ],
             max_loop_iterations: 3,
         };
+        let id = graph.id.clone();
         if self
             .dispatch(Command::SaveWorkflow {
                 graph,
@@ -1303,6 +1308,7 @@ impl DesktopAppState {
             })
             .is_ok()
         {
+            self.flows.selected = Some(id);
             self.toast_message = Some(format!("Saved workflow Daily Digest {count}"));
         }
     }

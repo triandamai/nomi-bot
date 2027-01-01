@@ -193,7 +193,9 @@ Matching the updated design (desktop):
 - [x] P10.17 Projects page grouped into Code and Creative, opening straight to the work. Older projects without a type are listed last.
 - [x] P10.18a Threads page with every conversation in one list, and Projects renamed to Studio (ADR 0030).
 - [ ] P10.18b Library page.
-- [ ] P10.18c Workflows as its own place.
+- [x] P10.18c Workflows as its own place: write, run, watch, stop, and answer (ADR 0031).
+- [ ] P10.18f Workflows that start on a schedule or when something happens, with on and off.
+- [ ] P10.18g Questions from workflows on Home.
 - [ ] P10.18d Usage page.
 - [ ] P10.18e Settings pages and the rest of Home from the design. Then number the shortcuts in menu order.
 - [ ] P10.19 Ask one crew member directly from the project chat.

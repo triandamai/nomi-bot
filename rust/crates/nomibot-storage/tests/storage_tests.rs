@@ -2226,3 +2226,35 @@ fn sample_thread_agent(storage: &Storage) -> String {
     storage.upsert_agent(&agent).unwrap();
     agent.id
 }
+
+#[test]
+fn a_workflow_runs_once_at_a_time_and_its_last_run_is_found() {
+    let storage = Storage::open_in_memory().unwrap();
+    let run = |id: &str, workflow: &str| WorkflowRunView {
+        id: id.into(),
+        workflow_id: workflow.into(),
+        status: "running".into(),
+        current_node: None,
+        output: None,
+        started_at_ms: 1,
+        finished_at_ms: None,
+    };
+    assert!(storage.start_workflow_run(&run("1", "a")).unwrap());
+    assert!(!storage.start_workflow_run(&run("2", "a")).unwrap());
+    assert!(storage.start_workflow_run(&run("3", "b")).unwrap());
+
+    assert!(storage.stop_workflow_run("1", 9).unwrap());
+    assert!(!storage.stop_workflow_run("1", 10).unwrap());
+    let stopped = storage.get_workflow_run("1").unwrap().unwrap();
+    assert_eq!((stopped.status.as_str(), stopped.finished_at_ms), ("stopped", Some(9)));
+
+    // One that waits for a person is still going.
+    assert!(storage.start_workflow_run(&run("4", "a")).unwrap());
+    let waiting = WorkflowRunView { status: "awaiting_approval".into(), ..run("4", "a") };
+    storage.record_workflow_run(&waiting).unwrap();
+    assert!(!storage.start_workflow_run(&run("5", "a")).unwrap());
+
+    let last = storage.last_workflow_runs().unwrap();
+    let ids: Vec<_> = last.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["4", "3"]);
+}

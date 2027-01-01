@@ -287,3 +287,15 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Not tested automatically:** the "…" at the end of long names. It was only checked in pictures.
 - **Not verified:** a run with a real provider account. Windows and Linux.
 - **Checks after the final code edit:** 370 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.
+
+## Workflows that can be written and run
+
+- **Design:** ADR 0031, task P10.18c. The page left Settings and is now a place in the menu.
+- **Correction:** the earlier plan said this page mostly had to move. It could only add a sample, so writing, running, and stopping had to be built first.
+- **Fixed on the way:**
+  - A step or routine that needed permission was counted as done.
+  - The side menu was too narrow for the word Workflows.
+- **Tests:** one storage test, two runner tests, three engine tests, ten state tests, and two window tests, seen failing first, except the window test for writing and running one, which was written together with the page. The menu test now expects seven places.
+- **Looked at:** the list, a waiting run, the editor, and the empty page, in pictures of the real app with sample data in a small window.
+- **Not verified:** a run with a real provider account, including Stop during a long answer. Windows and Linux.
+- **Checks after the final code edit:** 388 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.

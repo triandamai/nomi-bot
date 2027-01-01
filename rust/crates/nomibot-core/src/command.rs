@@ -469,6 +469,9 @@ pub enum Command {
         workflow_id: String,
         input: Value,
     },
+    StopWorkflowRun {
+        run_id: String,
+    },
 
     // Pluggability (Providers, MCP, Tools, Skills, Context, Memory, Bundles)
     UpsertProvider {
@@ -636,6 +639,7 @@ impl Command {
             | Self::DeleteAutomation { .. }
             | Self::RunAutomationNow { .. }
             | Self::ResolveAutomationRun { .. }
+            | Self::StopWorkflowRun { .. }
             | Self::ResolveWorkflowRun { .. } => 5,
             Self::CreateArtifact { .. }
             | Self::CreateArtifactVersion { .. }
@@ -829,6 +833,7 @@ impl Command {
                 require_non_empty("automation_id", automation_id)
             }
             Self::ResolveAutomationRun { run_id, .. }
+            | Self::StopWorkflowRun { run_id }
             | Self::ResolveWorkflowRun { run_id, .. } => require_non_empty("run_id", run_id),
             Self::StartTaskPlan { task_id } => require_non_empty("task_id", task_id),
             Self::RequestArtifactRevision {

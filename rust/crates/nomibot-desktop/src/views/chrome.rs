@@ -48,12 +48,12 @@ impl NomiBotApp {
                 .unwrap_or_else(|| "Rooms".into()),
             NavPage::WorkspaceHub
             | NavPage::Scout
-            | NavPage::Workflows
             | NavPage::Plugins
             | NavPage::Host => "Settings".into(),
             NavPage::DesignSystem => "Design System".into(),
             NavPage::Organization => "Studio".into(),
             NavPage::Discover => "Discover".into(),
+            NavPage::Workflows => "Workflows".into(),
         };
 
         TitleBar::new().bg(t.rail).child(
@@ -228,8 +228,9 @@ impl NomiBotApp {
         };
         div()
             .id(place.label())
+            .debug_selector(|| format!("place-{}", place.label()))
             .relative()
-            .w(px(48.0))
+            .w(px(60.0))
             .py(px(6.0))
             .rounded(px(R_SM))
             .when(active, |d| d.bg(t.surface_2))

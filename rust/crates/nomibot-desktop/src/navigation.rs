@@ -15,16 +15,18 @@ pub enum Place {
     Home,
     Threads,
     Studio,
+    Workflows,
     Crew,
     Discover,
     Settings,
 }
 
 impl Place {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Home,
         Self::Threads,
         Self::Studio,
+        Self::Workflows,
         Self::Crew,
         Self::Discover,
         Self::Settings,
@@ -35,6 +37,7 @@ impl Place {
             Self::Home => "Home",
             Self::Threads => "Threads",
             Self::Studio => "Studio",
+            Self::Workflows => "Workflows",
             Self::Crew => "Crew",
             Self::Discover => "Discover",
             Self::Settings => "Settings",
@@ -46,6 +49,7 @@ impl Place {
             Self::Home => IconName::LayoutDashboard,
             Self::Threads => IconName::Inbox,
             Self::Studio => IconName::Folder,
+            Self::Workflows => IconName::GalleryVerticalEnd,
             Self::Crew => IconName::Bot,
             Self::Discover => IconName::Globe,
             Self::Settings => IconName::Settings,
@@ -61,9 +65,9 @@ impl NavPage {
             Self::Organization | Self::NewProject | Self::Project => Place::Studio,
             Self::Chats | Self::Channels | Self::NewCrew => Place::Crew,
             Self::Discover => Place::Discover,
+            Self::Workflows => Place::Workflows,
             Self::WorkspaceHub
             | Self::Scout
-            | Self::Workflows
             | Self::Plugins
             | Self::Host
             | Self::ShowcaseSession
@@ -140,7 +144,7 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
             NavPage::Workflows,
             IconName::GalleryVerticalEnd,
             "Workflows",
-            "Repeatable steps",
+            "Steps your crew does again and again",
         ),
         (
             NavPage::Plugins,
@@ -246,6 +250,7 @@ impl DesktopAppState {
     pub fn open_place(&mut self, place: Place) {
         // Whatever was open inside a place closes, so its button always leads to its start.
         self.close_organization_details();
+        self.close_workflow_draft();
         if place == Place::Settings {
             self.workspace_hub_tab = WorkspaceHubTab::Account;
         }
@@ -253,6 +258,7 @@ impl DesktopAppState {
             Place::Home => NavPage::Home,
             Place::Threads => NavPage::Threads,
             Place::Studio => NavPage::Organization,
+            Place::Workflows => NavPage::Workflows,
             Place::Crew => NavPage::Chats,
             Place::Discover => NavPage::Discover,
             Place::Settings => NavPage::WorkspaceHub,
@@ -262,7 +268,6 @@ impl DesktopAppState {
     pub fn settings_tab(&self) -> WorkspaceHubTab {
         match self.active_page {
             NavPage::Scout => WorkspaceHubTab::Scout,
-            NavPage::Workflows => WorkspaceHubTab::Workflows,
             NavPage::Plugins => WorkspaceHubTab::Plugins,
             NavPage::Host => WorkspaceHubTab::Host,
             _ => self.workspace_hub_tab,
@@ -324,6 +329,9 @@ impl DesktopAppState {
                     || self.organization.plan.take().is_some()
             }
             NavPage::Discover => self.organization.crew_preview.take().is_some(),
+            NavPage::Workflows => {
+                self.flows.choosing.take().is_some() || std::mem::take(&mut self.flows.removing)
+            }
             NavPage::Home | NavPage::NewProject => self.new_project.open.take().is_some(),
             NavPage::Project => {
                 self.workspace.changing.take().is_some() || self.workspace.web.take().is_some()

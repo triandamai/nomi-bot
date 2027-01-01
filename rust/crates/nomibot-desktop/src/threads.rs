@@ -211,13 +211,18 @@ impl DesktopAppState {
         self.refresh_threads();
     }
 
-    /// Opens an empty thread with the lead of the crew. One that is still empty is used again.
-    pub fn start_thread(&mut self) {
+    /// Who does something when nobody else was chosen.
+    pub fn lead_id(&self) -> String {
         let mut crew = self.overview.iter().flat_map(|o| &o.agents);
-        let agent_id = match crew.find(|a| a.agent.id == LEAD) {
+        match crew.find(|a| a.agent.id == LEAD) {
             Some(lead) => lead.agent.id.clone(),
             None => self.selected_agent_id.clone(),
-        };
+        }
+    }
+
+    /// Opens an empty thread with the lead of the crew. One that is still empty is used again.
+    pub fn start_thread(&mut self) {
+        let agent_id = self.lead_id();
         let threads = self.engine.storage.list_threads(&agent_id).unwrap_or_default();
         let empty = |t: &ThreadSummary| t.message_count == 0 && t.title == NEW_THREAD_TITLE;
         let thread_id = match threads.into_iter().find(empty) {

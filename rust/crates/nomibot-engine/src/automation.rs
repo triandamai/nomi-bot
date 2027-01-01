@@ -2,7 +2,7 @@
 
 use crate::NomiBotEngine;
 use nomibot_core::*;
-use nomibot_scout::{resume_workflow, run_routine, SystemClock};
+use nomibot_scout::{resume_workflow, run_routine, ScoutAgentPort, SystemClock};
 use nomibot_storage::now_ms;
 use std::sync::Arc;
 use std::time::Duration;
@@ -118,6 +118,27 @@ impl NomiBotEngine {
             ran += 1;
         }
         Ok(ran)
+    }
+
+    /// Ends a running workflow, together with the step that is being done.
+    pub(crate) fn stop_workflow_run(&self, run_id: &str) -> Result<(), CoreError> {
+        if !self.storage.stop_workflow_run(run_id, now_ms())? {
+            return Err(CoreError::conflict("This workflow is not running.", None));
+        }
+        let Some(run) = self.storage.get_workflow_run(run_id)? else {
+            return Ok(());
+        };
+        let graphs = self.storage.list_workflows()?;
+        let step = graphs
+            .iter()
+            .filter(|graph| graph.id == run.workflow_id)
+            .flat_map(|graph| &graph.nodes)
+            .find(|node| Some(&node.id) == run.current_node.as_ref());
+        if let Some(agent_id) = step.and_then(|node| node.agent_id.as_deref()) {
+            self.cancel_agent_turn(agent_id);
+        }
+        self.workflow_changed(&run);
+        Ok(())
     }
 
     pub(crate) async fn resolve_workflow_run(
