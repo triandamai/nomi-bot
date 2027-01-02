@@ -13,11 +13,13 @@ use crate::ds::primitives::{
     nv_button, nv_card, nv_choice_chip, NvButtonSize, NvButtonVariant, NvCardElevation,
     NvCardPadding,
 };
+use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
 use crate::ds::shapes::resolve_agent_look;
 use crate::ds::shells::{nv_scroll_y, nv_top_bar};
 use crate::ds::tokens::{CrewId, NomiTokens, R_MD, TEXT_CONTROL, TEXT_META, TEXT_TITLE};
-use crate::workflows::{RunProgress, StepRow, WorkflowDetails, WorkflowDraft, WorkflowRow};
+use crate::workflows::{RunProgress, StepRow, WorkflowDetails, WorkflowDraft, WorkflowRow, WEEKDAYS};
 use crate::NomiBotApp;
+use nomibot_core::WorkflowEvery;
 
 impl NomiBotApp {
     fn step_input(
@@ -46,6 +48,7 @@ impl NomiBotApp {
             return;
         };
         let name = draft.name.clone();
+        self.set_time_text(window, cx);
         let texts: Vec<_> = draft.steps.iter().map(|s| s.text.clone()).collect();
         self.workflow_step_inputs = texts
             .iter()
@@ -58,6 +61,32 @@ impl NomiBotApp {
         cx.notify();
     }
 
+    fn set_time_text(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let time = self.state.flows.draft.as_ref().map(|d| d.time.clone());
+        self.workflow_time_input
+            .update(cx, |input, cx| input.set_value(time.unwrap_or_default(), window, cx));
+    }
+
+    /// Chooses when the workflow starts, and keeps the time that was typed.
+    fn start_workflow_every(
+        &mut self,
+        every: Option<WorkflowEvery>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_time_text(cx);
+        self.state.set_workflow_schedule(every);
+        self.set_time_text(window, cx);
+        cx.notify();
+    }
+
+    fn keep_time_text(&mut self, cx: &Context<Self>) {
+        let time = self.workflow_time_input.read(cx).value().to_string();
+        if let Some(draft) = &mut self.state.flows.draft {
+            draft.time = time;
+        }
+    }
+
     fn add_workflow_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.add_workflow_step();
         let input = self.step_input("", window, cx);
@@ -67,6 +96,7 @@ impl NomiBotApp {
     }
 
     pub fn save_workflow(&mut self, cx: &mut Context<Self>) {
+        self.keep_time_text(cx);
         let name = self.workflow_name_input.read(cx).value().to_string();
         let inputs = self.workflow_step_inputs.iter();
         let steps: Vec<_> = inputs.map(|i| i.read(cx).value().to_string()).collect();
@@ -247,6 +277,17 @@ impl NomiBotApp {
                                 cx.notify();
                             })),
                     );
+                    if let Some(on) = flow.scheduled {
+                        let label = if on { "Turn off" } else { "Turn on" };
+                        buttons = buttons.child(
+                            button("wf-flip", label, NvButtonVariant::Secondary, None, t).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.state.flip_workflow_schedule();
+                                    cx.notify();
+                                }),
+                            ),
+                        );
+                    }
                     if flow.can_edit {
                         buttons = buttons.child(
                             button("wf-edit", "Edit", NvButtonVariant::Secondary, None, t)
@@ -303,7 +344,15 @@ impl NomiBotApp {
                     .text_size(px(TEXT_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.text)
-                    .child(flow.name),
+                    .child(flow.name)
+                    .child(
+                        div()
+                            .pt(px(4.0))
+                            .text_size(px(TEXT_META))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(t.text_2)
+                            .child(flow.when),
+                    ),
             )
             .child(steps)
             .child(last)
@@ -317,6 +366,92 @@ impl NomiBotApp {
                 )
             })
             .child(buttons)
+    }
+
+    /// By hand or on a schedule, and then how often and when.
+    fn workflow_start(
+        &self,
+        draft: &WorkflowDraft,
+        t: &NomiTokens,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let every = draft.schedule.map(|s| s.every);
+        let monday = WorkflowEvery::Week { weekday: 0 };
+        let weekday = match every {
+            Some(WorkflowEvery::Week { weekday }) => Some(weekday),
+            _ => None,
+        };
+        let track = nv_segmented_track(t)
+            .w(px(300.0))
+            .child(
+                nv_segmented_option("wf-by-hand", "I press Run", None, every.is_none(), t)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_workflow_every(None, window, cx);
+                    })),
+            )
+            .child(
+                nv_segmented_option("wf-by-clock", "On a schedule", None, every.is_some(), t)
+                    .debug_selector(|| "on-a-schedule".into())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if every.is_none() {
+                            this.start_workflow_every(Some(monday), window, cx);
+                        }
+                    })),
+            );
+        let mut start = div().flex().flex_col().gap(px(10.0)).child(track);
+        if every.is_none() {
+            return start;
+        }
+        let chip = |label: &'static str, value: WorkflowEvery, on: bool, cx: &mut Context<Self>| {
+            nv_choice_chip(format!("wf-every-{label}"), label, None, on, t).on_click(cx.listener(
+                move |this, _, window, cx| this.start_workflow_every(Some(value), window, cx),
+            ))
+        };
+        let week = weekday.is_some();
+        start = start.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .child(chip("Every day", WorkflowEvery::Day, every == Some(WorkflowEvery::Day), cx))
+                .child(chip("Every week", monday, week, cx))
+                .child(chip(
+                    "Every month",
+                    WorkflowEvery::Month,
+                    every == Some(WorkflowEvery::Month),
+                    cx,
+                ))
+                .child(div().px(px(4.0)).text_size(px(TEXT_CONTROL)).text_color(t.text_2).child("at"))
+                .child(div().w(px(90.0)).child(Input::new(&self.workflow_time_input))),
+        );
+        if let Some(weekday) = weekday {
+            let mut days = div().flex().flex_wrap().gap(px(6.0));
+            for (day, label) in (0u8..).zip(WEEKDAYS) {
+                days = days.child(chip(
+                    label,
+                    WorkflowEvery::Week { weekday: day },
+                    day == weekday,
+                    cx,
+                ));
+            }
+            start = start.child(days);
+        }
+        let first = if every == Some(WorkflowEvery::Month) {
+            "It runs on the first day of the month. "
+        } else {
+            ""
+        };
+        start.child(
+            div()
+                .text_size(px(TEXT_META))
+                .line_height(relative(1.5))
+                .text_color(t.text_2)
+                .child(format!(
+                    "{first}Nomi must be open at that time. If it was closed, the workflow runs \
+                     once when you open it again."
+                )),
+        )
     }
 
     fn workflow_editor(
@@ -442,6 +577,8 @@ impl NomiBotApp {
             .flex_col()
             .gap(px(16.0))
             .child(field("Name", Input::new(&self.workflow_name_input), t))
+            .child(section("When does it start?", t))
+            .child(self.workflow_start(draft, t, cx))
             .child(section("Steps", t))
             .child(steps)
             .child(ask)
@@ -494,7 +631,7 @@ fn status_text(status: &'static str, t: &NomiTokens) -> Div {
         .text_size(px(TEXT_META))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(match status {
-            "Next" | "Done" => t.text_3,
+            "Next" | "Done" | "Off" => t.text_3,
             "Did not finish" => t.danger,
             _ => t.accent_text,
         })

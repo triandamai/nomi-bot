@@ -886,6 +886,7 @@ fn workflow_revision_conflict_detection_works() {
         }],
         edges: vec![],
         max_loop_iterations: 2,
+        schedule: None,
     };
     let v1 = s.save_workflow(&wf, None).unwrap();
     assert_eq!(v1.revision, 1);
@@ -2257,4 +2258,53 @@ fn a_workflow_runs_once_at_a_time_and_its_last_run_is_found() {
     let last = storage.last_workflow_runs().unwrap();
     let ids: Vec<_> = last.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["4", "3"]);
+}
+
+fn daily(id: &str, enabled: bool) -> WorkflowGraph {
+    WorkflowGraph {
+        id: id.into(),
+        name: id.into(),
+        description: String::new(),
+        revision: 1,
+        nodes: vec![],
+        edges: vec![],
+        max_loop_iterations: 1,
+        schedule: Some(WorkflowSchedule { every: WorkflowEvery::Day, minute: 480, enabled }),
+    }
+}
+
+#[test]
+fn a_scheduled_workflow_is_due_once_however_long_the_app_was_closed() {
+    const DAY: u64 = 86_400_000;
+    let storage = Storage::open_in_memory().unwrap();
+    let now = nomibot_storage::now_ms();
+    storage.save_workflow(&daily("on", true), None).unwrap();
+    storage.save_workflow(&daily("off", false), None).unwrap();
+    assert!(storage.claim_due_workflows(now).unwrap().is_empty());
+    let later = now + 10 * DAY;
+    assert_eq!(storage.claim_due_workflows(later).unwrap(), ["on"]);
+    assert!(storage.claim_due_workflows(later).unwrap().is_empty());
+    assert_eq!(storage.claim_due_workflows(later + 2 * DAY).unwrap(), ["on"]);
+
+    // Turned off or removed, it no longer starts.
+    storage.save_workflow(&daily("on", false), None).unwrap();
+    assert!(storage.claim_due_workflows(later + 9 * DAY).unwrap().is_empty());
+    storage.save_workflow(&daily("on", true), None).unwrap();
+    storage.delete_workflow("on").unwrap();
+    assert!(storage.claim_due_workflows(later + 9 * DAY).unwrap().is_empty());
+}
+
+#[test]
+fn schema_v14_gains_workflow_schedules() {
+    let storage = Storage::open_in_memory().unwrap();
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute_batch("DROP TABLE IF EXISTS workflow_schedules;").unwrap();
+            conn.pragma_update(None, "user_version", 14).unwrap();
+            migrate(conn)
+        })
+        .unwrap();
+    storage.save_workflow(&daily("on", true), None).unwrap();
+    let later = nomibot_storage::now_ms() + 90_000_000;
+    assert_eq!(storage.claim_due_workflows(later).unwrap(), ["on"]);
 }

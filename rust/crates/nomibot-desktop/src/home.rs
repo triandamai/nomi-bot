@@ -30,11 +30,22 @@ pub struct HomeFile {
     pub item: Artifact,
 }
 
+/// The last run of a workflow that needs a person.
+#[derive(Clone)]
+pub struct HomeWorkflow {
+    pub id: String,
+    pub name: String,
+    pub started_at_ms: u64,
+}
+
 #[derive(Default)]
 pub struct HomeState {
     /// Oldest first, so nothing waits forever.
     pub decisions: Vec<HomeDecision>,
     pub chats: Vec<ChatApproval>,
+    pub workflows: Vec<HomeWorkflow>,
+    /// Scheduled workflows that did not finish. Nobody was watching them.
+    pub missed: Vec<HomeWorkflow>,
     pub running: Vec<HomePlan>,
     pub failed: Vec<HomePlan>,
     pub finished: Vec<HomePlan>,
@@ -47,6 +58,8 @@ impl HomeState {
     pub fn is_empty(&self) -> bool {
         self.decisions.is_empty()
             && self.chats.is_empty()
+            && self.workflows.is_empty()
+            && self.missed.is_empty()
             && self.running.is_empty()
             && self.failed.is_empty()
             && self.finished.is_empty()
@@ -75,6 +88,25 @@ impl DesktopAppState {
             chats: self.engine.storage.pending_chat_approvals()?,
             ..HomeState::default()
         };
+        let workflows = self.engine.storage.list_workflows()?;
+        // Oldest first, like everything else that waits.
+        for run in self.engine.storage.last_workflow_runs()?.into_iter().rev() {
+            let Some(graph) = workflows.iter().find(|w| w.id == run.workflow_id) else {
+                continue;
+            };
+            let list = match run.status.as_str() {
+                "awaiting_approval" => &mut home.workflows,
+                "failed" | "interrupted" | "loop_limit_reached" if graph.schedule.is_some() => {
+                    &mut home.missed
+                }
+                _ => continue,
+            };
+            list.push(HomeWorkflow {
+                id: run.workflow_id,
+                name: graph.name.clone(),
+                started_at_ms: run.started_at_ms,
+            });
+        }
         for organization in self.engine.storage.list_organizations()? {
             let organization_id = organization.id;
             let query = SnapshotQuery::OrganizationOverview {

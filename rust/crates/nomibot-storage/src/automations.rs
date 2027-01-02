@@ -1,4 +1,5 @@
 use crate::database::{db, Storage};
+use crate::schedule::next_due;
 use crate::repo::append_event_to_connection;
 use crate::tasks::create_plan;
 use nomibot_core::*;
@@ -36,6 +37,28 @@ fn from_json<T: DeserializeOwned>(row: &Row<'_>, column: usize) -> rusqlite::Res
             Box::new(error),
         )
     })
+}
+
+/// Saves when a workflow starts next, or forgets it when it has no active schedule.
+pub(crate) fn plan_workflow(
+    conn: &Connection,
+    graph: &WorkflowGraph,
+    after_ms: u64,
+) -> Result<(), CoreError> {
+    let schedule = graph.schedule.as_ref();
+    let next = schedule.and_then(|s| next_due(s, after_ms, &chrono::Local));
+    let saved = match next {
+        Some(at) => conn.execute(
+            "INSERT INTO workflow_schedules (workflow_id, next_due_at_ms) VALUES (?1, ?2)
+             ON CONFLICT(workflow_id) DO UPDATE SET next_due_at_ms = excluded.next_due_at_ms",
+            params![graph.id, at as i64],
+        ),
+        None => conn.execute(
+            "DELETE FROM workflow_schedules WHERE workflow_id = ?1",
+            params![graph.id],
+        ),
+    };
+    db(saved, "save schedule").map(|_| ())
 }
 
 fn status_text(status: AutomationRunStatus) -> &'static str {
@@ -646,6 +669,36 @@ impl Storage {
                 "claim routine",
             )?;
             Ok(changed == 1)
+        })
+    }
+
+    /// Takes every workflow whose time has come and sets its next time.
+    /// A workflow that missed many times while the app was closed is still due only once.
+    pub fn claim_due_workflows(&self, now_ms: u64) -> Result<Vec<String>, CoreError> {
+        self.with_conn_mut(|conn| {
+            let tx = db(conn.transaction(), "start schedule")?;
+            let due: Vec<(String, WorkflowGraph)> = {
+                let mut statement = db(
+                    tx.prepare(
+                        "SELECT w.id, w.graph_json FROM workflow_schedules s
+                         JOIN workflows w ON w.id = s.workflow_id
+                         WHERE s.next_due_at_ms <= ?1 ORDER BY s.next_due_at_ms",
+                    ),
+                    "read schedules",
+                )?;
+                let rows = db(
+                    statement.query_map(params![now_ms as i64], |row| {
+                        Ok((row.get(0)?, from_json(row, 1)?))
+                    }),
+                    "read schedules",
+                )?;
+                db(rows.collect(), "read schedules")?
+            };
+            for (_, graph) in &due {
+                plan_workflow(&tx, graph, now_ms)?;
+            }
+            db(tx.commit(), "save schedules")?;
+            Ok(due.into_iter().map(|(id, _)| id).collect())
         })
     }
 

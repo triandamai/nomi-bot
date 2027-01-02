@@ -121,6 +121,7 @@ async fn workflow_runner_branches_on_condition_and_pauses_at_approval() {
             WorkflowEdge { id: "e3".into(), from_node: "c".into(), to_node: "ap".into(), branch: Some("yes".into()) },
         ],
         max_loop_iterations: 3,
+        schedule: None,
     };
 
     let run = run_workflow(&storage, &clock, &port, &graph, json!({})).await.unwrap();
@@ -174,6 +175,7 @@ fn two_steps() -> WorkflowGraph {
             branch: None,
         }],
         max_loop_iterations: 1,
+        schedule: None,
     }
 }
 

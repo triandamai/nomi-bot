@@ -194,8 +194,9 @@ Matching the updated design (desktop):
 - [x] P10.18a Threads page with every conversation in one list, and Projects renamed to Studio (ADR 0030).
 - [ ] P10.18b Library page.
 - [x] P10.18c Workflows as its own place: write, run, watch, stop, and answer (ADR 0031).
-- [ ] P10.18f Workflows that start on a schedule or when something happens, with on and off.
-- [ ] P10.18g Questions from workflows on Home.
+- [x] P10.18f Workflows that start on a schedule, with on and off (ADR 0032).
+- [x] P10.18g Waiting workflows and failed scheduled ones on Home.
+- [ ] P10.18h Workflows that start when something happens, such as a new file in a folder.
 - [ ] P10.18d Usage page.
 - [ ] P10.18e Settings pages and the rest of Home from the design. Then number the shortcuts in menu order.
 - [ ] P10.19 Ask one crew member directly from the project chat.

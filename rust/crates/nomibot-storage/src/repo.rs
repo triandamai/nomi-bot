@@ -1,4 +1,5 @@
 use crate::database::Storage;
+use crate::automations::plan_workflow;
 use crate::vector::{cosine_similarity, decode_embedding, encode_embedding, rrf_score};
 use nomibot_core::*;
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -1993,6 +1994,7 @@ impl Storage {
                 params![saved.id],
             )
             .ok();
+            plan_workflow(&tx, &saved, ts as u64)?;
             tx.commit()
                 .map_err(|e| CoreError::runtime(format!("Could not commit workflow: {e}"), false))?;
             Ok(saved)
@@ -2017,6 +2019,8 @@ impl Storage {
 
     pub fn delete_workflow(&self, id: &str) -> Result<bool, CoreError> {
         self.with_conn(|conn| {
+            conn.execute("DELETE FROM workflow_schedules WHERE workflow_id = ?1", params![id])
+                .map_err(|e| CoreError::runtime(format!("Could not remove schedule: {e}"), false))?;
             Ok(conn
                 .execute("DELETE FROM workflows WHERE id = ?1", params![id])
                 .unwrap_or(0)

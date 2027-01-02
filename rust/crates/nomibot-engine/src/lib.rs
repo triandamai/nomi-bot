@@ -32,7 +32,7 @@ use nomibot_plugins::{
     ToolRegistry,
 };
 use nomibot_scout::{
-    run_routine, run_workflow, Clock, FollowUpWatcher, ScoutAgentPort, SystemClock,
+    run_routine, Clock, FollowUpWatcher, ScoutAgentPort, SystemClock,
 };
 use nomibot_storage::{hash_token, now_ms, AgentTableSandbox, ExecutionOperation, Storage};
 use serde_json::{json, Value};
@@ -2443,25 +2443,11 @@ impl NomiBotEngine {
                 })
             }
             Command::RunWorkflow { workflow_id, input } => {
-                let wf = self
-                    .storage
-                    .list_workflows()?
-                    .into_iter()
-                    .find(|w| w.id == workflow_id)
-                    .ok_or_else(|| {
-                        CoreError::not_found("workflow", &workflow_id, "Workflow not found.")
-                    })?;
-                let run =
-                    run_workflow(&self.storage, &SystemClock, self.as_ref(), &wf, input).await?;
-                let seq = self.emit_event(DomainEvent::WorkflowRunUpdated {
-                    run_id: run.id.clone(),
-                    workflow_id,
-                    status: run.status,
-                });
+                let (run_id, seq) = self.run_saved_workflow(&workflow_id, input).await?;
                 Ok(CommandOutcome {
                     command_id: env.command_id,
                     committed_seq: seq,
-                    result: CommandResult::WorkflowStarted { run_id: run.id },
+                    result: CommandResult::WorkflowStarted { run_id },
                 })
             }
             Command::UpsertProvider { provider } => {

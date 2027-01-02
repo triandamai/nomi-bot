@@ -668,10 +668,12 @@ fn a_workflow_is_written_saved_and_run(cx: &mut TestAppContext) {
     cx.simulate_input("Read the sales file");
     click(cx, "add-step");
     cx.simulate_input("Write a summary");
+    click(cx, "on-a-schedule");
     click(cx, "save-workflow");
     app.read_with(cx, |app, _| {
         let flow = app.state.workflow_details().unwrap();
         assert_eq!(flow.name, "Monday email");
+        assert_eq!(flow.when, "Every Monday at 08:00");
         let steps: Vec<_> = flow.steps.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(steps, ["Read the sales file", "Write a summary"]);
     });

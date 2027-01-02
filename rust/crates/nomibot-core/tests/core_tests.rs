@@ -558,6 +558,7 @@ fn workflow_graph_validation_enforces_condition_branches() {
             branch: Some("yes".into()),
         }],
         max_loop_iterations: 3,
+        schedule: None,
     };
     assert!(validate_workflow_graph(&bad).is_err());
 
@@ -711,4 +712,25 @@ fn a_project_is_named_after_its_request() {
         assert_eq!(project_title(request), title, "{request}");
     }
     assert!(project_title(&"é".repeat(400)).chars().count() <= 60);
+}
+
+#[test]
+fn a_workflow_schedule_must_be_a_real_time() {
+    let mut graph: WorkflowGraph = serde_json::from_value(json!({
+        "id": "w", "name": "Email", "description": "", "revision": 1, "edges": [],
+        "nodes": [{"id": "s", "label": "Start", "kind": "trigger", "config": {}, "x": 0, "y": 0}],
+    }))
+    .unwrap();
+    // Workflows saved by older versions have no schedule.
+    assert_eq!(graph.schedule, None);
+    let mut check = |every, minute| {
+        graph.schedule = Some(WorkflowSchedule { every, minute, enabled: true });
+        let saved: WorkflowGraph =
+            serde_json::from_str(&serde_json::to_string(&graph).unwrap()).unwrap();
+        assert_eq!(saved, graph);
+        validate_workflow_graph(&graph).is_ok()
+    };
+    assert!(check(WorkflowEvery::Week { weekday: 6 }, 1439));
+    assert!(!check(WorkflowEvery::Week { weekday: 7 }, 0));
+    assert!(!check(WorkflowEvery::Day, 1440));
 }

@@ -363,6 +363,7 @@ async fn workflows_continue_after_approval() {
                 ],
                 edges: vec![edge("start", "ok"), edge("ok", "publish")],
                 max_loop_iterations: 5,
+                schedule: None,
             },
             expected_revision: None,
         })
@@ -432,6 +433,7 @@ async fn save_workflow(h: &Harness) -> String {
         }],
         edges: vec![],
         max_loop_iterations: 1,
+        schedule: None,
     };
     let expected_revision = None;
     h.create(Command::SaveWorkflow { graph, expected_revision }).await
@@ -513,4 +515,44 @@ async fn a_workflow_cut_off_by_a_restart_can_be_run_again() {
     assert!(run.finished_at_ms.is_some());
     h.run(run_it(&id)).await.unwrap();
     assert_eq!(last_run(&h).status, "completed");
+}
+
+#[tokio::test]
+async fn a_scheduled_workflow_starts_by_itself() {
+    let h = Harness::new(&["tidy"]).await;
+    let id = save_workflow(&h).await;
+    let mut graph = h.engine.storage.list_workflows().unwrap().remove(0);
+    graph.schedule =
+        Some(WorkflowSchedule { every: WorkflowEvery::Day, minute: 480, enabled: true });
+    h.run(Command::SaveWorkflow { graph, expected_revision: None }).await.unwrap();
+
+    let now = nomibot_storage::now_ms();
+    assert!(h.engine.start_due_workflows(now).unwrap().is_empty());
+    let tomorrow = now + 90_000_000;
+    let started = h.engine.start_due_workflows(tomorrow).unwrap();
+    assert_eq!(started.len(), 1);
+    for run in started {
+        run.await.unwrap();
+    }
+    assert_eq!((last_run(&h).workflow_id, last_run(&h).status.as_str()), (id, "completed"));
+    assert!(h.engine.start_due_workflows(tomorrow).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_background_clock_starts_scheduled_workflows() {
+    let h = Harness::new(&["tidy"]).await;
+    save_workflow(&h).await;
+    let mut graph = h.engine.storage.list_workflows().unwrap().remove(0);
+    graph.schedule =
+        Some(WorkflowSchedule { every: WorkflowEvery::Month, minute: 480, enabled: true });
+    h.run(Command::SaveWorkflow { graph, expected_revision: None }).await.unwrap();
+    sql(&h, "UPDATE workflow_schedules SET next_due_at_ms = 1000");
+    h.engine.start_background_work(1);
+    for _ in 0..100 {
+        if !h.engine.storage.last_workflow_runs().unwrap().is_empty() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the workflow never started");
 }

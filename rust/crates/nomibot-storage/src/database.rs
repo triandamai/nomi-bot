@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 14;
+pub const CURRENT_SCHEMA_VERSION: i32 = 15;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -794,8 +794,15 @@ CREATE TABLE IF NOT EXISTS project_workspaces (
 );
 "#;
 
+const MIGRATION_V15: &str = r#"
+CREATE TABLE IF NOT EXISTS workflow_schedules (
+    workflow_id TEXT PRIMARY KEY,
+    next_due_at_ms INTEGER NOT NULL
+);
+"#;
+
 /// Migrations that need nothing beyond their SQL, in order.
-const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10), (11, MIGRATION_V11), (12, MIGRATION_V12), (13, MIGRATION_V13), (14, MIGRATION_V14)];
+const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10), (11, MIGRATION_V11), (12, MIGRATION_V12), (13, MIGRATION_V13), (14, MIGRATION_V14), (15, MIGRATION_V15)];
 
 pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
     let mut version: i32 = conn

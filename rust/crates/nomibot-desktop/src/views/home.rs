@@ -12,7 +12,7 @@ use crate::ds::blocks::{
 use crate::ds::primitives::{nv_button, NvButtonSize, NvButtonVariant};
 use crate::ds::shells::{nv_scroll_y, nv_top_bar};
 use crate::ds::tokens::{CrewId, NomiTokens, R_PILL, TEXT_META};
-use crate::home::HomePlan;
+use crate::home::{HomePlan, HomeWorkflow};
 use crate::organization::{ago, artifact_kind_label};
 use crate::state::NavPage;
 use crate::NomiBotApp;
@@ -210,9 +210,14 @@ impl NomiBotApp {
             ));
         }
 
-        let waiting = home.decisions.len() + home.chats.len();
+        let waiting = home.decisions.len() + home.chats.len() + home.workflows.len();
         if waiting > 0 {
             let mut card = list_card(t);
+            for (index, flow) in home.workflows.iter().enumerate() {
+                let about = "Asks before its last step · started";
+                card = card.child(self.workflow_row(flow, about, index + 1 == waiting, t, cx));
+            }
+            let waiting = waiting - home.workflows.len();
             for (index, item) in home.decisions.iter().enumerate() {
                 card = card.child(self.decision_row(item, index, index + 1 == waiting, t, cx));
             }
@@ -245,6 +250,15 @@ impl NomiBotApp {
                 ));
             }
             page = page.child(section("Waiting for you", t)).child(card);
+        }
+
+        if !home.missed.is_empty() {
+            let mut card = list_card(t);
+            for (index, flow) in home.missed.iter().enumerate() {
+                let last = index + 1 == home.missed.len();
+                card = card.child(self.workflow_row(flow, "Did not finish · started", last, t, cx));
+            }
+            page = page.child(section("Scheduled workflows", t)).child(card);
         }
 
         for (label, plans) in [
@@ -305,6 +319,35 @@ impl NomiBotApp {
             page = page.child(section("Recent files", t)).child(card);
         }
         page
+    }
+
+    fn workflow_row(
+        &self,
+        flow: &HomeWorkflow,
+        about: &str,
+        last: bool,
+        t: &NomiTokens,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = flow.id.clone();
+        nv_setting_row(
+            flow.name.clone(),
+            Some(format!("{about} {}", ago(flow.started_at_ms).to_lowercase()).into()),
+            button(
+                SharedString::from(format!("home-flow-{id}")),
+                "Open workflow",
+                NvButtonVariant::Secondary,
+                None,
+                t,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.show_workflow(&id);
+                cx.notify();
+            }))
+            .into_any_element(),
+            last,
+            t,
+        )
     }
 
     fn home_plans(&self, plans: &[HomePlan], t: &NomiTokens, cx: &mut Context<Self>) -> Div {

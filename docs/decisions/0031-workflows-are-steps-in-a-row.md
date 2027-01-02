@@ -19,7 +19,7 @@ The engine could run a graph of nodes, but the app could only add a sample and n
 
 ## Consequences
 
-- Starting a workflow on a schedule or when something happens is not possible yet, so the editor does not offer it. Turning a workflow on and off comes with that.
+- Starting a workflow when something happens is not possible yet, so the editor does not offer it. Schedules came with ADR 0032.
 - Stopping a workflow also stops another chat the same crew member is answering at that moment, because a stop applies to the crew member.
 - The answers of each step are also saved in the main chat of the crew member.
-- A question from a workflow is shown on the Workflows page only, not yet on Home.
+- Home lists a workflow that waits. It is answered on the Workflows page, where its result so far can be read.

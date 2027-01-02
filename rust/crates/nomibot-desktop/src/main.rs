@@ -37,6 +37,7 @@ pub struct NomiBotApp {
     pub sidebar_search_input: Entity<InputState>,
     pub thread_search_input: Entity<InputState>,
     pub workflow_name_input: Entity<InputState>,
+    pub workflow_time_input: Entity<InputState>,
     /// One for each step of the workflow being written.
     pub workflow_step_inputs: Vec<Entity<InputState>>,
     pub command_search_input: Entity<InputState>,
@@ -103,12 +104,16 @@ impl NomiBotApp {
         });
         let workflow_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Monday sales email"));
+        let workflow_time_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("08:00"));
+        let save_on_enter = |this: &mut Self, _, ev: &InputEvent, cx: &mut Context<Self>| {
+            if matches!(ev, InputEvent::PressEnter { secondary: false }) {
+                this.save_workflow(cx);
+            }
+        };
+        let sub_workflow_time = cx.subscribe(&workflow_time_input, save_on_enter);
         let sub_workflow_name =
-            cx.subscribe(&workflow_name_input, |this, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::PressEnter { secondary: false }) {
-                    this.save_workflow(cx);
-                }
-            });
+            cx.subscribe(&workflow_name_input, save_on_enter);
         let thread_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search threads"));
         let sidebar_search_input =
@@ -314,6 +319,7 @@ impl NomiBotApp {
             sidebar_search_input,
             thread_search_input,
             workflow_name_input,
+            workflow_time_input,
             workflow_step_inputs: vec![],
             command_search_input,
             new_crew_name_input,
@@ -363,6 +369,7 @@ impl NomiBotApp {
                 sub_search,
                 sub_threads,
                 sub_workflow_name,
+                sub_workflow_time,
                 sub_cmd,
                 sub_memory,
                 sub_new_crew,

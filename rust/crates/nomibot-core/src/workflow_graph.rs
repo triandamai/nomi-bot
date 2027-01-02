@@ -50,6 +50,31 @@ pub struct WorkflowGraph {
     pub edges: Vec<WorkflowEdge>,
     #[serde(default = "default_max_loops")]
     pub max_loop_iterations: u32,
+    /// Empty when it only starts by hand.
+    #[serde(default)]
+    pub schedule: Option<WorkflowSchedule>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "every", rename_all = "snake_case")]
+pub enum WorkflowEvery {
+    Day,
+    /// Monday is 0.
+    Week {
+        weekday: u8,
+    },
+    /// On the first day.
+    Month,
+}
+
+/// When a workflow starts by itself, on the clock of this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowSchedule {
+    #[serde(flatten)]
+    pub every: WorkflowEvery,
+    /// Counted from midnight.
+    pub minute: u32,
+    pub enabled: bool,
 }
 
 fn default_max_loops() -> u32 {
@@ -86,6 +111,19 @@ pub fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), CoreError> {
             Some("max_loop_iterations"),
             format!("Loop limit must be between 1 and {MAX_WORKFLOW_LOOP_ITERATIONS}."),
         ));
+    }
+
+    if let Some(schedule) = &graph.schedule {
+        let weekday = match schedule.every {
+            WorkflowEvery::Week { weekday } => weekday,
+            WorkflowEvery::Day | WorkflowEvery::Month => 0,
+        };
+        if weekday > 6 || schedule.minute >= 24 * 60 {
+            return Err(CoreError::validation(
+                Some("schedule"),
+                "Choose a day of the week and a time within the day.",
+            ));
+        }
     }
 
     let mut nodes_by_id: HashMap<&str, &WorkflowNode> = HashMap::new();

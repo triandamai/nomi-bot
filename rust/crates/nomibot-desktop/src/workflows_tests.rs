@@ -210,3 +210,80 @@ fn leaving_and_coming_back_shows_the_list() {
     app.open_place(Place::Workflows);
     assert!(app.flows.draft.is_none());
 }
+
+#[test]
+fn a_workflow_can_start_on_a_schedule_and_be_turned_off() {
+    let mut app = with_workflow(&[], false);
+    assert_eq!((open(&app).when.as_str(), open(&app).scheduled), ("When you press Run", None));
+
+    app.edit_workflow();
+    app.set_workflow_schedule(Some(WorkflowEvery::Week { weekday: 0 }));
+    assert_eq!(app.flows.draft.as_ref().unwrap().time, "08:00");
+    let steps = texts(&["Read the sales file", "Write a summary"]);
+    for wrong in ["", "25:00", "8", "08:60", "08:5"] {
+        app.flows.draft.as_mut().unwrap().time = wrong.into();
+        assert!(!app.save_workflow("Monday email", &steps), "{wrong}");
+        let error = app.flows.draft.as_ref().unwrap().error.clone();
+        assert_eq!(error.as_deref(), Some("Write the time like 08:00."));
+    }
+    app.flows.draft.as_mut().unwrap().time = " 9:30 ".into();
+    assert!(app.save_workflow("Monday email", &steps));
+    assert_eq!(open(&app).when, "Every Monday at 09:30");
+    assert_eq!(open(&app).scheduled, Some(true));
+    let row = app.workflow_rows().remove(0);
+    assert_eq!((row.about.as_str(), row.status), ("2 steps · Every Monday at 09:30", Some("On")));
+
+    app.flip_workflow_schedule();
+    assert_eq!(open(&app).scheduled, Some(false));
+    assert_eq!(app.workflow_rows()[0].status, Some("Off"));
+
+    // Editing keeps the schedule as it was, off included.
+    app.edit_workflow();
+    assert_eq!(app.flows.draft.as_ref().unwrap().time, "09:30");
+    app.set_workflow_schedule(Some(WorkflowEvery::Month));
+    assert!(app.save_workflow("Monday email", &steps));
+    assert_eq!(open(&app).when, "The first day of every month at 09:30");
+    assert_eq!(open(&app).scheduled, Some(false));
+    app.edit_workflow();
+    app.set_workflow_schedule(None);
+    assert!(app.save_workflow("Monday email", &steps));
+    assert_eq!(open(&app).scheduled, None);
+}
+
+#[test]
+fn home_shows_workflows_that_need_a_person() {
+    let mut app = with_workflow(&["Sales went up."], true);
+    app.run_workflow();
+    wait_for(&mut app, RunProgress::Waiting);
+    app.open_home();
+    assert!(!app.home.is_empty());
+    assert_eq!(app.home.workflows.len(), 1);
+    let waiting = app.home.workflows[0].clone();
+    assert_eq!(waiting.name, "Monday email");
+
+    app.show_workflow(&waiting.id);
+    assert_eq!(app.active_page, NavPage::Workflows);
+    assert_eq!(open(&app).id, waiting.id);
+    app.answer_workflow(false);
+    wait_for(&mut app, RunProgress::Idle);
+    app.open_home();
+    assert!(app.home.workflows.is_empty());
+}
+
+#[test]
+fn home_shows_a_scheduled_workflow_that_failed() {
+    // Without replies every step fails.
+    let mut app = with_workflow(&[], false);
+    app.run_workflow();
+    wait_for(&mut app, RunProgress::Idle);
+    app.open_home();
+    // The person who pressed Run saw it fail.
+    assert!(app.home.missed.is_empty());
+    app.open_place(Place::Workflows);
+    app.edit_workflow();
+    app.set_workflow_schedule(Some(WorkflowEvery::Day));
+    assert!(app.save_workflow("Monday email", &texts(&["Read", "Write"])));
+    app.open_home();
+    assert_eq!(app.home.missed.len(), 1);
+    assert_eq!(app.home.missed[0].name, "Monday email");
+}

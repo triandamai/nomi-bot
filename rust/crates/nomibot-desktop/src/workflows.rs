@@ -1,5 +1,6 @@
 //! Workflows: steps the crew does again and again, one after another.
 
+use crate::navigation::Place;
 use crate::organization::ago;
 use crate::state::DesktopAppState;
 use nomibot_core::*;
@@ -25,6 +26,10 @@ pub struct WorkflowDraft {
     pub name: String,
     pub steps: Vec<StepDraft>,
     pub ask: bool,
+    /// Empty when it only starts by hand.
+    pub schedule: Option<WorkflowSchedule>,
+    /// The time as it was typed.
+    pub time: String,
     pub error: Option<String>,
 }
 
@@ -51,6 +56,9 @@ pub struct WorkflowRow {
 pub struct WorkflowDetails {
     pub id: String,
     pub name: String,
+    pub when: String,
+    /// Whether the schedule is on. Empty without one.
+    pub scheduled: Option<bool>,
     pub steps: Vec<StepRow>,
     pub progress: RunProgress,
     pub last: String,
@@ -125,6 +133,8 @@ impl WorkflowDraft {
             name: graph.name.clone(),
             steps: steps.collect::<Option<_>>()?,
             ask,
+            schedule: graph.schedule,
+            time: graph.schedule.map_or_else(String::new, |s| clock(s.minute)),
             error: None,
         })
     }
@@ -164,8 +174,38 @@ impl WorkflowDraft {
             edges: edges.collect(),
             nodes,
             max_loop_iterations: 1,
+            schedule: self.schedule,
         }
     }
+}
+
+pub const WEEKDAYS: [&str; 7] =
+    ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+fn clock(minute: u32) -> String {
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+/// Reads a time such as 08:00 or 9:30.
+fn minute_of(text: &str) -> Option<u32> {
+    let (hour, minute) = text.trim().split_once(':')?;
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(hour) || !digits(minute) || minute.len() != 2 || hour.len() > 2 {
+        return None;
+    }
+    let (hour, minute): (u32, u32) = (hour.parse().ok()?, minute.parse().ok()?);
+    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+}
+
+fn when_text(schedule: &WorkflowSchedule) -> String {
+    let day = match schedule.every {
+        WorkflowEvery::Day => "Every day".into(),
+        WorkflowEvery::Week { weekday } => {
+            format!("Every {}", WEEKDAYS[usize::from(weekday) % WEEKDAYS.len()])
+        }
+        WorkflowEvery::Month => "The first day of every month".to_owned(),
+    };
+    format!("{day} at {}", clock(schedule.minute))
 }
 
 fn progress(run: Option<&WorkflowRunView>) -> RunProgress {
@@ -221,15 +261,20 @@ impl DesktopAppState {
         let row = |graph: &WorkflowGraph| {
             let work = |n: &&WorkflowNode| is_step(n) && n.kind != WorkflowNodeKind::Approval;
             let about = match graph.nodes.iter().filter(work).count() {
-                1 => "1 step".into(),
+                1 => "1 step".to_owned(),
                 steps => format!("{steps} steps"),
             };
             WorkflowRow {
                 id: graph.id.clone(),
                 name: graph.name.clone(),
-                about,
+                about: match &graph.schedule {
+                    Some(schedule) => format!("{about} · {}", when_text(schedule)),
+                    None => about,
+                },
                 status: match progress(self.last_run(&graph.id)) {
-                    RunProgress::Idle => None,
+                    RunProgress::Idle => {
+                        graph.schedule.map(|s| if s.enabled { "On" } else { "Off" })
+                    }
                     RunProgress::Running => Some("Running"),
                     RunProgress::Waiting => Some("Waiting for you"),
                 },
@@ -281,6 +326,8 @@ impl DesktopAppState {
         Some(WorkflowDetails {
             id: graph.id.clone(),
             name: graph.name.clone(),
+            when: graph.schedule.map_or_else(|| "When you press Run".into(), |s| when_text(&s)),
+            scheduled: graph.schedule.map(|s| s.enabled),
             steps: steps.collect(),
             progress,
             last: run.map_or_else(|| "Never run.".into(), last_run_text),
@@ -352,6 +399,13 @@ impl DesktopAppState {
             draft.error = Some("Give it a name and describe each step to save.".into());
             return false;
         }
+        if let Some(schedule) = &mut draft.schedule {
+            let Some(minute) = minute_of(&draft.time) else {
+                draft.error = Some("Write the time like 08:00.".into());
+                return false;
+            };
+            schedule.minute = minute;
+        }
         draft.error = None;
         let save = Command::SaveWorkflow {
             graph: draft.to_graph(description),
@@ -390,6 +444,36 @@ impl DesktopAppState {
             let input = serde_json::json!({});
             self.run_in_background(Command::RunWorkflow { workflow_id, input });
         }
+    }
+
+    /// Chooses whether the workflow being written starts by itself.
+    pub fn set_workflow_schedule(&mut self, every: Option<WorkflowEvery>) {
+        let Some(draft) = &mut self.flows.draft else {
+            return;
+        };
+        if draft.time.trim().is_empty() {
+            draft.time = clock(8 * 60);
+        }
+        let enabled = draft.schedule.is_none_or(|s| s.enabled);
+        draft.schedule = every.map(|every| WorkflowSchedule { every, minute: 0, enabled });
+    }
+
+    /// Turns the schedule of the open workflow on or off.
+    pub fn flip_workflow_schedule(&mut self) {
+        let Some(mut graph) = self.open_graph().cloned() else {
+            return;
+        };
+        if let Some(schedule) = &mut graph.schedule {
+            schedule.enabled = !schedule.enabled;
+            let expected_revision = Some(graph.revision);
+            self.flows.selected = Some(graph.id.clone());
+            let _ = self.dispatch(Command::SaveWorkflow { graph, expected_revision });
+        }
+    }
+
+    pub fn show_workflow(&mut self, id: &str) {
+        self.open_place(Place::Workflows);
+        self.flows.selected = Some(id.to_owned());
     }
 
     fn open_run_id(&self) -> Option<String> {

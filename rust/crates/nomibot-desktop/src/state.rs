@@ -1299,6 +1299,7 @@ impl DesktopAppState {
                 },
             ],
             max_loop_iterations: 3,
+            schedule: None,
         };
         let id = graph.id.clone();
         if self

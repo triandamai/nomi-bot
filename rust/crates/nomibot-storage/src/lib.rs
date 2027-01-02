@@ -12,6 +12,7 @@ mod organization;
 mod overview;
 mod plans;
 pub mod repo;
+mod schedule;
 mod tasks;
 pub mod vector;
 
