@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 15;
+pub const CURRENT_SCHEMA_VERSION: i32 = 16;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -801,8 +801,21 @@ CREATE TABLE IF NOT EXISTS workflow_schedules (
 );
 "#;
 
+/// Keeps no link to the agent, so the count stays when a crew member is removed.
+const MIGRATION_V16: &str = r#"
+CREATE TABLE IF NOT EXISTS usage_requests (
+    id INTEGER PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    agent_name TEXT NOT NULL,
+    acp_flavor TEXT,
+    provider_id TEXT NOT NULL,
+    at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_requests_at ON usage_requests(at_ms);
+"#;
+
 /// Migrations that need nothing beyond their SQL, in order.
-const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10), (11, MIGRATION_V11), (12, MIGRATION_V12), (13, MIGRATION_V13), (14, MIGRATION_V14), (15, MIGRATION_V15)];
+const SQL_MIGRATIONS: &[(i32, &str)] = &[(10, MIGRATION_V10), (11, MIGRATION_V11), (12, MIGRATION_V12), (13, MIGRATION_V13), (14, MIGRATION_V14), (15, MIGRATION_V15), (16, MIGRATION_V16)];
 
 pub fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
     let mut version: i32 = conn

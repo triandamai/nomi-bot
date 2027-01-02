@@ -20,14 +20,14 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn enum_to_str<T: serde::Serialize>(val: &T) -> String {
+pub(crate) fn enum_to_str<T: serde::Serialize>(val: &T) -> String {
     serde_json::to_value(val)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
 }
 
-fn str_to_enum<T: serde::de::DeserializeOwned + Default>(s: &str) -> T {
+pub(crate) fn str_to_enum<T: serde::de::DeserializeOwned + Default>(s: &str) -> T {
     serde_json::from_value(Value::String(s.to_owned())).unwrap_or_default()
 }
 

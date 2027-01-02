@@ -189,6 +189,7 @@ impl NomiBotEngine {
                 let provider = self
                     .resolve_provider(&scout.provider_id, &scout.model_id)
                     .ok()?;
+                self.count_request(&scout);
                 let mut stream = provider
                     .complete_stream(LlmRequest {
                         system,
@@ -207,6 +208,7 @@ impl NomiBotEngine {
                 answer
             }
             AgentRuntimeKind::AcpCli => {
+                self.count_request(&scout);
                 // A channel of its own keeps this out of Scout's conversation.
                 let (quiet, _) = broadcast::channel(16);
                 let input = TurnInput {

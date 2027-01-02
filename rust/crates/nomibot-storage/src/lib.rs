@@ -14,6 +14,7 @@ mod plans;
 pub mod repo;
 mod schedule;
 mod tasks;
+mod usage;
 pub mod vector;
 
 pub use agent_tables::{AgentTableSandbox, MAX_TABLE_BYTES, MAX_TABLE_ROWS};

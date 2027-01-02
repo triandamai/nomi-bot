@@ -11,6 +11,7 @@ mod projects;
 mod shortcuts;
 mod state;
 mod threads;
+mod usage;
 mod workflows;
 mod views;
 mod web_view;
@@ -63,6 +64,7 @@ pub struct NomiBotApp {
     pub threads_scroll: ScrollHandle,
     pub workflows_scroll: ScrollHandle,
     pub library_scroll: ScrollHandle,
+    pub usage_scroll: ScrollHandle,
     pub member_scroll: ScrollHandle,
     pub new_crew_scroll: ScrollHandle,
     pub new_project_scroll: ScrollHandle,
@@ -357,6 +359,7 @@ impl NomiBotApp {
             threads_scroll: ScrollHandle::new(),
             workflows_scroll: ScrollHandle::new(),
             library_scroll: ScrollHandle::new(),
+            usage_scroll: ScrollHandle::new(),
             member_scroll: ScrollHandle::new(),
             new_crew_scroll: ScrollHandle::new(),
             new_project_scroll: ScrollHandle::new(),
@@ -646,6 +649,7 @@ impl Render for NomiBotApp {
             | NavPage::Host => self.render_workspace_hub(window, cx).into_any_element(),
             NavPage::Workflows => self.render_workflows_stage(cx).into_any_element(),
             NavPage::Library => self.render_library(cx).into_any_element(),
+            NavPage::Usage => self.render_usage(cx).into_any_element(),
             NavPage::DesignSystem => self.render_ds_gallery(cx).into_any_element(),
             NavPage::Organization | NavPage::Discover => self.render_organization(cx).into_any_element(),
         };
@@ -671,7 +675,7 @@ impl Render for NomiBotApp {
             .flex_col()
             .child(self.render_titlebar(window, cx))
             .child(nv_app_shell(
-                self.render_spine(cx),
+                self.render_spine(window, cx),
                 rail,
                 stage,
                 right_panel,

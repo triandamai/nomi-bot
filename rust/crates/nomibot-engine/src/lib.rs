@@ -586,7 +586,10 @@ impl NomiBotEngine {
             cancel_flag,
         };
         let mut result = match folder {
-            Ok(_) => runtime.run_turn(input).await,
+            Ok(_) => {
+                self.count_request(&agent);
+                runtime.run_turn(input).await
+            }
             Err(error) => Err(error),
         };
         if let Ok(TurnOutcome::Reply { text, blocks, .. }) = &result {
@@ -1029,6 +1032,13 @@ impl NomiBotEngine {
         });
     }
 
+    /// Counts for the Usage page. Work goes on when it cannot be counted.
+    pub(crate) fn count_request(&self, agent: &AgentProfile) {
+        if let Err(error) = self.storage.record_request(agent, now_ms()) {
+            tracing::warn!("a request was not counted: {error}");
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn execute_agent_turn(
         &self,
@@ -1060,6 +1070,7 @@ impl NomiBotEngine {
 
         let result = match agent.runtime_kind {
             AgentRuntimeKind::AcpCli => {
+                self.count_request(&agent);
                 AcpCliRuntime::new(self.live_tx.clone())
                     .run_turn(input)
                     .await
@@ -1075,6 +1086,7 @@ impl NomiBotEngine {
                     self.context.clone(),
                     self.live_tx.clone(),
                 );
+                self.count_request(&agent);
                 rt.run_turn(input).await
             }
         };

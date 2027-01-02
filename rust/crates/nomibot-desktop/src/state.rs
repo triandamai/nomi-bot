@@ -70,6 +70,7 @@ pub enum NavPage {
     Discover,
     Scout,
     Library,
+    Usage,
     Workflows,
     Plugins,
     Host,
@@ -115,6 +116,17 @@ pub enum ModelFetchState {
 }
 
 impl ModelPickerProvider {
+    /// The provider behind a saved account.
+    pub fn of_account(provider_id: &str) -> Self {
+        Self::Api(match provider_id {
+            "anthropic" => ProviderKind::Anthropic,
+            "openai" => ProviderKind::OpenAiCompatible,
+            "gemini" => ProviderKind::Gemini,
+            "deepseek" => ProviderKind::DeepSeek,
+            _ => ProviderKind::Ollama,
+        })
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Cli(AcpFlavor::Antigravity) => "Antigravity",
@@ -199,6 +211,7 @@ pub struct DesktopAppState {
     pub scout: Option<ScoutDashboardSnapshot>,
     pub workflows: Option<WorkflowListSnapshot>,
     pub library: crate::library::LibraryState,
+    pub usage: crate::usage::UsageState,
     pub plugins: Option<PluginsStudioSnapshot>,
     pub memory: Option<MemoryExplorerSnapshot>,
     pub host_status: Option<HostStatusSnapshot>,
@@ -377,6 +390,7 @@ impl DesktopAppState {
             scout: None,
             workflows: None,
             library: Default::default(),
+            usage: Default::default(),
             plugins: None,
             memory: None,
             host_status: None,
@@ -676,13 +690,7 @@ impl DesktopAppState {
                     return ModelPickerProvider::Cli(fl);
                 }
             }
-            return match a.agent.provider_id.as_str() {
-                "anthropic" => ModelPickerProvider::Api(ProviderKind::Anthropic),
-                "openai" => ModelPickerProvider::Api(ProviderKind::OpenAiCompatible),
-                "gemini" => ModelPickerProvider::Api(ProviderKind::Gemini),
-                "deepseek" => ModelPickerProvider::Api(ProviderKind::DeepSeek),
-                _ => ModelPickerProvider::Api(ProviderKind::Ollama),
-            };
+            return ModelPickerProvider::of_account(&a.agent.provider_id);
         }
         self.default_cli_flavor
             .map(ModelPickerProvider::Cli)
@@ -903,6 +911,7 @@ impl DesktopAppState {
             self.refresh_organization();
             self.refresh_home();
             self.refresh_threads();
+            self.refresh_usage();
         }
         dirty || repaint
     }
@@ -1022,6 +1031,7 @@ impl DesktopAppState {
         self.refresh_organization();
         self.refresh_home();
         self.refresh_threads();
+        self.refresh_usage();
     }
 
     pub fn push_console(&mut self, level: ConsoleLevel, text: impl Into<String>) {

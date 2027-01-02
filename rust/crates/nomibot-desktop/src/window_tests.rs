@@ -65,6 +65,7 @@ fn shortcuts_move_between_pages_without_a_click(cx: &mut TestAppContext) {
         ("secondary-5", NavPage::Threads),
         ("secondary-6", NavPage::Workflows),
         ("secondary-7", NavPage::Library),
+        ("secondary-8", NavPage::Usage),
         ("secondary-,", NavPage::WorkspaceHub),
         ("secondary-1", NavPage::Home),
     ] {
@@ -696,7 +697,7 @@ fn a_workflow_is_written_saved_and_run(cx: &mut TestAppContext) {
 fn every_place_fits_on_one_line_in_the_menu(cx: &mut TestAppContext) {
     let (_, cx) = open_ready(cx);
     let home = cx.debug_bounds("place-Home").unwrap().size.height;
-    for name in ["place-Threads", "place-Studio", "place-Library", "place-Workflows", "place-Discover"] {
+    for name in ["place-Threads", "place-Studio", "place-Library", "place-Workflows", "place-Discover", "place-Usage"] {
         let height = cx.debug_bounds(name).unwrap().size.height;
         assert!(height < home + px(2.0), "{name}: {height}, not {home}");
     }
@@ -767,5 +768,42 @@ fn one_crew_member_is_chosen_in_the_message_box(cx: &mut TestAppContext) {
         assert_eq!(last.plan.description, "Why this headline?");
         assert_eq!(last.steps.len(), 1);
         assert_eq!(app.state.asked_member().unwrap().name, "Copywriter");
+    });
+}
+
+#[gpui::test]
+fn the_menu_fits_in_the_smallest_window(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    cx.simulate_resize(gpui::size(px(940.0), px(620.0)));
+    // This page has one more button than the others.
+    app.update(cx, |app, cx| {
+        app.state.open_place(navigation::Place::Crew);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let last = cx.debug_bounds("place-Discover").unwrap();
+    let search = cx.debug_bounds("menu-search").unwrap();
+    let settings = cx.debug_bounds("place-Settings").unwrap();
+    assert!(last.bottom() <= search.top(), "{last:?} covers {search:?}");
+    assert!(settings.bottom() <= px(620.0), "{settings:?}");
+}
+
+#[gpui::test]
+fn usage_changes_from_week_to_month(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update(cx, |app, _| {
+        let storage = &app.state.engine.storage;
+        let agent = storage.get_agent("forge").unwrap().unwrap();
+        storage.record_request(&agent, crate::profile::current_time_ms()).unwrap();
+    });
+    cx.simulate_keystrokes("secondary-8");
+    cx.run_until_parked();
+    let chart = cx.debug_bounds("usage-chart").unwrap();
+    assert!(chart.size.width > px(300.0) && chart.size.height > px(150.0), "{chart:?}");
+    let month = cx.debug_bounds("usage-month").unwrap().center();
+    cx.simulate_click(month, Default::default());
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.usage.period, nomibot_core::UsagePeriod::Month);
+        assert_eq!(app.state.usage.report.total, 1);
     });
 }

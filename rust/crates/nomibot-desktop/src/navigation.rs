@@ -19,11 +19,12 @@ pub enum Place {
     Workflows,
     Crew,
     Discover,
+    Usage,
     Settings,
 }
 
 impl Place {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Home,
         Self::Threads,
         Self::Studio,
@@ -31,6 +32,7 @@ impl Place {
         Self::Workflows,
         Self::Crew,
         Self::Discover,
+        Self::Usage,
         Self::Settings,
     ];
 
@@ -43,6 +45,7 @@ impl Place {
             Self::Workflows => "Workflows",
             Self::Crew => "Crew",
             Self::Discover => "Discover",
+            Self::Usage => "Usage",
             Self::Settings => "Settings",
         }
     }
@@ -56,6 +59,7 @@ impl Place {
             Self::Workflows => IconName::GalleryVerticalEnd,
             Self::Crew => IconName::Bot,
             Self::Discover => IconName::Globe,
+            Self::Usage => IconName::ChartPie,
             Self::Settings => IconName::Settings,
         }
     }
@@ -70,6 +74,7 @@ impl NavPage {
             Self::Chats | Self::Channels | Self::NewCrew => Place::Crew,
             Self::Discover => Place::Discover,
             Self::Library => Place::Library,
+            Self::Usage => Place::Usage,
             Self::Workflows => Place::Workflows,
             Self::WorkspaceHub
             | Self::Scout
@@ -170,6 +175,12 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
             "Connect your phone",
         ),
         (
+            NavPage::Usage,
+            IconName::ChartPie,
+            "Usage",
+            "How much your crew worked",
+        ),
+        (
             NavPage::WorkspaceHub,
             IconName::Settings,
             "Settings",
@@ -253,6 +264,7 @@ impl DesktopAppState {
         self.refresh_organization();
         self.refresh_home();
         self.refresh_threads();
+        self.refresh_usage();
         if page == NavPage::Threads {
             self.choose_thread();
         }
@@ -270,6 +282,7 @@ impl DesktopAppState {
             Place::Threads => NavPage::Threads,
             Place::Studio => NavPage::Organization,
             Place::Library => NavPage::Library,
+            Place::Usage => NavPage::Usage,
             Place::Workflows => NavPage::Workflows,
             Place::Crew => NavPage::Chats,
             Place::Discover => NavPage::Discover,

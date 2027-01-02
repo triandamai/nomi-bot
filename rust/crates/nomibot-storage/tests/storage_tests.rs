@@ -2308,3 +2308,46 @@ fn schema_v14_gains_workflow_schedules() {
     let later = nomibot_storage::now_ms() + 90_000_000;
     assert_eq!(storage.claim_due_workflows(later).unwrap(), ["on"]);
 }
+
+#[test]
+fn schema_v15_gains_usage_which_outlives_the_crew_member() {
+    use nomibot_core::UsagePeriod::{Month, Week};
+    let storage = Storage::open_in_memory().unwrap();
+    storage
+        .with_conn_mut(|conn| {
+            conn.execute_batch("DROP TABLE IF EXISTS usage_requests;").unwrap();
+            conn.pragma_update(None, "user_version", 15).unwrap();
+            migrate(conn)
+        })
+        .unwrap();
+    let id = sample_thread_agent(&storage);
+    let mut agent = storage.get_agent(&id).unwrap().unwrap();
+    let now = nomibot_storage::now_ms();
+    storage.record_request(&agent, now).unwrap();
+    // More than a month ago.
+    storage.record_request(&agent, now - 40 * 86_400_000).unwrap();
+    assert_eq!(storage.usage(Week, now).unwrap().total, 1);
+
+    // A new name is used for earlier work too.
+    agent.name = "Koda Two".into();
+    agent.runtime_kind = AgentRuntimeKind::AcpCli;
+    agent.acp_flavor = Some(AcpFlavor::Codex);
+    storage.upsert_agent(&agent).unwrap();
+    storage.record_request(&agent, now).unwrap();
+    let report = storage.usage(Month, now).unwrap();
+    assert_eq!(report.crew.len(), 1);
+    assert_eq!((report.crew[0].name.as_str(), report.crew[0].count), ("Koda Two", 2));
+    assert_eq!(report.sources.len(), 2);
+
+    // An app chosen earlier does not count once the member runs on a provider again.
+    agent.runtime_kind = AgentRuntimeKind::Native;
+    storage.record_request(&agent, now).unwrap();
+    let native = storage.usage(Week, now).unwrap();
+    let native = native.sources.iter().find(|s| s.acp_flavor.is_none()).unwrap();
+    assert_eq!((native.provider_id.as_str(), native.count), ("ollama", 2));
+
+    storage.delete_agent(&id).unwrap();
+    let report = storage.usage(Week, now).unwrap();
+    assert_eq!(report.total, 3);
+    assert!(report.crew[0].name.starts_with("Koda"));
+}

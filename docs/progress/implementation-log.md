@@ -327,3 +327,15 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Looked at:** the open list and a question to one member, in pictures of the real app with sample data in a small window.
 - **Not verified:** a run with a real provider account. Windows and Linux.
 - **Checks after the final code edit:** 409 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.
+
+## Usage
+
+- **Design:** task P10.18d. A request is one time a crew member is put to work: a chat message, a project step, a workflow step, or Scout choosing something. It counts when the work begins, so a failed one counts too.
+- **Stored:** who, what ran them, and when, in one new table (schema 16). Never what was asked or answered. Counts stay when a crew member is removed.
+- **Left out of the design:** how much is left on a plan, the 80% warning, and finishing on this computer (P10.18k). Nomi does not get those limits, so it would have to make the numbers up.
+- **Limits:** counting begins with this version. Pictures, audio, and video made by a tool are not counted by themselves, and neither are helpers a crew member starts.
+- **Fixed on the way:** nine places did not fit in the smallest window. The menu now uses less space when the window is short.
+- **Tests:** four storage tests, two engine tests, three state tests, and two window tests, seen failing first. The menu test now expects nine places.
+- **Looked at:** the page with and without use, in pictures of the real app with sample data in a small window.
+- **Not verified:** a run with a real provider account. Windows and Linux.
+- **Checks after the final code edit:** 420 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.
