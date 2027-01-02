@@ -104,7 +104,7 @@ impl NomiBotApp {
         cx.notify();
     }
 
-    fn crew_face(&self, agent_id: &str, size: f32) -> AnyElement {
+    pub(super) fn crew_face(&self, agent_id: &str, size: f32) -> AnyElement {
         let mut crew = self.state.overview.iter().flat_map(|o| &o.agents);
         let seed = crew
             .find(|a| a.agent.id == agent_id)

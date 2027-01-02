@@ -1,5 +1,6 @@
 mod ds;
 mod home;
+mod library;
 mod navigation;
 mod new_crew;
 mod new_project;
@@ -36,6 +37,7 @@ pub struct NomiBotApp {
     pub composer: Entity<InputState>,
     pub sidebar_search_input: Entity<InputState>,
     pub thread_search_input: Entity<InputState>,
+    pub library_search_input: Entity<InputState>,
     pub workflow_name_input: Entity<InputState>,
     pub workflow_time_input: Entity<InputState>,
     /// One for each step of the workflow being written.
@@ -60,6 +62,8 @@ pub struct NomiBotApp {
     pub home_scroll: ScrollHandle,
     pub threads_scroll: ScrollHandle,
     pub workflows_scroll: ScrollHandle,
+    pub library_scroll: ScrollHandle,
+    pub member_scroll: ScrollHandle,
     pub new_crew_scroll: ScrollHandle,
     pub new_project_scroll: ScrollHandle,
     pub workspace_scroll: ScrollHandle,
@@ -116,6 +120,8 @@ impl NomiBotApp {
             cx.subscribe(&workflow_name_input, save_on_enter);
         let thread_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search threads"));
+        let library_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search your crew"));
         let sidebar_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let command_search_input = cx.new(|cx| {
@@ -233,6 +239,14 @@ impl NomiBotApp {
                 }
             });
 
+        let sub_library =
+            cx.subscribe(&library_search_input, |this, state, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.state.library.search = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+
         let sub_cmd =
             cx.subscribe(&command_search_input, |this, state, ev: &InputEvent, cx| {
                 match ev {
@@ -318,6 +332,7 @@ impl NomiBotApp {
             composer,
             sidebar_search_input,
             thread_search_input,
+            library_search_input,
             workflow_name_input,
             workflow_time_input,
             workflow_step_inputs: vec![],
@@ -341,6 +356,8 @@ impl NomiBotApp {
             home_scroll: ScrollHandle::new(),
             threads_scroll: ScrollHandle::new(),
             workflows_scroll: ScrollHandle::new(),
+            library_scroll: ScrollHandle::new(),
+            member_scroll: ScrollHandle::new(),
             new_crew_scroll: ScrollHandle::new(),
             new_project_scroll: ScrollHandle::new(),
             workspace_scroll: ScrollHandle::new(),
@@ -368,6 +385,7 @@ impl NomiBotApp {
                 sub_composer,
                 sub_search,
                 sub_threads,
+                sub_library,
                 sub_workflow_name,
                 sub_workflow_time,
                 sub_cmd,
@@ -600,11 +618,12 @@ impl Render for NomiBotApp {
 
         let page = self.state.active_page;
         let opened = self.shown_page.replace(page) != Some(page);
-        if opened && matches!(page, NavPage::Home | NavPage::NewProject | NavPage::Threads) {
+        if opened && matches!(page, NavPage::Home | NavPage::NewProject | NavPage::Threads | NavPage::Library) {
             // Typing works right away, however the page was opened.
             cx.defer_in(window, move |this, window, cx| {
                 let input = match page {
                     NavPage::Threads => &this.composer,
+                    NavPage::Library => &this.library_search_input,
                     _ => &this.new_project_about_input,
                 };
                 input.update(cx, |input, cx| input.focus(window, cx));
@@ -626,6 +645,7 @@ impl Render for NomiBotApp {
             | NavPage::Plugins
             | NavPage::Host => self.render_workspace_hub(window, cx).into_any_element(),
             NavPage::Workflows => self.render_workflows_stage(cx).into_any_element(),
+            NavPage::Library => self.render_library(cx).into_any_element(),
             NavPage::DesignSystem => self.render_ds_gallery(cx).into_any_element(),
             NavPage::Organization | NavPage::Discover => self.render_organization(cx).into_any_element(),
         };

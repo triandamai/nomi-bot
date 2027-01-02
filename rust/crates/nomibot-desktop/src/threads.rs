@@ -220,9 +220,14 @@ impl DesktopAppState {
         }
     }
 
-    /// Opens an empty thread with the lead of the crew. One that is still empty is used again.
+    /// Opens an empty thread with the lead of the crew.
     pub fn start_thread(&mut self) {
-        let agent_id = self.lead_id();
+        self.start_thread_with(&self.lead_id());
+    }
+
+    /// Opens an empty thread with one crew member. One that is still empty is used again.
+    pub fn start_thread_with(&mut self, agent_id: &str) {
+        let agent_id = agent_id.to_owned();
         let threads = self.engine.storage.list_threads(&agent_id).unwrap_or_default();
         let empty = |t: &ThreadSummary| t.message_count == 0 && t.title == NEW_THREAD_TITLE;
         let thread_id = match threads.into_iter().find(empty) {

@@ -15,6 +15,7 @@ pub enum Place {
     Home,
     Threads,
     Studio,
+    Library,
     Workflows,
     Crew,
     Discover,
@@ -22,10 +23,11 @@ pub enum Place {
 }
 
 impl Place {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Home,
         Self::Threads,
         Self::Studio,
+        Self::Library,
         Self::Workflows,
         Self::Crew,
         Self::Discover,
@@ -37,6 +39,7 @@ impl Place {
             Self::Home => "Home",
             Self::Threads => "Threads",
             Self::Studio => "Studio",
+            Self::Library => "Library",
             Self::Workflows => "Workflows",
             Self::Crew => "Crew",
             Self::Discover => "Discover",
@@ -49,6 +52,7 @@ impl Place {
             Self::Home => IconName::LayoutDashboard,
             Self::Threads => IconName::Inbox,
             Self::Studio => IconName::Folder,
+            Self::Library => IconName::BookOpen,
             Self::Workflows => IconName::GalleryVerticalEnd,
             Self::Crew => IconName::Bot,
             Self::Discover => IconName::Globe,
@@ -65,6 +69,7 @@ impl NavPage {
             Self::Organization | Self::NewProject | Self::Project => Place::Studio,
             Self::Chats | Self::Channels | Self::NewCrew => Place::Crew,
             Self::Discover => Place::Discover,
+            Self::Library => Place::Library,
             Self::Workflows => Place::Workflows,
             Self::WorkspaceHub
             | Self::Scout
@@ -139,6 +144,12 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
             IconName::Bell,
             "Scout",
             "Follow-ups & quiet routines",
+        ),
+        (
+            NavPage::Library,
+            IconName::BookOpen,
+            "Library",
+            "Everyone in your crew, and what runs them",
         ),
         (
             NavPage::Workflows,
@@ -258,6 +269,7 @@ impl DesktopAppState {
             Place::Home => NavPage::Home,
             Place::Threads => NavPage::Threads,
             Place::Studio => NavPage::Organization,
+            Place::Library => NavPage::Library,
             Place::Workflows => NavPage::Workflows,
             Place::Crew => NavPage::Chats,
             Place::Discover => NavPage::Discover,

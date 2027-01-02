@@ -307,3 +307,12 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Looked at:** the list, the editor, and a waiting workflow on Home, in pictures of the real app with sample data in a small window.
 - **Not verified:** a real wait until the clock reaches the time. Tests move the time instead. Windows and Linux.
 - **Checks after the final code edit:** 399 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.
+
+## Library
+
+- **Design:** task P10.18b. The Library lists everyone in the crew. Connectors (P10.18i) and choosing whom Nomi may pick (P10.18j) are left out, because nothing behind them works yet.
+- **Different from the design:** it shows the instructions a crew member was given instead of "Good at" labels, because no such labels are stored.
+- **Tests:** four state tests and two window tests, seen failing first. The menu test now expects eight places.
+- **Looked at:** a short crew and a long one, in pictures of the real app with sample data in a small window.
+- **Not verified:** a run with a real provider account. Windows and Linux.
+- **Checks after the final code edit:** 405 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.

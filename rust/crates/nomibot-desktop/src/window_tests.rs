@@ -64,6 +64,7 @@ fn shortcuts_move_between_pages_without_a_click(cx: &mut TestAppContext) {
         ("secondary-4", NavPage::Discover),
         ("secondary-5", NavPage::Threads),
         ("secondary-6", NavPage::Workflows),
+        ("secondary-7", NavPage::Library),
         ("secondary-,", NavPage::WorkspaceHub),
         ("secondary-1", NavPage::Home),
     ] {
@@ -695,8 +696,54 @@ fn a_workflow_is_written_saved_and_run(cx: &mut TestAppContext) {
 fn every_place_fits_on_one_line_in_the_menu(cx: &mut TestAppContext) {
     let (_, cx) = open_ready(cx);
     let home = cx.debug_bounds("place-Home").unwrap().size.height;
-    for name in ["place-Threads", "place-Studio", "place-Workflows", "place-Discover"] {
+    for name in ["place-Threads", "place-Studio", "place-Library", "place-Workflows", "place-Discover"] {
         let height = cx.debug_bounds(name).unwrap().size.height;
         assert!(height < home + px(2.0), "{name}: {height}, not {home}");
     }
+}
+
+#[gpui::test]
+fn the_library_finds_a_member_and_starts_a_thread(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    cx.simulate_keystrokes("secondary-7");
+    cx.run_until_parked();
+    // Typing searches at once.
+    cx.simulate_input("forge");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert_eq!(app.state.library_members().len(), 1));
+    let card = cx.debug_bounds("member-card").unwrap();
+    assert!(card.size.width == px(340.0) && card.size.height > px(150.0), "{card:?}");
+
+    let start = cx.debug_bounds("start-member-thread").unwrap().center();
+    cx.simulate_click(start, Default::default());
+    cx.run_until_parked();
+    cx.simulate_input("Fix the login page");
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.state.active_page, NavPage::Threads);
+        assert_eq!(app.state.selected_agent_id, "forge");
+        assert_eq!(app.composer.read(cx).value(), "Fix the login page");
+    });
+}
+
+#[gpui::test]
+fn the_open_member_stays_in_view_beside_a_long_list(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update(cx, |app, cx| {
+        app.state.open_organization(OrganizationTab::Overview);
+        assert!(app.state.create_organization("Acme"));
+        assert!(app.state.create_project("Launch"));
+        assert!(app.state.install_studio_crew());
+        app.state.open_place(navigation::Place::Library);
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(px(940.0), px(620.0)));
+    cx.run_until_parked();
+    let before = cx.debug_bounds("member-card").unwrap();
+    app.update(cx, |app, cx| {
+        assert!(app.library_scroll.max_offset().height > px(100.0));
+        app.library_scroll.scroll_to_bottom();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("member-card").unwrap(), before);
 }

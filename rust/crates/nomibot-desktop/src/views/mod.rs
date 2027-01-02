@@ -6,6 +6,7 @@ pub mod ds_gallery;
 pub mod home;
 pub mod host;
 pub mod inspector;
+pub mod library;
 pub mod new_crew;
 pub mod new_project;
 pub mod organization;

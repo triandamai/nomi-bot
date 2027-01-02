@@ -151,7 +151,7 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 ## Phase 10 — Project workspace
 
-**Status: In progress.** The project page works; P10.18b to P10.19, and runs with real accounts remain. Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
+**Status: In progress.** The project page works; P10.18d to P10.19, and runs with real accounts remain. Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
 
 Project type and shared folder (engine, ADR 0025):
 
@@ -192,7 +192,9 @@ Matching the updated design (desktop):
 - [x] P10.23 Start a project from the box on Home too. Questions go to the Crew page through a link under it.
 - [x] P10.17 Projects page grouped into Code and Creative, opening straight to the work. Older projects without a type are listed last.
 - [x] P10.18a Threads page with every conversation in one list, and Projects renamed to Studio (ADR 0030).
-- [ ] P10.18b Library page.
+- [x] P10.18b Library page: everyone in the crew, how they work, what runs them, and a thread with any of them.
+- [ ] P10.18i Connectors in the Library (Google Drive, Gmail, Slack, and others). Needs a browser sign-in, which Nomi does not have yet.
+- [ ] P10.18j Choose whom Nomi may pick for work. Project plans need fixed roles today, so turning someone off would break them.
 - [x] P10.18c Workflows as its own place: write, run, watch, stop, and answer (ADR 0031).
 - [x] P10.18f Workflows that start on a schedule, with on and off (ADR 0032).
 - [x] P10.18g Waiting workflows and failed scheduled ones on Home.

@@ -94,6 +94,7 @@ fn every_page_belongs_to_one_place() {
             NavPage::Home,
             NavPage::Threads,
             NavPage::Organization,
+            NavPage::Library,
             NavPage::Workflows,
             NavPage::Chats,
             NavPage::Discover,
@@ -105,7 +106,7 @@ fn every_page_belongs_to_one_place() {
     assert_eq!(NavPage::NewProject.place(), Place::Studio);
     assert_eq!(NavPage::Scout.place(), Place::Settings);
     let names = Place::ALL.map(Place::label);
-    assert_eq!(names, ["Home", "Threads", "Studio", "Workflows", "Crew", "Discover", "Settings"]);
+    assert_eq!(names, ["Home", "Threads", "Studio", "Library", "Workflows", "Crew", "Discover", "Settings"]);
 }
 
 #[test]

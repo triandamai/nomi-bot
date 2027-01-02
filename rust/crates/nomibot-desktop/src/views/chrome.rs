@@ -54,6 +54,7 @@ impl NomiBotApp {
             NavPage::Organization => "Studio".into(),
             NavPage::Discover => "Discover".into(),
             NavPage::Workflows => "Workflows".into(),
+            NavPage::Library => "Library".into(),
         };
 
         TitleBar::new().bg(t.rail).child(
