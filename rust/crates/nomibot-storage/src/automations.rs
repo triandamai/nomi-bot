@@ -1,4 +1,5 @@
 use crate::database::{db, Storage};
+use crate::schedule::next_due;
 use crate::repo::append_event_to_connection;
 use crate::tasks::create_plan;
 use nomibot_core::*;
@@ -14,6 +15,20 @@ fn json<T: Serialize>(value: &T) -> Result<String, CoreError> {
         .map_err(|_| CoreError::runtime("Could not save the automation.", false))
 }
 
+fn workflow_run_from_row(row: &Row<'_>) -> rusqlite::Result<WorkflowRunView> {
+    Ok(WorkflowRunView {
+        id: row.get(0)?,
+        workflow_id: row.get(1)?,
+        status: row.get(2)?,
+        current_node: row.get(3)?,
+        output: row
+            .get::<_, Option<String>>(4)?
+            .and_then(|s| serde_json::from_str(&s).ok()),
+        started_at_ms: row.get::<_, i64>(5)? as u64,
+        finished_at_ms: row.get::<_, Option<i64>>(6)?.map(|v| v as u64),
+    })
+}
+
 fn from_json<T: DeserializeOwned>(row: &Row<'_>, column: usize) -> rusqlite::Result<T> {
     serde_json::from_str(&row.get::<_, String>(column)?).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -22,6 +37,28 @@ fn from_json<T: DeserializeOwned>(row: &Row<'_>, column: usize) -> rusqlite::Res
             Box::new(error),
         )
     })
+}
+
+/// Saves when a workflow starts next, or forgets it when it has no active schedule.
+pub(crate) fn plan_workflow(
+    conn: &Connection,
+    graph: &WorkflowGraph,
+    after_ms: u64,
+) -> Result<(), CoreError> {
+    let schedule = graph.schedule.as_ref();
+    let next = schedule.and_then(|s| next_due(s, after_ms, &chrono::Local));
+    let saved = match next {
+        Some(at) => conn.execute(
+            "INSERT INTO workflow_schedules (workflow_id, next_due_at_ms) VALUES (?1, ?2)
+             ON CONFLICT(workflow_id) DO UPDATE SET next_due_at_ms = excluded.next_due_at_ms",
+            params![graph.id, at as i64],
+        ),
+        None => conn.execute(
+            "DELETE FROM workflow_schedules WHERE workflow_id = ?1",
+            params![graph.id],
+        ),
+    };
+    db(saved, "save schedule").map(|_| ())
 }
 
 fn status_text(status: AutomationRunStatus) -> &'static str {
@@ -635,6 +672,36 @@ impl Storage {
         })
     }
 
+    /// Takes every workflow whose time has come and sets its next time.
+    /// A workflow that missed many times while the app was closed is still due only once.
+    pub fn claim_due_workflows(&self, now_ms: u64) -> Result<Vec<String>, CoreError> {
+        self.with_conn_mut(|conn| {
+            let tx = db(conn.transaction(), "start schedule")?;
+            let due: Vec<(String, WorkflowGraph)> = {
+                let mut statement = db(
+                    tx.prepare(
+                        "SELECT w.id, w.graph_json FROM workflow_schedules s
+                         JOIN workflows w ON w.id = s.workflow_id
+                         WHERE s.next_due_at_ms <= ?1 ORDER BY s.next_due_at_ms",
+                    ),
+                    "read schedules",
+                )?;
+                let rows = db(
+                    statement.query_map(params![now_ms as i64], |row| {
+                        Ok((row.get(0)?, from_json(row, 1)?))
+                    }),
+                    "read schedules",
+                )?;
+                db(rows.collect(), "read schedules")?
+            };
+            for (_, graph) in &due {
+                plan_workflow(&tx, graph, now_ms)?;
+            }
+            db(tx.commit(), "save schedules")?;
+            Ok(due.into_iter().map(|(id, _)| id).collect())
+        })
+    }
+
     pub fn get_workflow_run(&self, run_id: &str) -> Result<Option<WorkflowRunView>, CoreError> {
         self.with_conn(|conn| {
             db(
@@ -643,23 +710,106 @@ impl Storage {
                             finished_at_ms
                      FROM workflow_runs WHERE id = ?1",
                     params![run_id],
-                    |row| {
-                        Ok(WorkflowRunView {
-                            id: row.get(0)?,
-                            workflow_id: row.get(1)?,
-                            status: row.get(2)?,
-                            current_node: row.get(3)?,
-                            output: row
-                                .get::<_, Option<String>>(4)?
-                                .and_then(|s| serde_json::from_str(&s).ok()),
-                            started_at_ms: row.get::<_, i64>(5)? as u64,
-                            finished_at_ms: row.get::<_, Option<i64>>(6)?.map(|v| v as u64),
-                        })
-                    },
+                    workflow_run_from_row,
                 )
                 .optional(),
                 "read workflow run",
             )
+        })
+    }
+
+    /// Saves a new run, unless this workflow is still running or waiting for a person.
+    pub fn start_workflow_run(&self, run: &WorkflowRunView) -> Result<bool, CoreError> {
+        self.with_conn(|conn| {
+            let added = db(
+                conn.execute(
+                    "INSERT INTO workflow_runs (id, workflow_id, status, current_node, started_at_ms)
+                     SELECT ?1, ?2, ?3, ?4, ?5
+                     WHERE NOT EXISTS (SELECT 1 FROM workflow_runs WHERE workflow_id = ?2
+                                       AND status IN ('running', 'awaiting_approval'))",
+                    params![
+                        run.id,
+                        run.workflow_id,
+                        run.status,
+                        run.current_node,
+                        run.started_at_ms as i64
+                    ],
+                ),
+                "start workflow run",
+            )?;
+            Ok(added == 1)
+        })
+    }
+
+    /// Saves how far a run is. Returns false, and changes nothing, once it was stopped.
+    pub fn update_workflow_run(&self, run: &WorkflowRunView) -> Result<bool, CoreError> {
+        self.with_conn(|conn| {
+            let changed = db(
+                conn.execute(
+                    "UPDATE workflow_runs
+                     SET status = ?2, current_node = ?3, output_json = ?4, finished_at_ms = ?5
+                     WHERE id = ?1 AND status = 'running'",
+                    params![
+                        run.id,
+                        run.status,
+                        run.current_node,
+                        run.output.as_ref().map(|v| v.to_string()),
+                        run.finished_at_ms.map(|v| v as i64)
+                    ],
+                ),
+                "save workflow run",
+            )?;
+            Ok(changed == 1)
+        })
+    }
+
+    pub fn stop_workflow_run(&self, run_id: &str, now_ms: u64) -> Result<bool, CoreError> {
+        self.with_conn(|conn| {
+            let changed = db(
+                conn.execute(
+                    "UPDATE workflow_runs SET status = 'stopped', finished_at_ms = ?2
+                     WHERE id = ?1 AND status = 'running'",
+                    params![run_id, now_ms as i64],
+                ),
+                "stop workflow run",
+            )?;
+            Ok(changed == 1)
+        })
+    }
+
+    /// Nothing runs while the app is closed, so a run that was going then can never finish.
+    pub fn close_interrupted_workflow_runs(&self, now_ms: u64) -> Result<(), CoreError> {
+        self.with_conn(|conn| {
+            db(
+                conn.execute(
+                    "UPDATE workflow_runs SET status = 'interrupted', finished_at_ms = ?1
+                     WHERE status = 'running'",
+                    params![now_ms as i64],
+                ),
+                "close workflow runs",
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The last run of every workflow, the latest first.
+    pub fn last_workflow_runs(&self) -> Result<Vec<WorkflowRunView>, CoreError> {
+        self.with_conn(|conn| {
+            let mut statement = db(
+                conn.prepare(
+                    "SELECT id, workflow_id, status, current_node, output_json, started_at_ms,
+                            finished_at_ms
+                     FROM workflow_runs
+                     WHERE rowid IN (SELECT MAX(rowid) FROM workflow_runs GROUP BY workflow_id)
+                     ORDER BY rowid DESC",
+                ),
+                "list workflow runs",
+            )?;
+            let rows = db(
+                statement.query_map([], workflow_run_from_row),
+                "list workflow runs",
+            )?;
+            db(rows.collect(), "list workflow runs")
         })
     }
 

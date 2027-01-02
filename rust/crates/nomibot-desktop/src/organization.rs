@@ -2,6 +2,7 @@
 //! the current selection and turns results into words.
 
 use crate::profile::current_time_ms;
+use crate::projects::ProjectGroup;
 use crate::state::{DesktopAppState, NavPage};
 use gpui::{Image, ImageFormat};
 use nomibot_core::*;
@@ -67,6 +68,8 @@ pub struct OrganizationState {
     pub selected_id: Option<String>,
     pub overview: Option<OrganizationOverview>,
     pub project_id: Option<String>,
+    /// Shows one kind of project. Without it, every group is listed.
+    pub project_group: Option<ProjectGroup>,
     pub plan: Option<PlanDetail>,
     pub artifact: Option<OpenArtifact>,
     pub studio: Option<StudioStatusSnapshot>,
@@ -481,7 +484,7 @@ impl DesktopAppState {
         };
         self.organization_command(
             Command::InstallStudioCrew { project_id },
-            "Studio crew joined the project",
+            "The creative crew joined the project",
         )
         .is_some()
     }

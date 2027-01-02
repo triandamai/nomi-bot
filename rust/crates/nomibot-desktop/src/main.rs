@@ -1,13 +1,18 @@
 mod ds;
 mod home;
+mod library;
 mod navigation;
 mod new_crew;
 mod new_project;
 mod organization;
 mod permissions;
 mod profile;
+mod projects;
 mod shortcuts;
 mod state;
+mod threads;
+mod usage;
+mod workflows;
 mod views;
 mod web_view;
 mod workspace;
@@ -32,6 +37,12 @@ pub struct NomiBotApp {
     pub name_input: Entity<InputState>,
     pub composer: Entity<InputState>,
     pub sidebar_search_input: Entity<InputState>,
+    pub thread_search_input: Entity<InputState>,
+    pub library_search_input: Entity<InputState>,
+    pub workflow_name_input: Entity<InputState>,
+    pub workflow_time_input: Entity<InputState>,
+    /// One for each step of the workflow being written.
+    pub workflow_step_inputs: Vec<Entity<InputState>>,
     pub command_search_input: Entity<InputState>,
     pub new_crew_name_input: Entity<InputState>,
     pub new_crew_purpose_input: Entity<InputState>,
@@ -50,6 +61,11 @@ pub struct NomiBotApp {
     pub org_search_input: Entity<InputState>,
     pub org_dialog_input: Entity<InputState>,
     pub home_scroll: ScrollHandle,
+    pub threads_scroll: ScrollHandle,
+    pub workflows_scroll: ScrollHandle,
+    pub library_scroll: ScrollHandle,
+    pub usage_scroll: ScrollHandle,
+    pub member_scroll: ScrollHandle,
     pub new_crew_scroll: ScrollHandle,
     pub new_project_scroll: ScrollHandle,
     pub workspace_scroll: ScrollHandle,
@@ -92,6 +108,22 @@ impl NomiBotApp {
             InputState::new(window, cx)
                 .placeholder("Ask Nomi anything, attach context, or describe a task to run…")
         });
+        let workflow_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Monday sales email"));
+        let workflow_time_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("08:00"));
+        let save_on_enter = |this: &mut Self, _, ev: &InputEvent, cx: &mut Context<Self>| {
+            if matches!(ev, InputEvent::PressEnter { secondary: false }) {
+                this.save_workflow(cx);
+            }
+        };
+        let sub_workflow_time = cx.subscribe(&workflow_time_input, save_on_enter);
+        let sub_workflow_name =
+            cx.subscribe(&workflow_name_input, save_on_enter);
+        let thread_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search threads"));
+        let library_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search your crew"));
         let sidebar_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let command_search_input = cx.new(|cx| {
@@ -201,6 +233,22 @@ impl NomiBotApp {
                 }
             });
 
+        let sub_threads =
+            cx.subscribe(&thread_search_input, |this, state, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.state.threads.search = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+
+        let sub_library =
+            cx.subscribe(&library_search_input, |this, state, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.state.library.search = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+
         let sub_cmd =
             cx.subscribe(&command_search_input, |this, state, ev: &InputEvent, cx| {
                 match ev {
@@ -285,6 +333,11 @@ impl NomiBotApp {
             name_input,
             composer,
             sidebar_search_input,
+            thread_search_input,
+            library_search_input,
+            workflow_name_input,
+            workflow_time_input,
+            workflow_step_inputs: vec![],
             command_search_input,
             new_crew_name_input,
             new_crew_purpose_input,
@@ -303,6 +356,11 @@ impl NomiBotApp {
             org_search_input,
             org_dialog_input,
             home_scroll: ScrollHandle::new(),
+            threads_scroll: ScrollHandle::new(),
+            workflows_scroll: ScrollHandle::new(),
+            library_scroll: ScrollHandle::new(),
+            usage_scroll: ScrollHandle::new(),
+            member_scroll: ScrollHandle::new(),
             new_crew_scroll: ScrollHandle::new(),
             new_project_scroll: ScrollHandle::new(),
             workspace_scroll: ScrollHandle::new(),
@@ -329,6 +387,10 @@ impl NomiBotApp {
                 sub_name,
                 sub_composer,
                 sub_search,
+                sub_threads,
+                sub_library,
+                sub_workflow_name,
+                sub_workflow_time,
                 sub_cmd,
                 sub_memory,
                 sub_new_crew,
@@ -559,11 +621,15 @@ impl Render for NomiBotApp {
 
         let page = self.state.active_page;
         let opened = self.shown_page.replace(page) != Some(page);
-        if opened && matches!(page, NavPage::Home | NavPage::NewProject) {
+        if opened && matches!(page, NavPage::Home | NavPage::NewProject | NavPage::Threads | NavPage::Library) {
             // Typing works right away, however the page was opened.
-            cx.defer_in(window, |this, window, cx| {
-                this.new_project_about_input
-                    .update(cx, |input, cx| input.focus(window, cx));
+            cx.defer_in(window, move |this, window, cx| {
+                let input = match page {
+                    NavPage::Threads => &this.composer,
+                    NavPage::Library => &this.library_search_input,
+                    _ => &this.new_project_about_input,
+                };
+                input.update(cx, |input, cx| input.focus(window, cx));
             });
         }
 
@@ -574,19 +640,25 @@ impl Render for NomiBotApp {
             NavPage::NewProject => self.render_new_project(cx).into_any_element(),
             NavPage::Project => self.render_workspace(window, cx).into_any_element(),
             NavPage::ShowcaseSession => self.render_showcase_session(cx).into_any_element(),
-            NavPage::Chats | NavPage::Channels => {
+            NavPage::Threads | NavPage::Chats | NavPage::Channels => {
                 self.render_chat_stage(window, cx).into_any_element()
             }
             NavPage::WorkspaceHub
             | NavPage::Scout
-            | NavPage::Workflows
             | NavPage::Plugins
             | NavPage::Host => self.render_workspace_hub(window, cx).into_any_element(),
+            NavPage::Workflows => self.render_workflows_stage(cx).into_any_element(),
+            NavPage::Library => self.render_library(cx).into_any_element(),
+            NavPage::Usage => self.render_usage(cx).into_any_element(),
             NavPage::DesignSystem => self.render_ds_gallery(cx).into_any_element(),
             NavPage::Organization | NavPage::Discover => self.render_organization(cx).into_any_element(),
         };
 
-        let rail = self.state.crew_list_visible().then(|| self.render_rail(cx));
+        let rail = if page == NavPage::Threads {
+            Some(self.render_threads(cx))
+        } else {
+            self.state.crew_list_visible().then(|| self.render_rail(cx))
+        };
         let right_panel = if self.state.console_open {
             Some(self.render_console_panel(cx))
         } else if self.state.inspector_open {
@@ -603,7 +675,7 @@ impl Render for NomiBotApp {
             .flex_col()
             .child(self.render_titlebar(window, cx))
             .child(nv_app_shell(
-                self.render_spine(cx),
+                self.render_spine(window, cx),
                 rail,
                 stage,
                 right_panel,

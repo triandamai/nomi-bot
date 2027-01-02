@@ -151,7 +151,7 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 ## Phase 10 — Project workspace
 
-**Status: In progress.** The project page works; P10.17 to P10.19 and runs with real accounts remain. Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
+**Status: In progress.** The project page works; P10.18e, P10.18h to P10.18k, and runs with real accounts remain. Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
 
 Project type and shared folder (engine, ADR 0025):
 
@@ -190,9 +190,19 @@ Matching the updated design (desktop):
 - [x] P10.21 No Start press and no approval of finished files. Later messages change the file, and requests in one folder take turns.
 - [x] P10.22 Let Claude Code, Codex, and Gemini save files in the project folder. Tested by their launch options only, not with real accounts.
 - [x] P10.23 Start a project from the box on Home too. Questions go to the Crew page through a link under it.
-- [ ] P10.17 Projects page grouped into Code and Creative, opening straight to the work.
-- [ ] P10.18 The new side menu, the rest of Home, and Settings pages from the design. The menu differs from ADR 0024, so that decision needs an update first.
-- [ ] P10.19 Ask one crew member directly from the project chat.
+- [x] P10.17 Projects page grouped into Code and Creative, opening straight to the work. Older projects without a type are listed last.
+- [x] P10.18a Threads page with every conversation in one list, and Projects renamed to Studio (ADR 0030).
+- [x] P10.18b Library page: everyone in the crew, how they work, what runs them, and a thread with any of them.
+- [ ] P10.18i Connectors in the Library (Google Drive, Gmail, Slack, and others). Needs a browser sign-in, which Nomi does not have yet.
+- [ ] P10.18j Choose whom Nomi may pick for work. Project plans need fixed roles today, so turning someone off would break them.
+- [x] P10.18c Workflows as its own place: write, run, watch, stop, and answer (ADR 0031).
+- [x] P10.18f Workflows that start on a schedule, with on and off (ADR 0032).
+- [x] P10.18g Waiting workflows and failed scheduled ones on Home.
+- [ ] P10.18h Workflows that start when something happens, such as a new file in a folder.
+- [x] P10.18d Usage page: requests by day, by crew member, and by what ran them.
+- [ ] P10.18k How much is left on each plan, a warning at 80%, and finishing on this computer when a plan runs out. No connected app tells Nomi its limits today.
+- [ ] P10.18e Settings pages and the rest of Home from the design. Then number the shortcuts in menu order.
+- [x] P10.19 Ask one crew member directly from the project chat. They see the last three results, and only the project's own crew can be asked.
 
 **Exit criteria:** a person can create a code or creative project, choose where its files live, and take it from request to approved result without leaving the project screen.
 

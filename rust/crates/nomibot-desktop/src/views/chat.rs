@@ -41,7 +41,7 @@ impl NomiBotApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
-        let is_channel = self.state.active_page == NavPage::Channels;
+        let is_channel = self.state.in_room();
 
         let active_agent = self.state.selected_agent().cloned();
         let active_channel = if is_channel {
@@ -509,7 +509,7 @@ impl NomiBotApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
-        let is_channel = self.state.active_page == NavPage::Channels;
+        let is_channel = self.state.in_room();
         let agent_phase = self
             .state
             .selected_agent()

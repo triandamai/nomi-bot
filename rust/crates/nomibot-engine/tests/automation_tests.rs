@@ -3,6 +3,7 @@ mod common;
 use async_trait::async_trait;
 use common::Harness;
 use nomibot_core::*;
+use nomibot_llm::{FakeLlmProvider, LlmContentBlock, LlmResponse, StopReason};
 use nomibot_plugins::{ProductionAdapter, ProductionOutput, ProductionRequest};
 use std::sync::Arc;
 
@@ -362,6 +363,7 @@ async fn workflows_continue_after_approval() {
                 ],
                 edges: vec![edge("start", "ok"), edge("ok", "publish")],
                 max_loop_iterations: 5,
+                schedule: None,
             },
             expected_revision: None,
         })
@@ -409,4 +411,148 @@ async fn background_work_finishes_started_plans_without_help() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     panic!("the plan never finished");
+}
+
+/// One step that Forge does.
+async fn save_workflow(h: &Harness) -> String {
+    let graph = WorkflowGraph {
+        id: "w".into(),
+        name: "Tidy up".into(),
+        description: String::new(),
+        revision: 1,
+        nodes: vec![WorkflowNode {
+            id: "tidy".into(),
+            kind: WorkflowNodeKind::Agent,
+            label: "Tidy".into(),
+            agent_id: Some("forge".into()),
+            prompt: Some("Tidy the folder".into()),
+            condition_expr: None,
+            config: serde_json::Value::Null,
+            x: 0.0,
+            y: 0.0,
+        }],
+        edges: vec![],
+        max_loop_iterations: 1,
+        schedule: None,
+    };
+    let expected_revision = None;
+    h.create(Command::SaveWorkflow { graph, expected_revision }).await
+}
+
+fn run_it(workflow_id: &str) -> Command {
+    Command::RunWorkflow {
+        workflow_id: workflow_id.into(),
+        input: serde_json::json!({}),
+    }
+}
+
+fn last_run(h: &Harness) -> WorkflowRunView {
+    h.engine.storage.last_workflow_runs().unwrap().remove(0)
+}
+
+fn still_running(workflow_id: &str) -> WorkflowRunView {
+    WorkflowRunView {
+        id: "r".into(),
+        workflow_id: workflow_id.into(),
+        status: "running".into(),
+        current_node: Some("tidy".into()),
+        output: None,
+        started_at_ms: 1,
+        finished_at_ms: None,
+    }
+}
+
+#[tokio::test]
+async fn a_workflow_step_that_needs_permission_is_not_counted_as_done() {
+    let provider = FakeLlmProvider::new(vec![LlmResponse {
+        content: vec![LlmContentBlock::ToolUse {
+            id: "c1".into(),
+            name: "run_command".into(),
+            input: serde_json::json!({"command": "echo hi"}),
+        }],
+        stop_reason: StopReason::ToolUse,
+        input_tokens: 1,
+        output_tokens: 1,
+    }]);
+    let h = Harness::with_provider(Arc::new(provider)).await;
+    let mut forge = h.engine.storage.get_agent("forge").unwrap().unwrap();
+    forge.permission_level = PermissionLevel::Confined;
+    h.engine.storage.upsert_agent(&forge).unwrap();
+    let id = save_workflow(&h).await;
+    h.run(run_it(&id)).await.unwrap();
+    let run = last_run(&h);
+    assert_eq!(run.status, "failed");
+    let reason = run.output.unwrap()["error"].as_str().unwrap().to_owned();
+    assert!(reason.contains("permission") && !reason.contains('{'), "{reason}");
+}
+
+#[tokio::test]
+async fn a_running_workflow_is_not_started_twice_and_can_be_stopped() {
+    let h = Harness::new(&["tidy"]).await;
+    let id = save_workflow(&h).await;
+    let run = still_running(&id);
+    assert!(h.engine.storage.start_workflow_run(&run).unwrap());
+    assert!(h.run(run_it(&id)).await.is_err());
+
+    let stop = Command::StopWorkflowRun { run_id: run.id };
+    h.run(stop.clone()).await.unwrap();
+    assert_eq!(last_run(&h).status, "stopped");
+    assert!(h.run(stop).await.is_err());
+
+    // The next run is not stopped by the earlier one.
+    h.run(run_it(&id)).await.unwrap();
+    assert_eq!(last_run(&h).status, "completed");
+}
+
+#[tokio::test]
+async fn a_workflow_cut_off_by_a_restart_can_be_run_again() {
+    let h = Harness::on_disk(&[]).await;
+    let id = save_workflow(&h).await;
+    assert!(h.engine.storage.start_workflow_run(&still_running(&id)).unwrap());
+    let h = h.restart(&["tidy"]);
+    let run = last_run(&h);
+    assert_eq!(run.status, "interrupted");
+    assert!(run.finished_at_ms.is_some());
+    h.run(run_it(&id)).await.unwrap();
+    assert_eq!(last_run(&h).status, "completed");
+}
+
+#[tokio::test]
+async fn a_scheduled_workflow_starts_by_itself() {
+    let h = Harness::new(&["tidy"]).await;
+    let id = save_workflow(&h).await;
+    let mut graph = h.engine.storage.list_workflows().unwrap().remove(0);
+    graph.schedule =
+        Some(WorkflowSchedule { every: WorkflowEvery::Day, minute: 480, enabled: true });
+    h.run(Command::SaveWorkflow { graph, expected_revision: None }).await.unwrap();
+
+    let now = nomibot_storage::now_ms();
+    assert!(h.engine.start_due_workflows(now).unwrap().is_empty());
+    let tomorrow = now + 90_000_000;
+    let started = h.engine.start_due_workflows(tomorrow).unwrap();
+    assert_eq!(started.len(), 1);
+    for run in started {
+        run.await.unwrap();
+    }
+    assert_eq!((last_run(&h).workflow_id, last_run(&h).status.as_str()), (id, "completed"));
+    assert!(h.engine.start_due_workflows(tomorrow).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_background_clock_starts_scheduled_workflows() {
+    let h = Harness::new(&["tidy"]).await;
+    save_workflow(&h).await;
+    let mut graph = h.engine.storage.list_workflows().unwrap().remove(0);
+    graph.schedule =
+        Some(WorkflowSchedule { every: WorkflowEvery::Month, minute: 480, enabled: true });
+    h.run(Command::SaveWorkflow { graph, expected_revision: None }).await.unwrap();
+    sql(&h, "UPDATE workflow_schedules SET next_due_at_ms = 1000");
+    h.engine.start_background_work(1);
+    for _ in 0..100 {
+        if !h.engine.storage.last_workflow_runs().unwrap().is_empty() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the workflow never started");
 }

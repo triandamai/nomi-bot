@@ -13,7 +13,7 @@ use nomibot_engine::{RunState, RunTarget};
 use super::organization::{actions, button, list_card, section};
 use crate::ds::blocks::{nv_mascot, nv_state_banner, NvStateKind};
 use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
-use crate::ds::primitives::{nv_button, NvButtonSize, NvButtonVariant};
+use crate::ds::primitives::{nv_button, nv_choice_chip, NvButtonSize, NvButtonVariant};
 use crate::ds::shells::nv_scroll_y_stretch;
 use crate::ds::tokens::{
     FONT_CODE, CrewId, NomiTokens, R_LG, R_PILL, R_SM, R_XS, TEXT_BODY, TEXT_CONTROL, TEXT_META, TEXT_TITLE,
@@ -397,7 +397,39 @@ impl NomiBotApp {
         thread
     }
 
+    /// Everyone who can be asked. Choosing someone goes back to writing.
+    fn ask_choices(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+        let asked = self.state.asked_member().map(|member| member.agent_id);
+        let members = self.state.project_members().into_iter();
+        let mut choices = vec![("The whole crew".to_owned(), None)];
+        choices.extend(members.map(|member| (member.name, Some(member.agent_id))));
+        let mut list = div()
+            .w_full()
+            .pb(px(8.0))
+            .border_b_1()
+            .border_color(t.border)
+            .flex()
+            .flex_wrap()
+            .gap(px(6.0));
+        for (index, (name, agent_id)) in choices.into_iter().enumerate() {
+            let on = agent_id == asked;
+            let selector = format!("ask-{name}");
+            list = list.child(
+                nv_choice_chip(format!("ws-ask-{index}"), name, None, on, t)
+                    .debug_selector(|| selector)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.state.ask_only(agent_id.clone());
+                        this.project_input
+                            .update(cx, |input, cx| input.focus(window, cx));
+                        cx.notify();
+                    })),
+            );
+        }
+        list
+    }
+
     fn workspace_composer(&self, t: &NomiTokens, cx: &mut Context<Self>) -> Div {
+        let asked = self.state.asked_member();
         div()
             .debug_selector(|| "composer".into())
             .flex_shrink_0()
@@ -416,6 +448,7 @@ impl NomiBotApp {
                 this.submit_project_request(window, cx);
                 cx.stop_propagation();
             }))
+            .when(self.state.workspace.choosing, |d| d.child(self.ask_choices(t, cx)))
             .child(Input::new(&self.project_input).appearance(false))
             .child(
                 div()
@@ -425,14 +458,23 @@ impl NomiBotApp {
                     .justify_between()
                     .gap(px(8.0))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .pl(px(12.0))
-                            .text_size(px(TEXT_META))
-                            .text_color(t.text_2)
-                            .child("The crew starts when you send."),
+                        nv_button(
+                            "ws-ask-whom",
+                            asked.as_ref().map_or_else(
+                                || "Ask the whole crew".to_owned(),
+                                |member| format!("Ask only {}", member.name),
+                            ),
+                            NvButtonVariant::Ghost,
+                            NvButtonSize::Sm,
+                            None,
+                            Some(IconName::ChevronDown),
+                            t,
+                        )
+                        .debug_selector(|| "ask-whom".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.workspace.choosing = !this.state.workspace.choosing;
+                            cx.notify();
+                        })),
                     )
                     .child(
                         nv_button(

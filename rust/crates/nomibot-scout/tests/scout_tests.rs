@@ -121,9 +121,86 @@ async fn workflow_runner_branches_on_condition_and_pauses_at_approval() {
             WorkflowEdge { id: "e3".into(), from_node: "c".into(), to_node: "ap".into(), branch: Some("yes".into()) },
         ],
         max_loop_iterations: 3,
+        schedule: None,
     };
 
     let run = run_workflow(&storage, &clock, &port, &graph, json!({})).await.unwrap();
     assert_eq!(run.status, "awaiting_approval");
     assert_eq!(run.current_node.as_deref(), Some("ap"));
+}
+
+/// Looks at the run while a step is being done, and stops it there when asked to.
+struct WatchingPort {
+    storage: Storage,
+    stop: bool,
+    seen: Mutex<Vec<(String, Option<String>)>>,
+}
+
+#[async_trait]
+impl ScoutAgentPort for WatchingPort {
+    async fn run_prompt(&self, _: &str, _: &str, _: bool) -> Result<String, String> {
+        let run = self.storage.last_workflow_runs().unwrap().remove(0);
+        let seen = (run.status, run.current_node);
+        self.seen.lock().unwrap().push(seen);
+        if self.stop {
+            assert!(self.storage.stop_workflow_run(&run.id, 5).unwrap());
+        }
+        Ok("done".into())
+    }
+    fn emit_alert(&self, _: &str, _: &str, _: &str) {}
+}
+
+fn two_steps() -> WorkflowGraph {
+    let step = |id: &str| WorkflowNode {
+        id: id.into(),
+        label: id.into(),
+        kind: WorkflowNodeKind::Agent,
+        agent_id: Some("a1".into()),
+        prompt: Some(id.into()),
+        condition_expr: None,
+        config: json!({}),
+        x: 0.0,
+        y: 0.0,
+    };
+    WorkflowGraph {
+        id: "wf".into(),
+        name: "Two steps".into(),
+        description: String::new(),
+        revision: 1,
+        nodes: vec![step("read"), step("write")],
+        edges: vec![WorkflowEdge {
+            id: "e".into(),
+            from_node: "read".into(),
+            to_node: "write".into(),
+            branch: None,
+        }],
+        max_loop_iterations: 1,
+        schedule: None,
+    }
+}
+
+async fn watch(stop: bool) -> (WatchingPort, WorkflowRunView) {
+    let storage = Storage::open_in_memory().unwrap();
+    let clock = FakeClock { ms: AtomicU64::new(1_000), hour: 12 };
+    let port = WatchingPort { storage: storage.clone(), stop, seen: Mutex::new(vec![]) };
+    let run = run_workflow(&storage, &clock, &port, &two_steps(), json!({})).await.unwrap();
+    (port, run)
+}
+
+#[tokio::test]
+async fn a_workflow_run_shows_which_step_is_being_done() {
+    let (port, run) = watch(false).await;
+    let running = |node: &str| ("running".to_owned(), Some(node.to_owned()));
+    assert_eq!(*port.seen.lock().unwrap(), [running("read"), running("write")]);
+    assert_eq!(run.status, "completed");
+    assert_eq!(port.storage.last_workflow_runs().unwrap(), [run]);
+}
+
+#[tokio::test]
+async fn a_stopped_workflow_does_no_more_steps_and_stays_stopped() {
+    let (port, run) = watch(true).await;
+    assert_eq!(port.seen.lock().unwrap().len(), 1);
+    assert_eq!(run.status, "stopped");
+    assert_eq!(run.finished_at_ms, Some(5));
+    assert_eq!(port.storage.last_workflow_runs().unwrap(), [run]);
 }

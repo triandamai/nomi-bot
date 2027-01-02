@@ -20,6 +20,9 @@ use nomibot_core::{AgentPhase, AgentProfile, Command, StopScope};
 use nomibot_engine::base_name;
 use crate::NomiBotApp;
 
+/// Every place fits with its usual spacing from this window height.
+const ROOMY_MENU: gpui::Pixels = px(720.0);
+
 impl NomiBotApp {
     pub fn render_titlebar(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
@@ -27,7 +30,8 @@ impl NomiBotApp {
             NavPage::Home => "Home".to_owned(),
             NavPage::NewCrew => "New crew member".to_owned(),
             NavPage::NewProject => "New project".to_owned(),
-            NavPage::Project => "Projects".to_owned(),
+            NavPage::Project => "Studio".to_owned(),
+            NavPage::Threads => "Threads".to_owned(),
             NavPage::ShowcaseSession => "All Components Session".to_owned(),
             NavPage::Chats => self
                 .state
@@ -47,12 +51,14 @@ impl NomiBotApp {
                 .unwrap_or_else(|| "Rooms".into()),
             NavPage::WorkspaceHub
             | NavPage::Scout
-            | NavPage::Workflows
             | NavPage::Plugins
             | NavPage::Host => "Settings".into(),
             NavPage::DesignSystem => "Design System".into(),
-            NavPage::Organization => "Projects".into(),
+            NavPage::Organization => "Studio".into(),
             NavPage::Discover => "Discover".into(),
+            NavPage::Workflows => "Workflows".into(),
+            NavPage::Library => "Library".into(),
+            NavPage::Usage => "Usage".into(),
         };
 
         TitleBar::new().bg(t.rail).child(
@@ -114,7 +120,8 @@ impl NomiBotApp {
         )
     }
 
-    pub fn render_spine(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_spine(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let tight = window.viewport_size().height < ROOMY_MENU;
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let spine_btn = |id: &'static str, icon: IconName, active: bool| {
             div()
@@ -150,19 +157,20 @@ impl NomiBotApp {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(if tight { 2.0 } else { 8.0 }))
             .child(div().py(px(5.0)).child(nv_mascot(CrewId::Nomi, 26.0)));
-        for place in Place::ALL.into_iter().filter(|p| *p != Place::Settings) {
-            top = top.child(self.place_button(place, &t, cx));
+        for place in Place::ALL.into_iter().filter(|p| !matches!(p, Place::Usage | Place::Settings)) {
+            top = top.child(self.place_button(place, tight, &t, cx));
         }
 
         let bottom = div()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(if tight { 2.0 } else { 6.0 }))
             .child(
                 spine_btn("sp-search", IconName::Search, self.state.command_palette_open)
+                    .debug_selector(|| "menu-search".into())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_command_palette(window, cx);
                     })),
@@ -200,7 +208,8 @@ impl NomiBotApp {
                     cx.notify();
                 })),
             )
-            .child(self.place_button(Place::Settings, &t, cx));
+            .child(self.place_button(Place::Usage, tight, &t, cx))
+            .child(self.place_button(Place::Settings, tight, &t, cx));
 
         div()
             .h_full()
@@ -216,6 +225,7 @@ impl NomiBotApp {
     fn place_button(
         &self,
         place: Place,
+        tight: bool,
         t: &NomiTokens,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -227,9 +237,10 @@ impl NomiBotApp {
         };
         div()
             .id(place.label())
+            .debug_selector(|| format!("place-{}", place.label()))
             .relative()
-            .w(px(48.0))
-            .py(px(6.0))
+            .w(px(60.0))
+            .py(px(if tight { 4.0 } else { 6.0 }))
             .rounded(px(R_SM))
             .when(active, |d| d.bg(t.surface_2))
             .hover(|s| s.bg(t.surface_hover))
@@ -703,7 +714,7 @@ impl NomiBotApp {
             .selected_agent()
             .map(|a| a.agent.model_id.clone())
             .unwrap_or_else(|| "Select model".into());
-        let is_busy = matches!(self.state.active_page, NavPage::Chats | NavPage::Channels)
+        let is_busy = matches!(self.state.active_page, NavPage::Threads | NavPage::Chats | NavPage::Channels)
             && self
                 .state
                 .selected_agent()

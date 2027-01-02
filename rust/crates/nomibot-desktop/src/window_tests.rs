@@ -62,6 +62,10 @@ fn shortcuts_move_between_pages_without_a_click(cx: &mut TestAppContext) {
         ("secondary-2", NavPage::Organization),
         ("secondary-3", NavPage::Chats),
         ("secondary-4", NavPage::Discover),
+        ("secondary-5", NavPage::Threads),
+        ("secondary-6", NavPage::Workflows),
+        ("secondary-7", NavPage::Library),
+        ("secondary-8", NavPage::Usage),
         ("secondary-,", NavPage::WorkspaceHub),
         ("secondary-1", NavPage::Home),
     ] {
@@ -222,6 +226,70 @@ fn a_question_goes_from_home_to_the_crew(cx: &mut TestAppContext) {
         assert_eq!(app.state.active_page, NavPage::Chats);
         assert_eq!(app.composer.read(cx).value(), "What time is it in Jakarta?");
         assert!(app.state.organization.overview.is_none());
+    });
+}
+
+#[gpui::test]
+fn threads_start_find_and_open_conversations(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update(cx, |app, _| app.state.send_chat_message("Hello there".into()));
+    cx.simulate_keystrokes("secondary-5");
+    cx.run_until_parked();
+    let list = cx.debug_bounds("threads").unwrap();
+    assert!(list.size.width >= px(250.0) && list.size.height > px(400.0), "{list:?}");
+
+    let new = cx.debug_bounds("new-thread").unwrap().center();
+    cx.simulate_click(new, Default::default());
+    cx.run_until_parked();
+    // Typing works at once, and the conversation stays beside the list.
+    cx.simulate_input("Oat milk suppliers");
+    app.update_in(cx, |app, window, cx| {
+        assert_eq!(app.composer.read(cx).value(), "Oat milk suppliers");
+        app.submit_composer(window, cx);
+        assert_eq!(app.state.active_page, NavPage::Threads);
+        assert_eq!(app.state.shown_threads()[0].title, "Oat milk suppliers");
+        app.thread_search_input
+            .update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.simulate_input("atl");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert_eq!(app.state.shown_threads().len(), 1));
+    let row = cx.debug_bounds("thread-row").unwrap().center();
+    cx.simulate_click(row, Default::default());
+    app.read_with(cx, |app, _| {
+        let open = app.state.conversation.as_ref().unwrap();
+        assert!(open.messages.iter().any(|m| m.text == "Hello there"));
+        assert_eq!(app.state.active_page, NavPage::Threads);
+    });
+}
+
+#[gpui::test]
+fn projects_open_with_one_click_and_the_first_needs_no_organization(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    cx.simulate_keystrokes("secondary-2");
+    cx.run_until_parked();
+    let make = cx.debug_bounds("first-project").unwrap().center();
+    cx.simulate_click(make, Default::default());
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert_eq!(app.state.active_page, NavPage::NewProject);
+        app.state.new_project.parent = None;
+    });
+    cx.simulate_input("A small game");
+    cx.simulate_keystrokes("enter");
+    wait_for_project(&app, cx);
+    let id = app.read_with(cx, |app, _| app.state.organization.project_id.clone().unwrap());
+
+    cx.simulate_keystrokes("secondary-2");
+    cx.run_until_parked();
+    let row = cx.debug_bounds("project-row").unwrap();
+    assert!(row.size.width > px(500.0) && row.size.height < px(90.0), "{row:?}");
+    // Anywhere on the row opens it, not only the button.
+    cx.simulate_click(row.origin + gpui::point(px(120.0), px(20.0)), Default::default());
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.active_page, NavPage::Project);
+        assert_eq!(app.state.organization.project_id.as_ref(), Some(&id));
     });
 }
 
@@ -581,5 +649,161 @@ fn enter_in_the_message_box_asks_for_work(cx: &mut TestAppContext) {
         let last = app.state.workspace.plans.last().unwrap();
         assert_eq!(last.plan.description, "Add a slide");
         assert_eq!(app.project_input.read(cx).value(), "");
+    });
+}
+
+#[gpui::test]
+fn a_workflow_is_written_saved_and_run(cx: &mut TestAppContext) {
+    fn click(cx: &mut VisualTestContext, name: &'static str) {
+        let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}")).center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+    }
+    let (app, cx) = open_ready(cx);
+    cx.simulate_keystrokes("secondary-6");
+    cx.run_until_parked();
+    click(cx, "new-workflow");
+    cx.simulate_input("Monday email");
+    app.update_in(cx, |app, window, cx| {
+        app.workflow_step_inputs[0].update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.simulate_input("Read the sales file");
+    click(cx, "add-step");
+    cx.simulate_input("Write a summary");
+    click(cx, "on-a-schedule");
+    click(cx, "save-workflow");
+    app.read_with(cx, |app, _| {
+        let flow = app.state.workflow_details().unwrap();
+        assert_eq!(flow.name, "Monday email");
+        assert_eq!(flow.when, "Every Monday at 08:00");
+        let steps: Vec<_> = flow.steps.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(steps, ["Read the sales file", "Write a summary"]);
+    });
+    let card = cx.debug_bounds("workflow-card").unwrap();
+    assert!(card.size.width == px(360.0) && card.size.height > px(150.0), "{card:?}");
+
+    click(cx, "run-workflow");
+    for _ in 0..200 {
+        app.update(cx, |app, _| app.state.drain_streams());
+        if app.read_with(cx, |app, _| !app.state.flows.runs.is_empty()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the workflow never started");
+}
+
+#[gpui::test]
+fn every_place_fits_on_one_line_in_the_menu(cx: &mut TestAppContext) {
+    let (_, cx) = open_ready(cx);
+    let home = cx.debug_bounds("place-Home").unwrap().size.height;
+    for name in ["place-Threads", "place-Studio", "place-Library", "place-Workflows", "place-Discover", "place-Usage"] {
+        let height = cx.debug_bounds(name).unwrap().size.height;
+        assert!(height < home + px(2.0), "{name}: {height}, not {home}");
+    }
+}
+
+#[gpui::test]
+fn the_library_finds_a_member_and_starts_a_thread(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    cx.simulate_keystrokes("secondary-7");
+    cx.run_until_parked();
+    // Typing searches at once.
+    cx.simulate_input("forge");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert_eq!(app.state.library_members().len(), 1));
+    let card = cx.debug_bounds("member-card").unwrap();
+    assert!(card.size.width == px(340.0) && card.size.height > px(150.0), "{card:?}");
+
+    let start = cx.debug_bounds("start-member-thread").unwrap().center();
+    cx.simulate_click(start, Default::default());
+    cx.run_until_parked();
+    cx.simulate_input("Fix the login page");
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.state.active_page, NavPage::Threads);
+        assert_eq!(app.state.selected_agent_id, "forge");
+        assert_eq!(app.composer.read(cx).value(), "Fix the login page");
+    });
+}
+
+#[gpui::test]
+fn the_open_member_stays_in_view_beside_a_long_list(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update(cx, |app, cx| {
+        app.state.open_organization(OrganizationTab::Overview);
+        assert!(app.state.create_organization("Acme"));
+        assert!(app.state.create_project("Launch"));
+        assert!(app.state.install_studio_crew());
+        app.state.open_place(navigation::Place::Library);
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(px(940.0), px(620.0)));
+    cx.run_until_parked();
+    let before = cx.debug_bounds("member-card").unwrap();
+    app.update(cx, |app, cx| {
+        assert!(app.library_scroll.max_offset().height > px(100.0));
+        app.library_scroll.scroll_to_bottom();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("member-card").unwrap(), before);
+}
+
+#[gpui::test]
+fn one_crew_member_is_chosen_in_the_message_box(cx: &mut TestAppContext) {
+    fn click(cx: &mut VisualTestContext, name: &'static str) {
+        let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}")).center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+    }
+    let (app, cx) = open_review(cx);
+    click(cx, "ask-whom");
+    click(cx, "ask-Copywriter");
+    app.read_with(cx, |app, _| assert!(!app.state.workspace.choosing));
+    // Typing goes on at once.
+    cx.simulate_input("Why this headline?");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let last = app.state.workspace.plans.last().unwrap();
+        assert_eq!(last.plan.description, "Why this headline?");
+        assert_eq!(last.steps.len(), 1);
+        assert_eq!(app.state.asked_member().unwrap().name, "Copywriter");
+    });
+}
+
+#[gpui::test]
+fn the_menu_fits_in_the_smallest_window(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    cx.simulate_resize(gpui::size(px(940.0), px(620.0)));
+    // This page has one more button than the others.
+    app.update(cx, |app, cx| {
+        app.state.open_place(navigation::Place::Crew);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let last = cx.debug_bounds("place-Discover").unwrap();
+    let search = cx.debug_bounds("menu-search").unwrap();
+    let settings = cx.debug_bounds("place-Settings").unwrap();
+    assert!(last.bottom() <= search.top(), "{last:?} covers {search:?}");
+    assert!(settings.bottom() <= px(620.0), "{settings:?}");
+}
+
+#[gpui::test]
+fn usage_changes_from_week_to_month(cx: &mut TestAppContext) {
+    let (app, cx) = open_ready(cx);
+    app.update(cx, |app, _| {
+        let storage = &app.state.engine.storage;
+        let agent = storage.get_agent("forge").unwrap().unwrap();
+        storage.record_request(&agent, crate::profile::current_time_ms()).unwrap();
+    });
+    cx.simulate_keystrokes("secondary-8");
+    cx.run_until_parked();
+    let chart = cx.debug_bounds("usage-chart").unwrap();
+    assert!(chart.size.width > px(300.0) && chart.size.height > px(150.0), "{chart:?}");
+    let month = cx.debug_bounds("usage-month").unwrap().center();
+    cx.simulate_click(month, Default::default());
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.usage.period, nomibot_core::UsagePeriod::Month);
+        assert_eq!(app.state.usage.report.total, 1);
     });
 }

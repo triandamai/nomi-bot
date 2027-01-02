@@ -78,7 +78,7 @@ fn escape_leaves_the_name_screen_without_changing_the_name() {
 }
 
 #[test]
-fn every_page_belongs_to_one_of_five_places() {
+fn every_page_belongs_to_one_place() {
     let mut app = DesktopAppState::boot_for_test();
     let opened: Vec<_> = Place::ALL
         .into_iter()
@@ -92,16 +92,22 @@ fn every_page_belongs_to_one_of_five_places() {
         opened,
         [
             NavPage::Home,
+            NavPage::Threads,
             NavPage::Organization,
+            NavPage::Library,
+            NavPage::Workflows,
             NavPage::Chats,
             NavPage::Discover,
+            NavPage::Usage,
             NavPage::WorkspaceHub,
         ]
     );
     assert_eq!(NavPage::Channels.place(), Place::Crew);
     assert_eq!(NavPage::NewCrew.place(), Place::Crew);
-    assert_eq!(NavPage::NewProject.place(), Place::Projects);
+    assert_eq!(NavPage::NewProject.place(), Place::Studio);
     assert_eq!(NavPage::Scout.place(), Place::Settings);
+    let names = Place::ALL.map(Place::label);
+    assert_eq!(names, ["Home", "Threads", "Studio", "Library", "Workflows", "Crew", "Discover", "Usage", "Settings"]);
 }
 
 #[test]
@@ -123,7 +129,7 @@ fn the_crew_list_is_shown_only_with_the_crew() {
         app.crew_list_visible()
     };
     assert!(shown(&mut app, Place::Crew));
-    assert!(!shown(&mut app, Place::Projects));
+    assert!(!shown(&mut app, Place::Studio));
     app.rail_open = false;
     assert!(!shown(&mut app, Place::Crew));
 }
@@ -131,7 +137,7 @@ fn the_crew_list_is_shown_only_with_the_crew() {
 #[test]
 fn crews_can_be_discovered_before_there_is_an_organization() {
     let mut app = DesktopAppState::boot_for_test();
-    app.open_place(Place::Projects);
+    app.open_place(Place::Studio);
     assert!(app.create_organization("Acme"));
     assert!(app.create_project("Launch"));
     assert!(app.install_studio_crew());

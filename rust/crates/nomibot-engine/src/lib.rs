@@ -32,7 +32,7 @@ use nomibot_plugins::{
     ToolRegistry,
 };
 use nomibot_scout::{
-    run_routine, run_workflow, Clock, FollowUpWatcher, ScoutAgentPort, SystemClock,
+    run_routine, Clock, FollowUpWatcher, ScoutAgentPort, SystemClock,
 };
 use nomibot_storage::{hash_token, now_ms, AgentTableSandbox, ExecutionOperation, Storage};
 use serde_json::{json, Value};
@@ -145,6 +145,7 @@ impl NomiBotEngine {
         let (live_tx, _) = broadcast::channel(1024);
 
         let _ = storage.recover_stale_queue();
+        let _ = storage.close_interrupted_workflow_runs(now_ms());
 
         // Reload persisted custom tools
         if let Ok(saved_tools) = storage.list_custom_tools() {
@@ -585,7 +586,10 @@ impl NomiBotEngine {
             cancel_flag,
         };
         let mut result = match folder {
-            Ok(_) => runtime.run_turn(input).await,
+            Ok(_) => {
+                self.count_request(&agent);
+                runtime.run_turn(input).await
+            }
             Err(error) => Err(error),
         };
         if let Ok(TurnOutcome::Reply { text, blocks, .. }) = &result {
@@ -990,6 +994,10 @@ impl NomiBotEngine {
         ])))
     }
 
+    pub(crate) fn cancel_agent_turn(&self, agent_id: &str) {
+        self.cancel_flag_for(agent_id).store(true, Ordering::Relaxed);
+    }
+
     fn cancel_flag_for(&self, agent_id: &str) -> Arc<AtomicBool> {
         let mut g = self.cancel_flags.lock().unwrap();
         g.entry(agent_id.to_owned())
@@ -1024,6 +1032,13 @@ impl NomiBotEngine {
         });
     }
 
+    /// Counts for the Usage page. Work goes on when it cannot be counted.
+    pub(crate) fn count_request(&self, agent: &AgentProfile) {
+        if let Err(error) = self.storage.record_request(agent, now_ms()) {
+            tracing::warn!("a request was not counted: {error}");
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn execute_agent_turn(
         &self,
@@ -1055,6 +1070,7 @@ impl NomiBotEngine {
 
         let result = match agent.runtime_kind {
             AgentRuntimeKind::AcpCli => {
+                self.count_request(&agent);
                 AcpCliRuntime::new(self.live_tx.clone())
                     .run_turn(input)
                     .await
@@ -1070,6 +1086,7 @@ impl NomiBotEngine {
                     self.context.clone(),
                     self.live_tx.clone(),
                 );
+                self.count_request(&agent);
                 rt.run_turn(input).await
             }
         };
@@ -1647,6 +1664,21 @@ impl NomiBotEngine {
                     },
                 )
             }
+            Command::AskCrewMember {
+                project_id,
+                agent_id,
+                instruction,
+            } => {
+                let plan = self.question_plan(&project_id, &agent_id, &instruction)?;
+                self.apply_task(
+                    env.command_id,
+                    &Command::CreateTaskPlan {
+                        project_id,
+                        plan,
+                        start: true,
+                    },
+                )
+            }
             Command::StartStudioProduction {
                 project_id,
                 kind,
@@ -1753,6 +1785,10 @@ impl NomiBotEngine {
             }
             Command::ResolveWorkflowRun { run_id, approve } => {
                 self.resolve_workflow_run(&run_id, approve).await?;
+                self.acknowledge(env.command_id)
+            }
+            Command::StopWorkflowRun { run_id } => {
+                self.stop_workflow_run(&run_id)?;
                 self.acknowledge(env.command_id)
             }
             Command::InstallStudioCrew { project_id } => {
@@ -2116,8 +2152,7 @@ impl NomiBotEngine {
             Command::StopAgent { scope } => {
                 match scope {
                     StopScope::Agent { agent_id } => {
-                        self.cancel_flag_for(&agent_id)
-                            .store(true, Ordering::Relaxed);
+                        self.cancel_agent_turn(&agent_id);
                         self.set_phase(&agent_id, AgentPhase::Stopped);
                     }
                     StopScope::ThisChat { conversation_id } => {
@@ -2435,25 +2470,11 @@ impl NomiBotEngine {
                 })
             }
             Command::RunWorkflow { workflow_id, input } => {
-                let wf = self
-                    .storage
-                    .list_workflows()?
-                    .into_iter()
-                    .find(|w| w.id == workflow_id)
-                    .ok_or_else(|| {
-                        CoreError::not_found("workflow", &workflow_id, "Workflow not found.")
-                    })?;
-                let run =
-                    run_workflow(&self.storage, &SystemClock, self.as_ref(), &wf, input).await?;
-                let seq = self.emit_event(DomainEvent::WorkflowRunUpdated {
-                    run_id: run.id.clone(),
-                    workflow_id,
-                    status: run.status,
-                });
+                let (run_id, seq) = self.run_saved_workflow(&workflow_id, input).await?;
                 Ok(CommandOutcome {
                     command_id: env.command_id,
                     committed_seq: seq,
-                    result: CommandResult::WorkflowStarted { run_id: run.id },
+                    result: CommandResult::WorkflowStarted { run_id },
                 })
             }
             Command::UpsertProvider { provider } => {
@@ -3210,7 +3231,16 @@ impl ScoutAgentPort for NomiBotEngine {
             .await
         {
             Ok(TurnOutcome::Reply { text, .. }) => Ok(text),
-            Ok(other) => Ok(format!("{other:?}")),
+            Ok(TurnOutcome::AwaitingApproval { .. }) => Err(
+                "This step needs your permission, and a workflow cannot wait for that yet. Give this crew member more access, or change the step.".into(),
+            ),
+            Ok(TurnOutcome::AwaitingAnswer { .. }) => Err(
+                "This step asked you a question, and a workflow cannot wait for that yet. Add the answer to the step.".into(),
+            ),
+            Ok(TurnOutcome::HandOff { .. }) => Err(
+                "This step was handed to another crew member. Choose that crew member for the step.".into(),
+            ),
+            Ok(TurnOutcome::Cancelled) => Err("This step was stopped.".into()),
             Err(e) => Err(e.user_message().to_owned()),
         }
     }
@@ -3220,6 +3250,14 @@ impl ScoutAgentPort for NomiBotEngine {
             item_id: item_id.to_owned(),
             title: title.to_owned(),
             agent_id: agent_id.to_owned(),
+        });
+    }
+
+    fn workflow_changed(&self, run: &WorkflowRunView) {
+        self.emit_event(DomainEvent::WorkflowRunUpdated {
+            run_id: run.id.clone(),
+            workflow_id: run.workflow_id.clone(),
+            status: run.status.clone(),
         });
     }
 }

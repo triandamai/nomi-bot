@@ -1,4 +1,5 @@
 use crate::database::Storage;
+use crate::automations::plan_workflow;
 use crate::vector::{cosine_similarity, decode_embedding, encode_embedding, rrf_score};
 use nomibot_core::*;
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -19,14 +20,14 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn enum_to_str<T: serde::Serialize>(val: &T) -> String {
+pub(crate) fn enum_to_str<T: serde::Serialize>(val: &T) -> String {
     serde_json::to_value(val)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
 }
 
-fn str_to_enum<T: serde::de::DeserializeOwned + Default>(s: &str) -> T {
+pub(crate) fn str_to_enum<T: serde::de::DeserializeOwned + Default>(s: &str) -> T {
     serde_json::from_value(Value::String(s.to_owned())).unwrap_or_default()
 }
 
@@ -418,6 +419,16 @@ impl Storage {
                 "UPDATE threads SET updated_at_ms = ?1 WHERE id = ?2",
                 params![msg.created_at_ms as i64, msg.thread_id],
             );
+            if msg.role == MessageRole::User {
+                let first_line = msg.text.trim().lines().next().unwrap_or_default();
+                let title: String = first_line.chars().take(60).collect();
+                if !title.is_empty() {
+                    let _ = conn.execute(
+                        "UPDATE threads SET title = ?1 WHERE id = ?2 AND title = ?3 AND is_main = 0",
+                        params![title, msg.thread_id, NEW_THREAD_TITLE],
+                    );
+                }
+            }
             Ok(())
         })
     }
@@ -1983,6 +1994,7 @@ impl Storage {
                 params![saved.id],
             )
             .ok();
+            plan_workflow(&tx, &saved, ts as u64)?;
             tx.commit()
                 .map_err(|e| CoreError::runtime(format!("Could not commit workflow: {e}"), false))?;
             Ok(saved)
@@ -2007,6 +2019,8 @@ impl Storage {
 
     pub fn delete_workflow(&self, id: &str) -> Result<bool, CoreError> {
         self.with_conn(|conn| {
+            conn.execute("DELETE FROM workflow_schedules WHERE workflow_id = ?1", params![id])
+                .map_err(|e| CoreError::runtime(format!("Could not remove schedule: {e}"), false))?;
             Ok(conn
                 .execute("DELETE FROM workflows WHERE id = ?1", params![id])
                 .unwrap_or(0)

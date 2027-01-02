@@ -1,6 +1,7 @@
 //! What the start page shows: work from every organization, what needs a person first.
 
 use crate::organization::OrganizationTab;
+use crate::projects::questions;
 use crate::state::{DesktopAppState, NavPage};
 use nomibot_core::*;
 
@@ -29,11 +30,22 @@ pub struct HomeFile {
     pub item: Artifact,
 }
 
+/// The last run of a workflow that needs a person.
+#[derive(Clone)]
+pub struct HomeWorkflow {
+    pub id: String,
+    pub name: String,
+    pub started_at_ms: u64,
+}
+
 #[derive(Default)]
 pub struct HomeState {
     /// Oldest first, so nothing waits forever.
     pub decisions: Vec<HomeDecision>,
     pub chats: Vec<ChatApproval>,
+    pub workflows: Vec<HomeWorkflow>,
+    /// Scheduled workflows that did not finish. Nobody was watching them.
+    pub missed: Vec<HomeWorkflow>,
     pub running: Vec<HomePlan>,
     pub failed: Vec<HomePlan>,
     pub finished: Vec<HomePlan>,
@@ -46,6 +58,8 @@ impl HomeState {
     pub fn is_empty(&self) -> bool {
         self.decisions.is_empty()
             && self.chats.is_empty()
+            && self.workflows.is_empty()
+            && self.missed.is_empty()
             && self.running.is_empty()
             && self.failed.is_empty()
             && self.finished.is_empty()
@@ -74,6 +88,25 @@ impl DesktopAppState {
             chats: self.engine.storage.pending_chat_approvals()?,
             ..HomeState::default()
         };
+        let workflows = self.engine.storage.list_workflows()?;
+        // Oldest first, like everything else that waits.
+        for run in self.engine.storage.last_workflow_runs()?.into_iter().rev() {
+            let Some(graph) = workflows.iter().find(|w| w.id == run.workflow_id) else {
+                continue;
+            };
+            let list = match run.status.as_str() {
+                "awaiting_approval" => &mut home.workflows,
+                "failed" | "interrupted" | "loop_limit_reached" if graph.schedule.is_some() => {
+                    &mut home.missed
+                }
+                _ => continue,
+            };
+            list.push(HomeWorkflow {
+                id: run.workflow_id,
+                name: graph.name.clone(),
+                started_at_ms: run.started_at_ms,
+            });
+        }
         for organization in self.engine.storage.list_organizations()? {
             let organization_id = organization.id;
             let query = SnapshotQuery::OrganizationOverview {
@@ -92,17 +125,8 @@ impl DesktopAppState {
                     .map(|p| p.project.name.clone())
                     .unwrap_or_default()
             };
-            // These projects ask on their own page, and a finished file there needs no answer.
-            let has_page = |id: &str| {
-                let project = overview.projects.iter().find(|p| p.project.id == id);
-                project.is_some_and(|p| p.project.kind.is_some())
-            };
-            let needs_answer = |decision: &&PendingDecision| {
-                !matches!(decision.kind, DecisionKind::Artifact { .. })
-                    || !has_page(&decision.project_id)
-            };
             home.decisions
-                .extend(overview.decisions.iter().filter(needs_answer).map(|decision| HomeDecision {
+                .extend(questions(&overview).map(|decision| HomeDecision {
                     organization_id: organization_id.clone(),
                     project: project(&decision.project_id),
                     decision: decision.clone(),
@@ -174,7 +198,7 @@ impl DesktopAppState {
             .any(|p| p.project.id == project_id && p.project.kind.is_some())
     }
 
-    fn show_organization(&mut self, id: &str) {
+    pub(crate) fn show_organization(&mut self, id: &str) {
         self.active_page = NavPage::Organization;
         if self.organization.selected_id.as_deref() == Some(id) {
             self.close_organization_details();

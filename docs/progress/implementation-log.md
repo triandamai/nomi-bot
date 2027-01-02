@@ -264,3 +264,78 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Looked at:** Home when empty, with work in progress, and with the type choices open, in pictures of the real app with sample data.
 - **Not verified:** a run with a real provider account. Windows and Linux.
 - **Checks after the final edit:** `rust/`: 358 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Projects page grouped by what is made
+
+- **Design:** task P10.17, under ADR 0024 and 0029. The page is still named Projects; the design's name, Studio, belongs to the new side menu (P10.18).
+- **What it shows:** each project's type, how it is going, and its folder, with the latest work first. A click anywhere on a row opens the project.
+- **Fixed:** this page still asked people to approve finished files, which ADR 0029 ended. It now uses the same rule as Home. A new person is offered a first project instead of having to create an organization.
+- **Tests:** three state tests and a window test, seen failing first.
+- **Looked at:** the page with projects and without any, in pictures of the real app with sample data, also in the smallest window.
+- **Not verified:** opening a project from this page with the keyboard. Windows and Linux.
+- **Checks after the final edit:** `rust/`: 362 passed, 0 failed, 0 ignored; Clippy with `-D warnings` passed. `mobile/rust/`: 12 passed; Clippy passed. Kotlin tests were not run: no Kotlin file changed.
+
+## Threads, and Projects becomes Studio
+
+- **Design:** ADR 0030, task P10.18a. The owner agreed to add each place only when its page works.
+- **Fixed on the way:**
+  - A quick answer was shown twice: once as a message and once as words still being written.
+  - Words being written for one thread could show in another thread with the same crew member.
+  - Long names in Studio and Threads now end with "…" instead of being cut off.
+- **Tests:** one storage test, six state tests, and a window test, seen failing first. The test that listed five places now expects six, as the owner asked.
+- **Looked at:** Threads with conversations and with a new thread, and Studio, in pictures of the real app with sample data, also in the smallest window.
+- **Not tested automatically:** the "…" at the end of long names. It was only checked in pictures.
+- **Not verified:** a run with a real provider account. Windows and Linux.
+- **Checks after the final code edit:** 370 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.
+
+## Workflows that can be written and run
+
+- **Design:** ADR 0031, task P10.18c. The page left Settings and is now a place in the menu.
+- **Correction:** the earlier plan said this page mostly had to move. It could only add a sample, so writing, running, and stopping had to be built first.
+- **Fixed on the way:**
+  - A step or routine that needed permission was counted as done.
+  - The side menu was too narrow for the word Workflows.
+- **Tests:** one storage test, two runner tests, three engine tests, ten state tests, and two window tests, seen failing first, except the window test for writing and running one, which was written together with the page. The menu test now expects seven places.
+- **Looked at:** the list, a waiting run, the editor, and the empty page, in pictures of the real app with sample data in a small window.
+- **Not verified:** a run with a real provider account, including Stop during a long answer. Windows and Linux.
+- **Checks after the final code edit:** 388 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.
+
+## Workflows on a schedule
+
+- **Design:** ADR 0032, tasks P10.18f and P10.18g.
+- **Tests:** one core, five storage, two engine, and three state tests, seen failing first, except that a schedule that is off has no next time, which the empty code already met. The test of the background clock was written after the code and was seen failing with the clock disconnected. The window test for writing a workflow now also picks a schedule.
+- **Looked at:** the list, the editor, and a waiting workflow on Home, in pictures of the real app with sample data in a small window.
+- **Not verified:** a real wait until the clock reaches the time. Tests move the time instead. Windows and Linux.
+- **Checks after the final code edit:** 399 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.
+
+## Library
+
+- **Design:** task P10.18b. The Library lists everyone in the crew. Connectors (P10.18i) and choosing whom Nomi may pick (P10.18j) are left out, because nothing behind them works yet.
+- **Different from the design:** it shows the instructions a crew member was given instead of "Good at" labels, because no such labels are stored.
+- **Tests:** four state tests and two window tests, seen failing first. The menu test now expects eight places.
+- **Looked at:** a short crew and a long one, in pictures of the real app with sample data in a small window.
+- **Not verified:** a run with a real provider account. Windows and Linux.
+- **Checks after the final code edit:** 405 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.
+
+## Asking one crew member in a project
+
+- **Design:** task P10.19. The message box says who is asked: the whole crew, or one member until another choice is made. Opening a project starts with the whole crew.
+- **Engine:** `AskCrewMember` makes a plan of one step. It refuses anyone who is not in the project. A name after @ in the text does not change the choice.
+- **Also changed:** someone who does a whole request alone now sees the last three results of the project, so a question about them makes sense. This includes requests that name someone with @.
+- **Limit:** an answer from one member is text in the chat. In a project that makes a file, such as slides, changing that file is still a message to the whole crew or "Request changes".
+- **Tests:** two engine tests, one state test, and one window test, seen failing first.
+- **Looked at:** the open list and a question to one member, in pictures of the real app with sample data in a small window.
+- **Not verified:** a run with a real provider account. Windows and Linux.
+- **Checks after the final code edit:** 409 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.
+
+## Usage
+
+- **Design:** task P10.18d. A request is one time a crew member is put to work: a chat message, a project step, a workflow step, or Scout choosing something. It counts when the work begins, so a failed one counts too.
+- **Stored:** who, what ran them, and when, in one new table (schema 16). Never what was asked or answered. Counts stay when a crew member is removed.
+- **Left out of the design:** how much is left on a plan, the 80% warning, and finishing on this computer (P10.18k). Nomi does not get those limits, so it would have to make the numbers up.
+- **Limits:** counting begins with this version. Pictures, audio, and video made by a tool are not counted by themselves, and neither are helpers a crew member starts.
+- **Fixed on the way:** nine places did not fit in the smallest window. The menu now uses less space when the window is short.
+- **Tests:** four storage tests, two engine tests, three state tests, and two window tests, seen failing first. The menu test now expects nine places.
+- **Looked at:** the page with and without use, in pictures of the real app with sample data in a small window.
+- **Not verified:** a run with a real provider account. Windows and Linux.
+- **Checks after the final code edit:** 420 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.

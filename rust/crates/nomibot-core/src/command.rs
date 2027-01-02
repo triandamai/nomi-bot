@@ -314,6 +314,12 @@ pub enum Command {
         project_id: String,
         instruction: String,
     },
+    /// Asks one crew member of a project. Nobody else works on it.
+    AskCrewMember {
+        project_id: String,
+        agent_id: String,
+        instruction: String,
+    },
     /// Plans work from a plain request, and waits for a person to start it.
     ProposeWork {
         project_id: String,
@@ -468,6 +474,9 @@ pub enum Command {
     RunWorkflow {
         workflow_id: String,
         input: Value,
+    },
+    StopWorkflowRun {
+        run_id: String,
     },
 
     // Pluggability (Providers, MCP, Tools, Skills, Context, Memory, Bundles)
@@ -626,6 +635,7 @@ impl Command {
             | Self::StartStudioProduction { .. }
             | Self::UpdateStudioSettings { .. }
             | Self::AssignWork { .. }
+            | Self::AskCrewMember { .. }
             | Self::ProposeWork { .. }
             | Self::UpdateTaskPlan { .. }
             | Self::ResumeTaskPlan { .. }
@@ -636,6 +646,7 @@ impl Command {
             | Self::DeleteAutomation { .. }
             | Self::RunAutomationNow { .. }
             | Self::ResolveAutomationRun { .. }
+            | Self::StopWorkflowRun { .. }
             | Self::ResolveWorkflowRun { .. } => 5,
             Self::CreateArtifact { .. }
             | Self::CreateArtifactVersion { .. }
@@ -818,6 +829,15 @@ impl Command {
                 require_non_empty("project_id", project_id)?;
                 validate_named_value("instruction", instruction, MAX_BRIEF_LEN)
             }
+            Self::AskCrewMember {
+                project_id,
+                agent_id,
+                instruction,
+            } => {
+                require_non_empty("project_id", project_id)?;
+                require_non_empty("agent_id", agent_id)?;
+                validate_named_value("instruction", instruction, MAX_BRIEF_LEN)
+            }
             Self::PublishCrew { project_id, .. } => require_non_empty("project_id", project_id),
             Self::ImportCrewPackage { package } => require_non_empty("package", package),
             Self::InstallCrewPackage { digest, project_id } => {
@@ -829,6 +849,7 @@ impl Command {
                 require_non_empty("automation_id", automation_id)
             }
             Self::ResolveAutomationRun { run_id, .. }
+            | Self::StopWorkflowRun { run_id }
             | Self::ResolveWorkflowRun { run_id, .. } => require_non_empty("run_id", run_id),
             Self::StartTaskPlan { task_id } => require_non_empty("task_id", task_id),
             Self::RequestArtifactRevision {

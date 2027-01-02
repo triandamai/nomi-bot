@@ -1,5 +1,5 @@
 use crate::database::{db, Storage};
-use nomibot_core::{ChatApproval, CoreError, DecisionKind, PendingDecision};
+use nomibot_core::{ChatApproval, CoreError, DecisionKind, PendingDecision, RecentThread};
 use rusqlite::params;
 
 impl Storage {
@@ -65,6 +65,50 @@ impl Storage {
     }
 
     /// Approvals asked for in a conversation rather than by project work, oldest first.
+    /// Conversations with every crew member and room, the latest first. One where nothing was said
+    /// is left out.
+    pub fn recent_threads(&self, limit: u32) -> Result<Vec<RecentThread>, CoreError> {
+        self.with_conn(|conn| {
+            let mut statement = db(
+                conn.prepare(
+                    "SELECT m.conversation_id, m.thread_id, c.id IS NOT NULL,
+                            COALESCE(c.name, CASE WHEN t.is_main = 0 THEN t.title END, a.name),
+                            m.text, m.role = 'user', m.created_at_ms,
+                            EXISTS (SELECT 1 FROM approvals p
+                                    WHERE p.conversation_id = m.conversation_id
+                                      AND p.thread_id = m.thread_id
+                                      AND p.status = 'pending' AND p.execution_task_id IS NULL)
+                     FROM (SELECT MAX(rowid) AS newest FROM messages
+                           GROUP BY conversation_id, thread_id) last
+                     JOIN messages m ON m.rowid = last.newest
+                     LEFT JOIN channels c ON c.id = m.conversation_id AND c.archived = 0
+                     LEFT JOIN agents a ON a.id = m.conversation_id
+                     LEFT JOIN threads t ON t.id = m.thread_id
+                     WHERE c.id IS NOT NULL OR a.id IS NOT NULL
+                     ORDER BY m.created_at_ms DESC, m.rowid DESC
+                     LIMIT ?1",
+                ),
+                "list threads",
+            )?;
+            let rows = db(
+                statement.query_map(params![limit], |row| {
+                    Ok(RecentThread {
+                        conversation_id: row.get(0)?,
+                        thread_id: row.get(1)?,
+                        is_room: row.get(2)?,
+                        title: row.get(3)?,
+                        last: row.get(4)?,
+                        from_person: row.get(5)?,
+                        updated_at_ms: row.get::<_, i64>(6)? as u64,
+                        waiting: row.get(7)?,
+                    })
+                }),
+                "list threads",
+            )?;
+            db(rows.collect(), "list threads")
+        })
+    }
+
     pub fn pending_chat_approvals(&self) -> Result<Vec<ChatApproval>, CoreError> {
         self.with_conn(|conn| {
             let mut statement = db(

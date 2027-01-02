@@ -58,6 +58,7 @@ pub struct ComposerAttachment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
     Home,
+    Threads,
     NewCrew,
     NewProject,
     Project,
@@ -68,6 +69,8 @@ pub enum NavPage {
     Organization,
     Discover,
     Scout,
+    Library,
+    Usage,
     Workflows,
     Plugins,
     Host,
@@ -78,7 +81,6 @@ pub enum NavPage {
 pub enum WorkspaceHubTab {
     Account,
     Scout,
-    Workflows,
     Plugins,
     Host,
 }
@@ -114,6 +116,17 @@ pub enum ModelFetchState {
 }
 
 impl ModelPickerProvider {
+    /// The provider behind a saved account.
+    pub fn of_account(provider_id: &str) -> Self {
+        Self::Api(match provider_id {
+            "anthropic" => ProviderKind::Anthropic,
+            "openai" => ProviderKind::OpenAiCompatible,
+            "gemini" => ProviderKind::Gemini,
+            "deepseek" => ProviderKind::DeepSeek,
+            _ => ProviderKind::Ollama,
+        })
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Cli(AcpFlavor::Antigravity) => "Antigravity",
@@ -197,11 +210,15 @@ pub struct DesktopAppState {
     pub conversation: Option<ConversationSnapshot>,
     pub scout: Option<ScoutDashboardSnapshot>,
     pub workflows: Option<WorkflowListSnapshot>,
+    pub library: crate::library::LibraryState,
+    pub usage: crate::usage::UsageState,
     pub plugins: Option<PluginsStudioSnapshot>,
     pub memory: Option<MemoryExplorerSnapshot>,
     pub host_status: Option<HostStatusSnapshot>,
     pub organization: OrganizationState,
     pub home: HomeState,
+    pub threads: crate::threads::ThreadsState,
+    pub flows: crate::workflows::WorkflowsState,
 
     pub streaming_draft: String,
     pub streaming_thinking: String,
@@ -372,11 +389,15 @@ impl DesktopAppState {
             conversation: None,
             scout: None,
             workflows: None,
+            library: Default::default(),
+            usage: Default::default(),
             plugins: None,
             memory: None,
             host_status: None,
             organization: OrganizationState::default(),
             home: HomeState::default(),
+            threads: Default::default(),
+            flows: Default::default(),
             streaming_draft: String::new(),
             streaming_thinking: String::new(),
             status_banner: None,
@@ -669,13 +690,7 @@ impl DesktopAppState {
                     return ModelPickerProvider::Cli(fl);
                 }
             }
-            return match a.agent.provider_id.as_str() {
-                "anthropic" => ModelPickerProvider::Api(ProviderKind::Anthropic),
-                "openai" => ModelPickerProvider::Api(ProviderKind::OpenAiCompatible),
-                "gemini" => ModelPickerProvider::Api(ProviderKind::Gemini),
-                "deepseek" => ModelPickerProvider::Api(ProviderKind::DeepSeek),
-                _ => ModelPickerProvider::Api(ProviderKind::Ollama),
-            };
+            return ModelPickerProvider::of_account(&a.agent.provider_id);
         }
         self.default_cli_flavor
             .map(ModelPickerProvider::Cli)
@@ -817,6 +832,38 @@ impl DesktopAppState {
         ));
     }
 
+    fn drain_live_notes(&mut self, dirty: &mut bool) {
+        while let Ok(note) = self.live_rx.try_recv() {
+            *dirty = true;
+            match note {
+                LiveNotification::TextDelta {
+                    conversation_id,
+                    thread_id,
+                    delta,
+                    ..
+                } => {
+                    if self.is_on_screen(&conversation_id, &thread_id) {
+                        self.streaming_draft.push_str(&delta);
+                    }
+                }
+                LiveNotification::ThinkingDelta {
+                    conversation_id,
+                    thread_id,
+                    delta,
+                    ..
+                } => {
+                    if self.is_on_screen(&conversation_id, &thread_id) {
+                        self.streaming_thinking.push_str(&delta);
+                    }
+                }
+                LiveNotification::FollowUpAlert { title, .. } => {
+                    self.status_banner = Some(format!("Scout: {title}"));
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn drain_streams(&mut self) -> bool {
         let mut dirty = false;
         let mut repaint = self.clear_old_notices(current_time_ms());
@@ -834,7 +881,11 @@ impl DesktopAppState {
         }
 
         let mut changed = false;
-        while let Ok(env) = self.event_rx.try_recv() {
+        // The words of an answer are sent before the answer itself. Taking the events first and
+        // handling them last means no words are left over once their answer is shown.
+        let events: Vec<_> = std::iter::from_fn(|| self.event_rx.try_recv().ok()).collect();
+        self.drain_live_notes(&mut dirty);
+        for env in events {
             dirty = true;
             changed = true;
             if matches!(env.event, DomainEvent::MessagePosted { .. }) {
@@ -852,33 +903,6 @@ impl DesktopAppState {
                 }
             }
         }
-        while let Ok(note) = self.live_rx.try_recv() {
-            dirty = true;
-            match note {
-                LiveNotification::TextDelta {
-                    conversation_id,
-                    delta,
-                    ..
-                } => {
-                    if self.active_conversation_id() == conversation_id {
-                        self.streaming_draft.push_str(&delta);
-                    }
-                }
-                LiveNotification::ThinkingDelta {
-                    conversation_id,
-                    delta,
-                    ..
-                } => {
-                    if self.active_conversation_id() == conversation_id {
-                        self.streaming_thinking.push_str(&delta);
-                    }
-                }
-                LiveNotification::FollowUpAlert { title, .. } => {
-                    self.status_banner = Some(format!("Scout: {title}"));
-                }
-                _ => {}
-            }
-        }
         if dirty {
             self.refresh_all();
         }
@@ -886,12 +910,14 @@ impl DesktopAppState {
         if changed {
             self.refresh_organization();
             self.refresh_home();
+            self.refresh_threads();
+            self.refresh_usage();
         }
         dirty || repaint
     }
 
     pub fn active_conversation_id(&self) -> String {
-        if self.active_page == NavPage::Channels {
+        if self.in_room() {
             self.selected_channel_id
                 .clone()
                 .unwrap_or_else(|| "launch-room".into())
@@ -918,7 +944,7 @@ impl DesktopAppState {
         let fetch_limit = (self.chat_page_limit + 1) as u32;
         if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::Conversation {
             conversation_id: conv_id,
-            thread_id: if self.active_page == NavPage::Channels {
+            thread_id: if self.in_room() {
                 None
             } else {
                 self.selected_thread_id.clone()
@@ -945,6 +971,9 @@ impl DesktopAppState {
             if let SnapshotData::WorkflowList(w) = r.data {
                 self.workflows = Some(w);
             }
+        }
+        if let Ok(runs) = self.engine.storage.last_workflow_runs() {
+            self.flows.runs = runs;
         }
         if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::PluginsStudio) {
             if let SnapshotData::PluginsStudio(p) = r.data {
@@ -1001,6 +1030,8 @@ impl DesktopAppState {
         self.refresh_all();
         self.refresh_organization();
         self.refresh_home();
+        self.refresh_threads();
+        self.refresh_usage();
     }
 
     pub fn push_console(&mut self, level: ConsoleLevel, text: impl Into<String>) {
@@ -1112,7 +1143,7 @@ impl DesktopAppState {
         if self.active_page == NavPage::Home {
             self.active_page = NavPage::Chats;
         }
-        let target = if self.active_page == NavPage::Channels {
+        let target = if self.in_room() {
             ConversationTarget::Channel {
                 channel_id: self
                     .selected_channel_id
@@ -1281,7 +1312,9 @@ impl DesktopAppState {
                 },
             ],
             max_loop_iterations: 3,
+            schedule: None,
         };
+        let id = graph.id.clone();
         if self
             .dispatch(Command::SaveWorkflow {
                 graph,
@@ -1289,6 +1322,7 @@ impl DesktopAppState {
             })
             .is_ok()
         {
+            self.flows.selected = Some(id);
             self.toast_message = Some(format!("Saved workflow Daily Digest {count}"));
         }
     }

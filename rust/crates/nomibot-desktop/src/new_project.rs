@@ -21,6 +21,11 @@ pub const CREATIVE_KINDS: [(ProjectKind, &str); 4] = [
     (ProjectKind::Document, "Document"),
 ];
 
+pub fn kind_name(kind: ProjectKind) -> &'static str {
+    let mut all = CODE_KINDS.iter().chain(&CREATIVE_KINDS);
+    all.find(|(known, _)| *known == kind).map_or("Project", |(_, name)| name)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilesFrom {
     NewFolder,

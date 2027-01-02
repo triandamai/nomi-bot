@@ -9,31 +9,43 @@ pub const WARNING_MS: u64 = 10_000;
 /// The component demos are for people working on NomiBot itself.
 pub const DEVELOPER_BUILD: bool = cfg!(debug_assertions);
 
-/// The five places in the side bar. Every page belongs to one.
+/// The places in the side bar. Every page belongs to one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     Home,
-    Projects,
+    Threads,
+    Studio,
+    Library,
+    Workflows,
     Crew,
     Discover,
+    Usage,
     Settings,
 }
 
 impl Place {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 9] = [
         Self::Home,
-        Self::Projects,
+        Self::Threads,
+        Self::Studio,
+        Self::Library,
+        Self::Workflows,
         Self::Crew,
         Self::Discover,
+        Self::Usage,
         Self::Settings,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Home => "Home",
-            Self::Projects => "Projects",
+            Self::Threads => "Threads",
+            Self::Studio => "Studio",
+            Self::Library => "Library",
+            Self::Workflows => "Workflows",
             Self::Crew => "Crew",
             Self::Discover => "Discover",
+            Self::Usage => "Usage",
             Self::Settings => "Settings",
         }
     }
@@ -41,9 +53,13 @@ impl Place {
     pub fn icon(self) -> IconName {
         match self {
             Self::Home => IconName::LayoutDashboard,
-            Self::Projects => IconName::Folder,
+            Self::Threads => IconName::Inbox,
+            Self::Studio => IconName::Folder,
+            Self::Library => IconName::BookOpen,
+            Self::Workflows => IconName::GalleryVerticalEnd,
             Self::Crew => IconName::Bot,
             Self::Discover => IconName::Globe,
+            Self::Usage => IconName::ChartPie,
             Self::Settings => IconName::Settings,
         }
     }
@@ -53,12 +69,15 @@ impl NavPage {
     pub fn place(self) -> Place {
         match self {
             Self::Home => Place::Home,
-            Self::Organization | Self::NewProject | Self::Project => Place::Projects,
+            Self::Threads => Place::Threads,
+            Self::Organization | Self::NewProject | Self::Project => Place::Studio,
             Self::Chats | Self::Channels | Self::NewCrew => Place::Crew,
             Self::Discover => Place::Discover,
+            Self::Library => Place::Library,
+            Self::Usage => Place::Usage,
+            Self::Workflows => Place::Workflows,
             Self::WorkspaceHub
             | Self::Scout
-            | Self::Workflows
             | Self::Plugins
             | Self::Host
             | Self::ShowcaseSession
@@ -86,8 +105,14 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
         (
             NavPage::Organization,
             IconName::Folder,
-            "Projects",
-            "Your organization's work, crew, Studio & automations",
+            "Studio",
+            "Projects, and your organization's crew & automations",
+        ),
+        (
+            NavPage::Threads,
+            IconName::Inbox,
+            "Threads",
+            "Every conversation in one list",
         ),
         (
             NavPage::NewProject,
@@ -126,10 +151,16 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
             "Follow-ups & quiet routines",
         ),
         (
+            NavPage::Library,
+            IconName::BookOpen,
+            "Library",
+            "Everyone in your crew, and what runs them",
+        ),
+        (
             NavPage::Workflows,
             IconName::GalleryVerticalEnd,
             "Workflows",
-            "Repeatable steps",
+            "Steps your crew does again and again",
         ),
         (
             NavPage::Plugins,
@@ -142,6 +173,12 @@ pub fn find_pages(query: &str, developer: bool) -> Vec<PageEntry> {
             IconName::SquareTerminal,
             "Remote Host",
             "Connect your phone",
+        ),
+        (
+            NavPage::Usage,
+            IconName::ChartPie,
+            "Usage",
+            "How much your crew worked",
         ),
         (
             NavPage::WorkspaceHub,
@@ -217,22 +254,36 @@ impl DesktopAppState {
     }
 
     pub fn go_to(&mut self, page: NavPage) {
+        if page == NavPage::Threads && self.active_page != page {
+            // Stays with the conversation that was just open.
+            self.threads.in_room = self.active_page == NavPage::Channels;
+        }
         self.active_page = page;
         self.command_palette_open = false;
         self.refresh_all();
         self.refresh_organization();
         self.refresh_home();
+        self.refresh_threads();
+        self.refresh_usage();
+        if page == NavPage::Threads {
+            self.choose_thread();
+        }
     }
 
     pub fn open_place(&mut self, place: Place) {
         // Whatever was open inside a place closes, so its button always leads to its start.
         self.close_organization_details();
+        self.close_workflow_draft();
         if place == Place::Settings {
             self.workspace_hub_tab = WorkspaceHubTab::Account;
         }
         self.go_to(match place {
             Place::Home => NavPage::Home,
-            Place::Projects => NavPage::Organization,
+            Place::Threads => NavPage::Threads,
+            Place::Studio => NavPage::Organization,
+            Place::Library => NavPage::Library,
+            Place::Usage => NavPage::Usage,
+            Place::Workflows => NavPage::Workflows,
             Place::Crew => NavPage::Chats,
             Place::Discover => NavPage::Discover,
             Place::Settings => NavPage::WorkspaceHub,
@@ -242,7 +293,6 @@ impl DesktopAppState {
     pub fn settings_tab(&self) -> WorkspaceHubTab {
         match self.active_page {
             NavPage::Scout => WorkspaceHubTab::Scout,
-            NavPage::Workflows => WorkspaceHubTab::Workflows,
             NavPage::Plugins => WorkspaceHubTab::Plugins,
             NavPage::Host => WorkspaceHubTab::Host,
             _ => self.workspace_hub_tab,
@@ -304,9 +354,14 @@ impl DesktopAppState {
                     || self.organization.plan.take().is_some()
             }
             NavPage::Discover => self.organization.crew_preview.take().is_some(),
+            NavPage::Workflows => {
+                self.flows.choosing.take().is_some() || std::mem::take(&mut self.flows.removing)
+            }
             NavPage::Home | NavPage::NewProject => self.new_project.open.take().is_some(),
             NavPage::Project => {
-                self.workspace.changing.take().is_some() || self.workspace.web.take().is_some()
+                std::mem::take(&mut self.workspace.choosing)
+                    || self.workspace.changing.take().is_some()
+                    || self.workspace.web.take().is_some()
             }
             _ => false,
         }

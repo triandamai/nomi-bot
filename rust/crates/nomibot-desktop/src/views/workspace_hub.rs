@@ -23,7 +23,6 @@ impl NomiBotApp {
         let tabs = [
             (WorkspaceHubTab::Account, "General"),
             (WorkspaceHubTab::Scout, "Scout & Routines"),
-            (WorkspaceHubTab::Workflows, "Workflows"),
             (WorkspaceHubTab::Plugins, "Plugins"),
             (WorkspaceHubTab::Host, "Remote Host"),
         ];
@@ -67,7 +66,6 @@ impl NomiBotApp {
         let content: AnyElement = match active_tab {
             WorkspaceHubTab::Account => self.render_workspace_hub_account(&t, cx),
             WorkspaceHubTab::Scout => self.render_scout_stage(cx).into_any_element(),
-            WorkspaceHubTab::Workflows => self.render_workflows_stage(cx).into_any_element(),
             WorkspaceHubTab::Plugins => self.render_plugins_stage(cx).into_any_element(),
             WorkspaceHubTab::Host => self.render_host_stage(cx).into_any_element(),
         };

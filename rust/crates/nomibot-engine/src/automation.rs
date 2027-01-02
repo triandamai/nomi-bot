@@ -2,7 +2,7 @@
 
 use crate::NomiBotEngine;
 use nomibot_core::*;
-use nomibot_scout::{resume_workflow, run_routine, SystemClock};
+use nomibot_scout::{resume_workflow, run_routine, run_workflow, ScoutAgentPort, SystemClock};
 use nomibot_storage::now_ms;
 use std::sync::Arc;
 use std::time::Duration;
@@ -120,6 +120,65 @@ impl NomiBotEngine {
         Ok(ran)
     }
 
+    /// Starts every workflow whose time has come. They run side by side, so none waits for another.
+    pub fn start_due_workflows(
+        self: &Arc<Self>,
+        now_ms: u64,
+    ) -> Result<Vec<tokio::task::JoinHandle<()>>, CoreError> {
+        let due = self.storage.claim_due_workflows(now_ms)?;
+        let start = |id: String| {
+            let engine = self.clone();
+            tokio::spawn(async move {
+                // One that is still going, or waits for a person, skips this turn.
+                let run = engine.run_saved_workflow(&id, serde_json::json!({}));
+                if let Err(error) = run.await {
+                    tracing::warn!("workflow skipped: {}", error.user_message());
+                }
+            })
+        };
+        Ok(due.into_iter().map(start).collect())
+    }
+
+    /// Runs a workflow to its end. Returns the run and the number of its last event.
+    pub(crate) async fn run_saved_workflow(
+        &self,
+        workflow_id: &str,
+        input: serde_json::Value,
+    ) -> Result<(String, u64), CoreError> {
+        let workflows = self.storage.list_workflows()?;
+        let graph = workflows.iter().find(|w| w.id == workflow_id).ok_or_else(|| {
+            CoreError::not_found("workflow", workflow_id, "Workflow not found.")
+        })?;
+        let run = run_workflow(&self.storage, &SystemClock, self, graph, input).await?;
+        let seq = self.emit_event(DomainEvent::WorkflowRunUpdated {
+            run_id: run.id.clone(),
+            workflow_id: run.workflow_id,
+            status: run.status,
+        });
+        Ok((run.id, seq))
+    }
+
+    /// Ends a running workflow, together with the step that is being done.
+    pub(crate) fn stop_workflow_run(&self, run_id: &str) -> Result<(), CoreError> {
+        if !self.storage.stop_workflow_run(run_id, now_ms())? {
+            return Err(CoreError::conflict("This workflow is not running.", None));
+        }
+        let Some(run) = self.storage.get_workflow_run(run_id)? else {
+            return Ok(());
+        };
+        let graphs = self.storage.list_workflows()?;
+        let step = graphs
+            .iter()
+            .filter(|graph| graph.id == run.workflow_id)
+            .flat_map(|graph| &graph.nodes)
+            .find(|node| Some(&node.id) == run.current_node.as_ref());
+        if let Some(agent_id) = step.and_then(|node| node.agent_id.as_deref()) {
+            self.cancel_agent_turn(agent_id);
+        }
+        self.workflow_changed(&run);
+        Ok(())
+    }
+
     pub(crate) async fn resolve_workflow_run(
         &self,
         run_id: &str,
@@ -183,6 +242,9 @@ impl NomiBotEngine {
             while let Some(engine) = engine.upgrade() {
                 if let Err(error) = engine.run_due_automations().await {
                     tracing::warn!("automations skipped: {}", error.user_message());
+                }
+                if let Err(error) = engine.start_due_workflows(now_ms()) {
+                    tracing::warn!("workflows skipped: {}", error.user_message());
                 }
                 if let Err(error) = engine.watcher.flush_ready(Some(engine.as_ref())) {
                     tracing::warn!("follow-ups skipped: {}", error.user_message());
