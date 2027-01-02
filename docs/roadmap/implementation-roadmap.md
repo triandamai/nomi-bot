@@ -151,7 +151,7 @@ This is the active task tracker. Phase status changes only when its acceptance c
 
 ## Phase 10 — Project workspace
 
-**Status: In progress.** The project page works; P10.18d to P10.19, and runs with real accounts remain. Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
+**Status: In progress.** The project page works; P10.18d, P10.18e, P10.18h to P10.18j, and runs with real accounts remain. Opening a project should show chat beside the result, with every crew member working on the same files. A box is ticked only after its tests pass.
 
 Project type and shared folder (engine, ADR 0025):
 
@@ -201,7 +201,7 @@ Matching the updated design (desktop):
 - [ ] P10.18h Workflows that start when something happens, such as a new file in a folder.
 - [ ] P10.18d Usage page.
 - [ ] P10.18e Settings pages and the rest of Home from the design. Then number the shortcuts in menu order.
-- [ ] P10.19 Ask one crew member directly from the project chat.
+- [x] P10.19 Ask one crew member directly from the project chat. They see the last three results, and only the project's own crew can be asked.
 
 **Exit criteria:** a person can create a code or creative project, choose where its files live, and take it from request to approved result without leaving the project screen.
 

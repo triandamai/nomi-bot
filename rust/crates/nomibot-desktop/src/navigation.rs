@@ -346,7 +346,9 @@ impl DesktopAppState {
             }
             NavPage::Home | NavPage::NewProject => self.new_project.open.take().is_some(),
             NavPage::Project => {
-                self.workspace.changing.take().is_some() || self.workspace.web.take().is_some()
+                std::mem::take(&mut self.workspace.choosing)
+                    || self.workspace.changing.take().is_some()
+                    || self.workspace.web.take().is_some()
             }
             _ => false,
         }

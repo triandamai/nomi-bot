@@ -314,6 +314,12 @@ pub enum Command {
         project_id: String,
         instruction: String,
     },
+    /// Asks one crew member of a project. Nobody else works on it.
+    AskCrewMember {
+        project_id: String,
+        agent_id: String,
+        instruction: String,
+    },
     /// Plans work from a plain request, and waits for a person to start it.
     ProposeWork {
         project_id: String,
@@ -629,6 +635,7 @@ impl Command {
             | Self::StartStudioProduction { .. }
             | Self::UpdateStudioSettings { .. }
             | Self::AssignWork { .. }
+            | Self::AskCrewMember { .. }
             | Self::ProposeWork { .. }
             | Self::UpdateTaskPlan { .. }
             | Self::ResumeTaskPlan { .. }
@@ -820,6 +827,15 @@ impl Command {
                 instruction,
             } => {
                 require_non_empty("project_id", project_id)?;
+                validate_named_value("instruction", instruction, MAX_BRIEF_LEN)
+            }
+            Self::AskCrewMember {
+                project_id,
+                agent_id,
+                instruction,
+            } => {
+                require_non_empty("project_id", project_id)?;
+                require_non_empty("agent_id", agent_id)?;
                 validate_named_value("instruction", instruction, MAX_BRIEF_LEN)
             }
             Self::PublishCrew { project_id, .. } => require_non_empty("project_id", project_id),

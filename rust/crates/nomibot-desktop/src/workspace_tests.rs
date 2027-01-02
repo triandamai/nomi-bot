@@ -543,3 +543,37 @@ fn a_project_without_a_folder_can_be_given_one() {
     app.refresh_organization();
     assert_eq!(app.workspace.files.files, ["a.txt"]);
 }
+
+#[test]
+fn a_message_can_go_to_one_crew_member_until_another_is_chosen() {
+    let mut app = app_with(ProjectKind::Game, &["Blue is calm.", "Built.", "Tested.", "Good."]);
+    let names: Vec<_> = app.project_members().into_iter().map(|m| m.name).collect();
+    assert_eq!(names, ["Engineer", "QA Engineer", "Reviewer"]);
+    assert!(app.asked_member().is_none());
+
+    let engineer = app.project_members()[0].agent_id.clone();
+    app.workspace.choosing = true;
+    app.ask_only(Some(engineer.clone()));
+    assert!(!app.workspace.choosing);
+    assert!(app.ask_project("Why is the cup blue?"));
+    let plan = app.workspace.plans.last().unwrap();
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].task.assignee.as_ref().unwrap().participant_id, engineer);
+    // The talk with them goes on.
+    assert_eq!(app.asked_member().unwrap().name, "Engineer");
+    work(&mut app);
+    assert_eq!(status(&app), TaskStatus::Succeeded);
+
+    app.ask_only(None);
+    assert!(app.ask_project("Make the cup bigger"));
+    assert_eq!(app.workspace.plans.last().unwrap().steps.len(), 3);
+
+    // Escape closes the list and keeps the choice. Another visit starts with everyone.
+    app.ask_only(Some(engineer));
+    app.workspace.choosing = true;
+    assert!(app.close_top_layer());
+    assert!(!app.workspace.choosing && app.asked_member().is_some());
+    let project = app.organization.project_id.clone().unwrap();
+    app.open_project(&project);
+    assert!(app.asked_member().is_none());
+}

@@ -747,3 +747,25 @@ fn the_open_member_stays_in_view_beside_a_long_list(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cx.debug_bounds("member-card").unwrap(), before);
 }
+
+#[gpui::test]
+fn one_crew_member_is_chosen_in_the_message_box(cx: &mut TestAppContext) {
+    fn click(cx: &mut VisualTestContext, name: &'static str) {
+        let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}")).center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+    }
+    let (app, cx) = open_review(cx);
+    click(cx, "ask-whom");
+    click(cx, "ask-Copywriter");
+    app.read_with(cx, |app, _| assert!(!app.state.workspace.choosing));
+    // Typing goes on at once.
+    cx.simulate_input("Why this headline?");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let last = app.state.workspace.plans.last().unwrap();
+        assert_eq!(last.plan.description, "Why this headline?");
+        assert_eq!(last.steps.len(), 1);
+        assert_eq!(app.state.asked_member().unwrap().name, "Copywriter");
+    });
+}

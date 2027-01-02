@@ -12,6 +12,8 @@ use std::sync::Arc;
 const SETTINGS_KEY: &str = "studio_settings";
 const MAX_RESULT_CHARS: usize = 12_000;
 const MAX_REFERENCE_CHARS: usize = 48_000;
+/// How much earlier work someone sees when they are asked alone.
+const LATEST_RESULTS: usize = 3;
 const CREATION_CAPABILITIES: [CapabilityId; 5] = [
     CapabilityId::DocumentCreate,
     CapabilityId::PresentationCreate,
@@ -197,6 +199,33 @@ impl NomiBotEngine {
         Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
     }
 
+    /// Whether one person does everything that was asked, so nobody before them passes work on.
+    fn is_whole_request(&self, task: &Task) -> Result<bool, CoreError> {
+        match &task.parent_task_id {
+            Some(plan) => Ok(self.storage.list_task_children(plan)?.len() == 1),
+            None => Ok(false),
+        }
+    }
+
+    /// What the crew finished last in a project, oldest first, for questions about it.
+    fn latest_results(&self, project_id: &str) -> Result<Vec<(String, String)>, CoreError> {
+        let mut done = self.storage.list_tasks(project_id)?;
+        done.retain(|task| task.status == TaskStatus::Succeeded);
+        done.sort_by_key(|task| std::cmp::Reverse(task.updated_at_ms));
+        let mut results = Vec::new();
+        for task in done {
+            if results.len() == LATEST_RESULTS {
+                break;
+            }
+            // Plans have no answer of their own.
+            if let Some(text) = self.task_result(&task.id)? {
+                results.push((task.title, text));
+            }
+        }
+        results.reverse();
+        Ok(results)
+    }
+
     /// Project context, earlier results, and the required reply format for a task.
     pub(crate) fn task_reference(&self, task: &Task, agent_id: &str) -> Result<String, CoreError> {
         let mut reference = String::new();
@@ -217,6 +246,9 @@ impl NomiBotEngine {
             }
         }
         let deliverable = self.storage.get_task_deliverable(&task.id)?;
+        if results.is_empty() && deliverable.is_none() && self.is_whole_request(task)? {
+            results = self.latest_results(&task.project_id)?;
+        }
         if let Some(id) = deliverable
             .as_ref()
             .and_then(|d| d.spec.revises_artifact_id.as_deref())

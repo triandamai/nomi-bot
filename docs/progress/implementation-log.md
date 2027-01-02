@@ -316,3 +316,14 @@ No code tests were changed, skipped, or weakened. No baseline failure is being d
 - **Looked at:** a short crew and a long one, in pictures of the real app with sample data in a small window.
 - **Not verified:** a run with a real provider account. Windows and Linux.
 - **Checks after the final code edit:** 405 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.
+
+## Asking one crew member in a project
+
+- **Design:** task P10.19. The message box says who is asked: the whole crew, or one member until another choice is made. Opening a project starts with the whole crew.
+- **Engine:** `AskCrewMember` makes a plan of one step. It refuses anyone who is not in the project. A name after @ in the text does not change the choice.
+- **Also changed:** someone who does a whole request alone now sees the last three results of the project, so a question about them makes sense. This includes requests that name someone with @.
+- **Limit:** an answer from one member is text in the chat. In a project that makes a file, such as slides, changing that file is still a message to the whole crew or "Request changes".
+- **Tests:** two engine tests, one state test, and one window test, seen failing first.
+- **Looked at:** the open list and a question to one member, in pictures of the real app with sample data in a small window.
+- **Not verified:** a run with a real provider account. Windows and Linux.
+- **Checks after the final code edit:** 409 Rust tests passed, 0 failed, 0 ignored. 12 mobile Rust tests passed. Clippy is clean in both.

@@ -1652,6 +1652,21 @@ impl NomiBotEngine {
                     },
                 )
             }
+            Command::AskCrewMember {
+                project_id,
+                agent_id,
+                instruction,
+            } => {
+                let plan = self.question_plan(&project_id, &agent_id, &instruction)?;
+                self.apply_task(
+                    env.command_id,
+                    &Command::CreateTaskPlan {
+                        project_id,
+                        plan,
+                        start: true,
+                    },
+                )
+            }
             Command::StartStudioProduction {
                 project_id,
                 kind,

@@ -32,6 +32,10 @@ pub struct WorkspaceState {
     pub run: Option<ProjectRun>,
     /// What a person chose to see inside the page.
     pub web: Option<WebTarget>,
+    /// The one crew member messages go to. Everyone, when empty.
+    pub asking: Option<String>,
+    /// Whether the list of whom to ask is open.
+    pub choosing: bool,
     /// The file a person is asking to change, while they write what.
     pub changing: Option<String>,
     /// Long answers a person opened, by step.
@@ -301,6 +305,33 @@ impl DesktopAppState {
         true
     }
 
+    /// Who can be asked in the open project, by name.
+    pub fn project_members(&self) -> Vec<CrewActivity> {
+        let Some(project_id) = &self.organization.project_id else {
+            return vec![];
+        };
+        let crew = self.organization.overview.iter().flat_map(|o| &o.crew);
+        let mut members: Vec<_> = crew
+            .filter(|member| member.project_ids.contains(project_id))
+            .cloned()
+            .collect();
+        members.sort_by_key(|member| member.name.to_lowercase());
+        members
+    }
+
+    /// The one crew member messages go to, while they are in the project.
+    pub fn asked_member(&self) -> Option<CrewActivity> {
+        let asking = self.workspace.asking.as_ref()?;
+        let mut members = self.project_members().into_iter();
+        members.find(|member| &member.agent_id == asking)
+    }
+
+    /// Sends the next messages to one crew member, or to everyone again.
+    pub fn ask_only(&mut self, agent_id: Option<String>) {
+        self.workspace.asking = agent_id;
+        self.workspace.choosing = false;
+    }
+
     /// Asks for something in the open project. The crew starts at once.
     pub fn ask_project(&mut self, text: &str) -> bool {
         let Some(project_id) = self.organization.project_id.clone() else {
@@ -309,9 +340,17 @@ impl DesktopAppState {
         if text.trim().is_empty() {
             return false;
         }
-        let asked = self.dispatch(Command::AssignWork {
-            project_id,
-            instruction: text.trim().into(),
+        let instruction = text.trim().into();
+        let asked = self.dispatch(match self.asked_member() {
+            Some(member) => Command::AskCrewMember {
+                project_id,
+                agent_id: member.agent_id,
+                instruction,
+            },
+            None => Command::AssignWork {
+                project_id,
+                instruction,
+            },
         });
         let Ok(CommandOutcome {
             result: CommandResult::Created { id },

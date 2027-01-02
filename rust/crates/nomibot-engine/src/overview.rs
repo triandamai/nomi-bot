@@ -7,6 +7,31 @@ use std::collections::{BTreeMap, HashMap};
 const RECENT_EVENTS: u64 = 1_000;
 const RECENT_ITEMS: usize = 30;
 
+fn short_title(instruction: &str) -> String {
+    let line = instruction.trim().lines().next().unwrap_or_default();
+    line.chars().take(80).collect()
+}
+
+fn one_step_plan(agent_id: &str, instruction: &str) -> TaskPlanDraft {
+    let title = short_title(instruction);
+    TaskPlanDraft {
+        title: title.clone(),
+        description: instruction.to_owned(),
+        steps: vec![TaskPlanStep {
+            key: "do".into(),
+            title,
+            description: instruction.to_owned(),
+            priority: TaskPriority::Normal,
+            assignee: Some(TaskAssignee {
+                participant_id: agent_id.to_owned(),
+                participant_kind: ParticipantKind::Agent,
+            }),
+            depends_on: vec![],
+            deliverable: None,
+        }],
+    }
+}
+
 impl NomiBotEngine {
     pub(crate) fn organization_overview(
         &self,
@@ -306,14 +331,7 @@ impl NomiBotEngine {
                 }
             }
         }
-        let title: String = instruction
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .take(80)
-            .collect();
+        let title = short_title(instruction);
         let lower = instruction.to_lowercase();
         let named = agents
             .iter()
@@ -343,21 +361,26 @@ impl NomiBotEngine {
                     "Add at least one crew member to this project first.",
                 )
             })?;
-        Ok(TaskPlanDraft {
-            title: title.clone(),
-            description: instruction.to_owned(),
-            steps: vec![TaskPlanStep {
-                key: "do".into(),
-                title,
-                description: instruction.to_owned(),
-                priority: TaskPriority::Normal,
-                assignee: Some(TaskAssignee {
-                    participant_id: agent.id.clone(),
-                    participant_kind: ParticipantKind::Agent,
-                }),
-                depends_on: vec![],
-                deliverable: None,
-            }],
-        })
+        Ok(one_step_plan(&agent.id, instruction))
+    }
+
+    /// Work for the one crew member a person chose. Only the project's own crew can be asked.
+    pub(crate) fn question_plan(
+        &self,
+        project_id: &str,
+        agent_id: &str,
+        instruction: &str,
+    ) -> Result<TaskPlanDraft, CoreError> {
+        let crew = self.storage.list_project_participants(project_id)?;
+        let joined = crew.iter().any(|p| {
+            p.participant_kind == ParticipantKind::Agent && p.participant_id == agent_id
+        });
+        if !joined {
+            return Err(CoreError::validation(
+                Some("agent_id"),
+                "That crew member is not in this project.",
+            ));
+        }
+        Ok(one_step_plan(agent_id, instruction))
     }
 }

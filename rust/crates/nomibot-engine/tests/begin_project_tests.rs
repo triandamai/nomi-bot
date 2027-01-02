@@ -203,3 +203,60 @@ async fn requests_in_one_folder_take_turns() {
     assert_eq!(next.parent_task_id, Some(plans(&h, &id)[1].id.clone()));
     assert!(Path::new(&project(&h, &id).folder.unwrap()).is_dir());
 }
+
+async fn ask_one(h: &Harness, id: &str, agent_id: &str, text: &str) -> Result<Task, CoreError> {
+    let asked = h
+        .run(Command::AskCrewMember {
+            project_id: id.into(),
+            agent_id: agent_id.into(),
+            instruction: text.into(),
+        })
+        .await?;
+    let CommandResult::Created { id } = asked else {
+        panic!("expected a plan, got {asked:?}");
+    };
+    Ok(h.engine.storage.get_task(&id)?.unwrap())
+}
+
+#[tokio::test]
+async fn one_crew_member_can_be_asked_and_knows_what_was_just_done() {
+    let replies = ["The cup moves with the mouse.", "All tests pass.", "Looks good.", "Because a mouse is precise."];
+    let provider = Arc::new(FakeLlmProvider::from_texts(replies));
+    let h = Harness::with_provider(provider.clone()).await;
+    let begun = h.engine.begin_project(ask(&h, "Build a small game with a cup"));
+    let id = begun.await.unwrap().project_id;
+    assert_eq!(h.drain().await, 3);
+
+    let crew = h.engine.storage.list_project_participants(&id).unwrap();
+    let engineer = crew.iter().find(|p| p.role == "engineer").unwrap();
+    // The named person in the text does not change who was chosen.
+    let question = "Why the mouse? @Reviewer said keys.";
+    let plan = ask_one(&h, &id, &engineer.participant_id, question).await.unwrap();
+    assert_eq!(plan.description, question);
+    assert_eq!(plan.status, TaskStatus::InProgress);
+    let steps = h.engine.storage.list_task_children(&plan.id).unwrap();
+    assert_eq!(steps.len(), 1);
+    let assignee = steps[0].assignee.as_ref().unwrap();
+    assert_eq!(assignee.participant_id, engineer.participant_id);
+
+    assert_eq!(h.drain().await, 1);
+    let sent = format!("{:?}", provider.requests().last().unwrap());
+    for earlier in &replies[..3] {
+        assert!(sent.contains(earlier), "{earlier} is missing");
+    }
+}
+
+#[tokio::test]
+async fn only_the_crew_of_a_project_can_be_asked_in_it() {
+    let h = Harness::new(&[]).await;
+    let begun = h.engine.begin_project(ask(&h, "Build a small game"));
+    let id = begun.await.unwrap().project_id;
+    let before = plans(&h, &id).len();
+    // Scout exists, but never joined this project. A person is not an agent.
+    for stranger in ["scout", "nobody", h.owner_id.as_str()] {
+        let refused = ask_one(&h, &id, stranger, "Read the files").await;
+        assert!(matches!(refused, Err(CoreError::Validation { .. })), "{stranger}: {refused:?}");
+    }
+    assert!(ask_one(&h, &id, "scout", "  ").await.is_err());
+    assert_eq!(plans(&h, &id).len(), before);
+}
